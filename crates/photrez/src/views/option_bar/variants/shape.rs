@@ -273,14 +273,14 @@ pub(super) fn shape_items(
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-stroke-width")
-                .map(|field| field.buffer.clone()),
+                .map(|field| field.edit.clone()),
             s.bounds.stroke_panel.clone(),
             layer.map_or(s.shape_radius, |params| params.radius),
             layer.map_or(s.shape_arrow_head, |params| params.arrow_head),
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-shape-radius")
-                .map(|field| field.buffer.clone()),
+                .map(|field| field.edit.clone()),
         )
     };
     let (gradient_from, gradient_to) = shape_preview_endpoints(

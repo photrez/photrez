@@ -1,10 +1,11 @@
 //! Inline layer rename: a focused row field buffers characters and commits
 //! `Command::Rename` on Enter or focus loss.
 
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent, Window};
 use photrez_core::protocol::Command;
 
 use crate::state::RenameSession;
+use crate::text_edit::{InputFilter, TextEditBuffer, TextEditOutcome};
 
 use super::App;
 
@@ -33,8 +34,7 @@ impl App {
         self.state.update(cx, |state, _| {
             state.rename_layer = Some(RenameSession {
                 layer_id,
-                content: name,
-                select_all: true,
+                edit: TextEditBuffer::new_selected(name),
             });
         });
         let focus = self.state.read(cx).focus.rename_field.clone();
@@ -80,21 +80,17 @@ impl App {
         }
     }
 
-    /// Insert text at the end of the buffer, replacing the opening full selection first.
     pub(crate) fn rename_type(&mut self, text: &str, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.rename_layer.as_mut() {
-                if session.select_all {
-                    session.content.clear();
-                    session.select_all = false;
-                }
-                session.content.push_str(text);
+                session
+                    .edit
+                    .insert_filtered(text, InputFilter::SingleLineText);
             }
         });
         cx.notify();
     }
 
-    /// Route one key into the buffer; the opening selection makes the first keystroke replace it.
     pub(crate) fn rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let key = event.keystroke.key.as_str();
         match key {
@@ -106,47 +102,44 @@ impl App {
                 self.commit_rename_layer_reporting(cx);
                 true
             }
-            "space" => {
-                if crate::input_policy::shortcut_chord(
-                    &event.keystroke.modifiers,
-                    cfg!(target_os = "macos"),
-                ) {
-                    return false;
-                }
-                self.rename_type(" ", cx);
-                true
-            }
-            "backspace" => {
-                self.state.update(cx, |state, _| {
-                    if let Some(session) = state.rename_layer.as_mut() {
-                        if session.select_all {
-                            session.content.clear();
-                            session.select_all = false;
-                        } else {
-                            session.content.pop();
-                        }
-                    }
-                });
-                cx.notify();
-                true
-            }
             _ => {
-                if crate::input_policy::shortcut_chord(
-                    &event.keystroke.modifiers,
-                    cfg!(target_os = "macos"),
-                ) {
-                    return false;
-                }
-                let text = event
-                    .keystroke
-                    .key_char
-                    .clone()
-                    .unwrap_or_else(|| event.keystroke.key.clone());
-                if text.chars().count() == 1 && !text.chars().any(char::is_control) {
-                    self.rename_type(&text, cx);
-                    true
-                } else {
-                    false
+                let outcome = self.state.update(cx, |state, _| {
+                    state
+                        .rename_layer
+                        .as_mut()
+                        .map_or(TextEditOutcome::Ignored, |session| {
+                            session.edit.handle_key(event, InputFilter::SingleLineText)
+                        })
+                });
+                match outcome {
+                    TextEditOutcome::Ignored => false,
+                    TextEditOutcome::Moved | TextEditOutcome::Changed => {
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        true
+                    }
+                    TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            self.state.update(cx, |state, _| {
+                                if let Some(session) = state.rename_layer.as_mut() {
+                                    session
+                                        .edit
+                                        .insert_filtered(&pasted, InputFilter::SingleLineText);
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    }
                 }
             }
         }
@@ -156,7 +149,7 @@ impl App {
         let Some(session) = self.state.read(cx).rename_layer.clone() else {
             return Ok(());
         };
-        let name = session.content.trim().to_string();
+        let name = session.edit.as_str().trim().to_string();
         if name.is_empty() {
             return Err("the layer name cannot be empty".to_string());
         }
@@ -201,6 +194,6 @@ impl App {
             .read(cx)
             .rename_layer
             .as_ref()
-            .map(|session| session.content.clone())
+            .map(|session| session.edit.as_str().to_string())
     }
 }

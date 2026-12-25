@@ -109,7 +109,7 @@ pub(super) fn crop_items(
         .when(custom_active, |row| {
             row.child(divider()).child(crop_custom_fields(
                 aspect,
-                edit.as_deref(),
+                edit.as_ref(),
                 edit_custom,
                 field,
                 cx,
@@ -121,7 +121,7 @@ pub(super) fn crop_items(
                 &size_h,
                 unit,
                 unit_open,
-                edit.as_deref(),
+                edit.as_ref(),
                 !edit_custom,
                 field,
                 unit_bounds,
@@ -361,7 +361,7 @@ fn crop_straighten_control(
         .num_field
         .as_ref()
         .filter(|field| field.id == "opt-crop-angle")
-        .map(|field| field.buffer.clone());
+        .map(|field| field.edit.clone());
     let angle_focus = state.read(cx).num_field_focus_for("opt-crop-angle");
     let position = (((rotation + 45.0) / 90.0).clamp(0.0, 1.0) * 100.0) as f32;
     let fill = (rotation / 45.0 * 100.0).clamp(-100.0, 100.0) as f32;
@@ -421,7 +421,7 @@ fn crop_straighten_control(
         None,
         &format!("{rotation:.1}"),
         Some("°"),
-        angle_editing.as_deref(),
+        angle_editing.as_ref(),
         angle_focus,
         crate::app::num_field::begin_crop_angle_field,
         cx,
@@ -818,30 +818,27 @@ pub(super) fn crop_ratio_preset_row(
 /// The crop bar's custom ratio fields: two integer W/H fields.
 pub(super) fn crop_custom_fields(
     aspect: Option<(u32, u32)>,
-    edit: Option<&str>,
+    edit: Option<&crate::text_edit::TextEditBuffer>,
     editing_custom: bool,
     field: usize,
     cx: &Context<crate::app::App>,
 ) -> Div {
     let (w, h) = aspect.unwrap_or((1, 1));
-    let w_text = if editing_custom && edit.is_some() && field == 0 {
-        edit.unwrap_or("").to_string()
-    } else {
-        w.to_string()
-    };
-    let h_text = if editing_custom && edit.is_some() && field == 1 {
-        edit.unwrap_or("").to_string()
-    } else {
-        h.to_string()
-    };
+    let w_edit = (editing_custom && field == 0)
+        .then(|| edit.cloned())
+        .flatten();
+    let h_edit = (editing_custom && field == 1)
+        .then(|| edit.cloned())
+        .flatten();
     h_flex()
         .flex_shrink_0()
         .gap(px(GAP))
         .child(crop_edit_field(
             "crop-custom-w",
             "W",
-            &w_text,
+            &w.to_string(),
             "",
+            w_edit,
             cx,
             0,
             true,
@@ -849,8 +846,9 @@ pub(super) fn crop_custom_fields(
         .child(crop_edit_field(
             "crop-custom-h",
             "H",
-            &h_text,
+            &h.to_string(),
             "",
+            h_edit,
             cx,
             1,
             true,
@@ -864,23 +862,19 @@ pub(super) fn crop_size_fields(
     h: &str,
     unit: crate::crop_aspect::CropSizeUnit,
     unit_open: bool,
-    edit: Option<&str>,
+    edit: Option<&crate::text_edit::TextEditBuffer>,
     editing_size: bool,
     field: usize,
     bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     unit_focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let w_text = if editing_size && edit.is_some() && field == 0 {
-        edit.unwrap_or("").to_string()
-    } else {
-        w.to_string()
-    };
-    let h_text = if editing_size && edit.is_some() && field == 1 {
-        edit.unwrap_or("").to_string()
-    } else {
-        h.to_string()
-    };
+    let w_edit = (editing_size && field == 0)
+        .then(|| edit.cloned())
+        .flatten();
+    let h_edit = (editing_size && field == 1)
+        .then(|| edit.cloned())
+        .flatten();
     let suffix = unit.label();
     div().flex_shrink_0().child(
         h_flex()
@@ -888,8 +882,9 @@ pub(super) fn crop_size_fields(
             .child(crop_edit_field(
                 "crop-size-w",
                 "W",
-                &w_text,
+                w,
                 suffix,
+                w_edit,
                 cx,
                 0,
                 false,
@@ -918,8 +913,9 @@ pub(super) fn crop_size_fields(
             .child(crop_edit_field(
                 "crop-size-h",
                 "H",
-                &h_text,
+                h,
                 suffix,
+                h_edit,
                 cx,
                 1,
                 false,
@@ -983,22 +979,25 @@ pub(super) fn crop_size_fields(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn crop_edit_field(
     id: &'static str,
     label: &str,
     value: &str,
     suffix: &'static str,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     cx: &Context<crate::app::App>,
     field: usize,
     custom: bool,
 ) -> impl IntoElement {
-    numeric_field(
+    numeric_field_with_target(
         id,
+        crate::text_edit::ActiveTextTarget::CropEdit,
         label.to_string(),
         FieldWidth::Whole(FIELD_W_WH),
         value.to_string(),
         suffix,
-        None,
+        editing,
         None,
         move |app, _id, _window, cx| {
             app.crop_begin_edit(field, custom, cx);

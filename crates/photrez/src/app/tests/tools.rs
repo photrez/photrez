@@ -1157,8 +1157,8 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
                 state.resize_canvas = Some(crate::state::ResizeSession {
                     width_px: 500,
                     height_px: 100,
-                    width: "500".to_string(),
-                    height: "100".to_string(),
+                    width: crate::text_edit::TextEditBuffer::new_selected("500"),
+                    height: crate::text_edit::TextEditBuffer::new_selected("100"),
                     field: 0,
                     unit: crate::units::DimensionUnit::Px,
                     aspect: 1.0,
@@ -2368,7 +2368,7 @@ fn backspace_in_a_crop_field_edits_the_buffer(cx: &mut gpui_kit::TestAppContext)
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop.edit = Some("12".to_string());
+                state.crop.edit = Some(crate::text_edit::TextEditBuffer::new_end("12"));
             });
         });
         window.render_frame(cx);

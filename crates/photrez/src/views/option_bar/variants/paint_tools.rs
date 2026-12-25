@@ -62,7 +62,7 @@ pub(super) fn paint_bucket_items(
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-tolerance")
-                .map(|field| field.buffer.clone()),
+                .map(|field| field.edit.clone()),
             s.num_field_focus_for("opt-tolerance"),
         )
     };

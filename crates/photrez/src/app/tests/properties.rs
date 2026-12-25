@@ -33,7 +33,7 @@ fn the_properties_transform_rows_describe_and_edit_the_layer(cx: &mut gpui_kit::
         window.render_frame(cx);
         let opened = session(&content, cx).expect("the size row opens a number session");
         assert_eq!(
-            (opened.id, opened.buffer.as_str()),
+            (opened.id, opened.edit.as_str()),
             ("prop-w", "2"),
             "the row seeds the fixture's own 2 px width, not a painted constant"
         );

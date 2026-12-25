@@ -5,8 +5,7 @@ use rust_i18n::t;
 
 use super::*;
 
-/// The New Document dialog's measured box: 780 layout px wide and 36 (titlebar) +
-/// 460 (body incl. footer) tall, matching 780px / 460px.
+/// 780x496 px dialog box (36 px titlebar + 460 px body including footer).
 const NEW_DOC_W: f32 = 780.0;
 const NEW_DOC_H: f32 = 496.0;
 const NEW_DOC_BODY_H: f32 = 460.0;
@@ -24,6 +23,8 @@ fn new_doc_field_box(active: bool) -> Div {
     div()
         .h(px(28.0))
         .w_full()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .items_center()
         .rounded(px(R4))
@@ -57,8 +58,7 @@ fn new_doc_orientation(width: u32, height: u32) -> &'static str {
     }
 }
 
-/// The canvas preview size: the preview keeps the preset's aspect ratio
-/// inside an 80 px box with a 20 px floor.
+/// Keeps the preset aspect ratio inside an 80 px box with a 20 px floor.
 fn new_doc_preview_size(width: u32, height: u32) -> (f32, f32) {
     let max_dim = 80.0;
     let scale = max_dim / width.max(height) as f32;
@@ -68,8 +68,7 @@ fn new_doc_preview_size(width: u32, height: u32) -> (f32, f32) {
     )
 }
 
-/// The preset card: a white page preview over the name, an
-/// orientation badge and the pixel dimensions.
+/// Preset card: page preview over name, orientation badge, and pixel size.
 fn new_doc_preset_card(
     index: usize,
     preset: crate::state::NewDocPreset,
@@ -199,9 +198,7 @@ enum NewDocSelectKind {
     Background,
 }
 
-/// A select-style control: the field chrome plus the current label and a
-/// chevron, opening a small option list below it.
-// Explicit state, display, and control-kind inputs keep the select call site clear.
+/// Field-chrome select control opening a small option list below it.
 #[allow(clippy::too_many_arguments)]
 fn new_doc_select(
     state: &Entity<AppState>,
@@ -323,16 +320,13 @@ fn new_doc_select(
                     }),
             );
         }
-        // The panel floats over the dialog: deferred paints it above the
-        // dialog's own chrome, so the open list never expands the form.
+        // Deferred paints the option panel above dialog chrome without expanding the form.
         wrapper = wrapper.child(gpui_kit::deferred(panel));
     }
     wrapper
 }
 
-/// The live New Document dialog: a tabbed preset
-/// grid on the left and the name/size/unit/background form on the right,
-/// with the dialog's own 56 px footer.
+/// Tabbed preset grid on the left, form on the right, and 56 px footer.
 fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app::App>) -> Div {
     use crate::state::{NewDocCategory, NewDocField};
 
@@ -386,8 +380,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         );
     }
 
-    // The 3-column grid is laid out in rows so every card keeps its measured
-    // size; a wrapping flex would re-flow the fixed 3 columns.
+    // Laid out in explicit rows so each card keeps its fixed 3-column size.
     let presets = session.category.presets();
     let mut grid = v_flex().w_full().gap(px(NEW_DOC_CARD_GAP));
     let mut card_index = 0;
@@ -422,9 +415,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 .child(grid),
         );
 
-    // Right panel: Name, Width/Height/Unit, Background.
-    // Each text field carries its own focus handle, so Tab lands on it and the
-    // dialog's keystrokes follow real focus.
+    // Right panel fields each own a focus handle so Tab and keys follow real focus.
     let (name_focus, width_focus, height_focus) = {
         let read = state.read(cx);
         (
@@ -434,8 +425,36 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         )
     };
 
+    let new_doc_text_child =
+        |field: NewDocField, buffer: &crate::text_edit::TextEditBuffer, active: bool| {
+            if active {
+                crate::text_edit::inline_text_view(
+                    crate::text_edit::ActiveTextTarget::NewDocument(field),
+                    buffer,
+                    crate::text_edit::InlineTextStyle {
+                        font_family: ui::FONT_UI,
+                        font_size: 12.0,
+                        font_weight: FontWeight(400.),
+                        text_color: color::TEXT,
+                        centered: false,
+                    },
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(buffer.as_str().to_string())
+                    .into_any_element()
+            }
+        };
+
+    let name_active = session.field == Some(NewDocField::Name);
     let name_field = chrome::tabbable_field(
-        new_doc_field_box(session.field == Some(NewDocField::Name))
+        new_doc_field_box(name_active)
             .id("new-doc-name")
             .test_support()
             .aria_label(String::from(t!("dialogs.newDocument.name")).to_string())
@@ -443,20 +462,17 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Name, window, cx);
             }))
-            .child(format!(
-                "{}{}",
-                session.name,
-                if session.field == Some(NewDocField::Name) {
-                    "|"
-                } else {
-                    ""
-                }
+            .child(new_doc_text_child(
+                NewDocField::Name,
+                &session.name,
+                name_active,
             )),
         &name_focus,
     );
 
+    let width_active = session.field == Some(NewDocField::Width);
     let width_field = chrome::tabbable_field(
-        new_doc_field_box(session.field == Some(NewDocField::Width))
+        new_doc_field_box(width_active)
             .id("new-doc-width")
             .test_support()
             .aria_label(String::from(t!("dialogs.newDocument.width")).to_string())
@@ -464,20 +480,17 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Width, window, cx);
             }))
-            .child(format!(
-                "{}{}",
-                session.width_text,
-                if session.field == Some(NewDocField::Width) {
-                    "|"
-                } else {
-                    ""
-                }
+            .child(new_doc_text_child(
+                NewDocField::Width,
+                &session.width_text,
+                width_active,
             )),
         &width_focus,
     );
 
+    let height_active = session.field == Some(NewDocField::Height);
     let height_field = chrome::tabbable_field(
-        new_doc_field_box(session.field == Some(NewDocField::Height))
+        new_doc_field_box(height_active)
             .id("new-doc-height")
             .test_support()
             .aria_label(String::from(t!("dialogs.newDocument.height")).to_string())
@@ -485,14 +498,10 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Height, window, cx);
             }))
-            .child(format!(
-                "{}{}",
-                session.height_text,
-                if session.field == Some(NewDocField::Height) {
-                    "|"
-                } else {
-                    ""
-                }
+            .child(new_doc_text_child(
+                NewDocField::Height,
+                &session.height_text,
+                height_active,
             )),
         &height_focus,
     );
@@ -681,8 +690,7 @@ fn new_doc_button(label: &str, primary: bool) -> Div {
         .child(label.to_string())
 }
 
-/// The measured shell for the live New Document dialog: the shared titlebar
-/// plus the dialog's own 460 px body (its footer is part of that body).
+/// Shared titlebar plus 460 px New Document body and footer.
 pub(super) fn new_document_shell(
     state: &Entity<AppState>,
     dialog: crate::state::DialogId,

@@ -261,18 +261,35 @@ fn opacity_popover(
         .num_field
         .clone()
         .filter(|field| field.id == "layers-opacity")
-        .map(|field| field.buffer);
-    let badge_text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => format!("{percent:.0}"),
+        .map(|field| field.edit);
+    let badge_child = match editing {
+        Some(buffer) => crate::text_edit::inline_text_view(
+            crate::text_edit::ActiveTextTarget::NumField("layers-opacity"),
+            &buffer,
+            crate::text_edit::InlineTextStyle {
+                font_family: ui::FONT_MONO,
+                font_size: 11.0,
+                font_weight: FontWeight(400.),
+                text_color: color::TEXT,
+                centered: false,
+            },
+            cx,
+        )
+        .into_any_element(),
+        None => div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(format!("{percent:.0}"))
+            .into_any_element(),
     };
     let badge_focus = state.read(cx).num_field_focus_for("layers-opacity");
     let mut badge = div()
         .id("layer-opacity-value")
         .test_support()
         .h(px(18.0))
+        .min_w(px(28.0))
         .px(px(4.0))
+        .overflow_hidden()
         .flex()
         .items_center()
         .rounded(px(R3))
@@ -281,12 +298,17 @@ fn opacity_popover(
         .text_color(color::TEXT)
         .cursor(gpui_kit::CursorStyle::IBeam)
         .hover(|style| style.bg(ui::HOVER_FILL))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            cx.stop_propagation();
-            let value = (app.state.read(cx).layer_opacity * 100.0).round();
-            app.begin_num_field("layers-opacity", value, window, cx);
-        }))
-        .child(badge_text);
+        .on_click(
+            cx.listener(|app, event: &gpui_kit::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.is_keyboard() {
+                    return;
+                }
+                let value = (app.state.read(cx).layer_opacity * 100.0).round();
+                app.begin_num_field("layers-opacity", value, window, cx);
+            }),
+        )
+        .child(badge_child);
     if let Some(handle) = badge_focus {
         badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
             |app, event: &gpui_kit::KeyDownEvent, window, cx| {

@@ -667,7 +667,7 @@ fn move_field_widths_match_the_pinned_px(cx: &mut gpui_kit::TestAppContext) {
         });
         set_tool(&content, cx, crate::state::ToolId::Move, 1.0);
         window.render_frame(cx);
-        for (id, expected) in [("num-x", 82.0), ("num-y", 82.0), ("num-r", 58.0)] {
+        for (id, expected) in [("num-x", 82.0), ("num-y", 82.0), ("num-r", 72.0)] {
             let width = window
                 .try_find(id)
                 .unwrap_or_else(|| panic!("{id} mounts in the Move bar"))

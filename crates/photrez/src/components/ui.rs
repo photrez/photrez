@@ -309,6 +309,9 @@ pub fn caption(text: &str) -> Div {
 /// A numeric field's value run — 11px, semibold, monospace, white.
 pub fn value_mono(text: &str) -> Div {
     div()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
         .font_family(FONT_MONO)
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))

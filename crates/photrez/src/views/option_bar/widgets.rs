@@ -75,7 +75,7 @@ pub(super) fn transform_cell(
     value: Option<f64>,
     locked: bool,
     suffix: &'static str,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> gpui_kit::AnyElement {
@@ -105,7 +105,7 @@ pub(super) fn transform_cell(
 
 pub(super) fn position_group(
     readout: Option<crate::state::LayerTransformReadout>,
-    editing: impl Fn(&'static str) -> Option<String>,
+    editing: impl Fn(&'static str) -> Option<crate::text_edit::TextEditBuffer>,
     focus_for: impl Fn(&'static str) -> Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -298,7 +298,7 @@ pub(super) fn tolerance_preset(
 
 pub(super) fn tolerance_num_field(
     value: u32,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -512,7 +512,7 @@ pub(super) fn shape_arrow_toggle(enabled: bool, cx: &Context<crate::app::App>) -
 /// Inline corner-radius edit: valid keystrokes commit live, Enter ends, Escape restores.
 pub(super) fn radius_field(
     radius: f64,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -537,7 +537,7 @@ pub(super) fn selection_field(
     width: f32,
     value: String,
     suffix: &'static str,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -561,7 +561,7 @@ pub(super) fn transform_field(
     width: f32,
     value: String,
     suffix: &'static str,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -591,7 +591,40 @@ pub(super) fn numeric_field(
     width: FieldWidth,
     value: String,
     suffix: &'static str,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
+    focus: Option<gpui_kit::FocusHandle>,
+    open: impl Fn(
+        &mut crate::app::App,
+        &'static str,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<crate::app::App>,
+    ) + Copy
+    + 'static,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    numeric_field_with_target(
+        id,
+        crate::text_edit::ActiveTextTarget::NumField(id),
+        label,
+        width,
+        value,
+        suffix,
+        editing,
+        focus,
+        open,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn numeric_field_with_target(
+    id: &'static str,
+    target: crate::text_edit::ActiveTextTarget,
+    label: String,
+    width: FieldWidth,
+    value: String,
+    suffix: &'static str,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     open: impl Fn(
         &mut crate::app::App,
@@ -603,11 +636,66 @@ pub(super) fn numeric_field(
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let active = editing.is_some();
-    let editable = focus.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => value,
+    let editable = focus.is_some() || target == crate::text_edit::ActiveTextTarget::CropEdit;
+    let value_child = match editing {
+        Some(buffer) => {
+            let input = crate::text_edit::inline_text_view(
+                target,
+                &buffer,
+                crate::text_edit::InlineTextStyle {
+                    font_family: ui::FONT_MONO,
+                    font_size: TEXT_SM,
+                    font_weight: FontWeight(600.),
+                    text_color: color::TEXT,
+                    centered: false,
+                },
+                cx,
+            );
+            match width {
+                FieldWidth::Whole(_) => div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(input)
+                    .into_any_element(),
+                FieldWidth::Value(w) => div()
+                    .w(px(w))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(input)
+                    .into_any_element(),
+            }
+        }
+        None => match width {
+            FieldWidth::Whole(_) => div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(ui::FONT_MONO)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight(600.))
+                .text_color(color::TEXT)
+                .child(value)
+                .into_any_element(),
+            FieldWidth::Value(w) => div()
+                .w(px(w))
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(ui::FONT_MONO)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight(600.))
+                .text_color(color::TEXT)
+                .child(value)
+                .into_any_element(),
+        },
     };
     let mut field = toolbar_field(id, Some(ui::HOVER_FILL))
         .test_support()
@@ -628,33 +716,15 @@ pub(super) fn numeric_field(
             gpui_kit::CursorStyle::Arrow
         })
         .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    return;
+                }
                 open(app, id, window, cx);
             }),
         )
         .when(!label.is_empty(), |el| el.child(dim_span(&label)))
-        .child(match width {
-            FieldWidth::Whole(_) => div()
-                .flex_1()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::TEXT)
-                .child(text),
-            FieldWidth::Value(width) => div()
-                .w(px(width))
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::TEXT)
-                .child(text),
-        })
+        .child(value_child)
         .when(!suffix.is_empty(), |el| el.child(dim_span(suffix)));
     if let Some(handle) = focus {
         field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(

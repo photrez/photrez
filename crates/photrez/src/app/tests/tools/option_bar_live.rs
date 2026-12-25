@@ -1176,7 +1176,7 @@ fn the_shape_radius_field_seeds_the_selected_shape(cx: &mut gpui_kit::TestAppCon
             .read(cx)
             .num_field
             .as_ref()
-            .map(|session| session.buffer.parse::<f64>().expect("numeric buffer"));
+            .map(|session| session.edit.parse::<f64>().expect("numeric buffer"));
         assert_eq!(
             buffer,
             Some(selected_radius),
