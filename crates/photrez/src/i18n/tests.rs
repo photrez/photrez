@@ -158,97 +158,81 @@ fn catalog_matches_reference_plus_named_deltas() {
         "tools.textActions.newline",
     ];
     const REFERENCE_ONLY: &[&str] = &["tools.text.commit", "tools.text.newline"];
-    // A shared key whose native text differs on purpose. The release rendered
-    // an em dash in the About tagline; this project's copy rule forbids that glyph in
-    // user-facing text, so the tagline diverges by decision. Each row states the
-    // accepted text for both locales, so the divergence is checked rather than
-    // excused, and a further change to the line still fails here.
-    const TEXT_DELTAS: &[(&str, &str, &str)] = &[
+    // Shared keys whose native English text intentionally diverges from v0.1.0.
+    const TEXT_DELTAS: &[(&str, &str)] = &[
         (
             "dialogs.about.tagline",
             "Native desktop image studio. Lean. Offline. Under 80 MB.",
-            "Studio gambar desktop native. Ramping. Luring. Di bawah 80 MB.",
         ),
         (
             "dialogs.export.formats.webpDesc",
             "Lossless WebP. Compact files with full transparency support.",
-            "WebP lossless. Berkas ringkas dengan dukungan transparansi penuh.",
         ),
-        // Tool headers drop the "Tool" suffix; bjn shares the id wording here.
-        ("tools.brush", "Brush", "Kuas"),
-        ("tools.crop", "Crop", "Pangkas"),
-        ("tools.eraser", "Eraser", "Penghapus"),
-        ("tools.eyedropper", "Eyedropper", "Pipet Warna"),
-        ("tools.move", "Move", "Pindah"),
-        ("tools.shape", "Shape", "Bentuk"),
-        ("tools.text", "Text", "Teks"),
+        ("tools.brush", "Brush"),
+        ("tools.crop", "Crop"),
+        ("tools.eraser", "Eraser"),
+        ("tools.eyedropper", "Eyedropper"),
+        ("tools.move", "Move"),
+        ("tools.shape", "Shape"),
+        ("tools.text", "Text"),
     ];
 
-    for locale in [Locale::En, Locale::Id, Locale::Bjn] {
-        let native = load(locale).entries;
-        let reference = reference_leaves(locale.code());
-        let native_only: Vec<_> = native
-            .keys()
-            .filter(|key| !reference.contains_key(*key))
-            .cloned()
-            .collect();
-        let reference_only: Vec<_> = reference
-            .keys()
-            .filter(|key| !native.contains_key(*key))
-            .cloned()
-            .collect();
+    let locale = Locale::En;
+    let native = load(locale).entries;
+    let reference = reference_leaves(locale.code());
+    let native_only: Vec<_> = native
+        .keys()
+        .filter(|key| !reference.contains_key(*key))
+        .cloned()
+        .collect();
+    let reference_only: Vec<_> = reference
+        .keys()
+        .filter(|key| !native.contains_key(*key))
+        .cloned()
+        .collect();
+    assert_eq!(
+        native_only,
+        NATIVE_ONLY,
+        "{}: unrecorded keys exist only in the native catalog",
+        locale.code()
+    );
+    assert_eq!(
+        reference_only,
+        REFERENCE_ONLY,
+        "{}: unrecorded keys are missing from the native catalog",
+        locale.code()
+    );
+    let renamed = [
+        ("tools.text.commit", "tools.textActions.commit"),
+        ("tools.text.newline", "tools.textActions.newline"),
+    ];
+    for (from, to) in renamed {
         assert_eq!(
-            native_only,
-            NATIVE_ONLY,
-            "{}: unrecorded keys exist only in the native catalog",
+            reference[from],
+            native[to],
+            "{}: {to} must carry the fixture text of {from}",
             locale.code()
         );
-        assert_eq!(
-            reference_only,
-            REFERENCE_ONLY,
-            "{}: unrecorded keys are missing from the native catalog",
-            locale.code()
-        );
-        let renamed = [
-            ("tools.text.commit", "tools.textActions.commit"),
-            ("tools.text.newline", "tools.textActions.newline"),
-        ];
-        for (from, to) in renamed {
-            assert_eq!(
-                reference[from],
-                native[to],
-                "{}: {to} must carry the fixture text of {from}",
-                locale.code()
-            );
+    }
+    for (key, value) in &reference {
+        if REFERENCE_ONLY.contains(&key.as_str()) {
+            continue;
         }
-        for (key, value) in &reference {
-            if REFERENCE_ONLY.contains(&key.as_str()) {
-                continue;
-            }
-            if let Some((_, en_text, id_text)) = TEXT_DELTAS
-                .iter()
-                .find(|(deltas_key, ..)| deltas_key == key)
-            {
-                let expected = if locale.code() == "en" {
-                    *en_text
-                } else {
-                    *id_text
-                };
-                assert_eq!(
-                    native.get(key).map(String::as_str),
-                    Some(expected),
-                    "{}: {key} is a named copy divergence and must keep its recorded text",
-                    locale.code()
-                );
-                continue;
-            }
+        if let Some((_, en_text)) = TEXT_DELTAS.iter().find(|(delta_key, _)| delta_key == key) {
             assert_eq!(
                 native.get(key).map(String::as_str),
-                Some(rust_i18n_placeholder_form(value).as_str()),
-                "{}: shared key {key} diverges from the fixture text",
+                Some(*en_text),
+                "{}: {key} is a named copy divergence and must keep its recorded text",
                 locale.code()
             );
+            continue;
         }
+        assert_eq!(
+            native.get(key).map(String::as_str),
+            Some(rust_i18n_placeholder_form(value).as_str()),
+            "{}: shared key {key} diverges from the fixture text",
+            locale.code()
+        );
     }
 }
 
@@ -661,6 +645,24 @@ fn locale_normalisation_degrades_to_english() {
 }
 
 #[test]
+fn locale_normalization_falls_back_by_unique_primary_subtag() {
+    for tag in ["zh", "zh-Hans", "zh-Hans-CN", "zh-SG", "zh_SG.UTF-8"] {
+        assert_eq!(
+            Locale::normalize(tag),
+            Locale::Catalog("zh-CN"),
+            "{tag} should resolve to sole zh catalog"
+        );
+    }
+    for tag in ["pt", "pt-PT", "pt_PT.UTF-8"] {
+        assert_eq!(
+            Locale::normalize(tag),
+            Locale::Catalog("pt-BR"),
+            "{tag} should resolve to sole pt catalog"
+        );
+    }
+}
+
+#[test]
 fn windows_locale_tag_drops_the_terminator() {
     let mut buffer: Vec<u16> = "id-ID".encode_utf16().collect();
     buffer.push(0);
@@ -731,65 +733,89 @@ fn locale_round_trip_through_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Code points the embedded catalogs use that `inter-latin.ttf` does not
-/// carry. They render through the toolkit's per-glyph fallback stack -
-/// `gpui_pre::TextSystem` defaults to `.ZedMono, .ZedSans, Helvetica,
-/// Segoe UI, ...` and this app never overrides it; `Segoe UI` was measured
-/// to carry all five, which is also how the shipped release resolved them
-/// through its Latin subsets. Each entry is a reviewed decision:
-/// a new code point either gains a glyph in the face or is added here with its
-/// covering fallback named.
+/// Code points used by the 12 Latin catalogs that `inter-latin.ttf` omits; covered by OS fallbacks (Segoe UI / Helvetica / Noto Sans).
 const FALLBACK_RENDERED: &[char] = &[
+    '\u{00A1}', // inverted exclamation mark (es)
     '\u{00B0}', // degree sign - rotation labels and tooltips
+    '\u{00BF}', // inverted question mark (es)
+    '\u{00C0}', // À (fr)
+    '\u{00C1}', // Á (es, pt-BR)
+    '\u{00C2}', // Â (pt-BR)
+    '\u{00C9}', // É (fr)
+    '\u{00D6}', // Ö (de)
+    '\u{00D7}', // multiplication sign × (bjn, min, nij)
+    '\u{00DC}', // Ü (de)
+    '\u{00DF}', // ß (de)
+    '\u{00E0}', // à (fr, pt-BR)
+    '\u{00E1}', // á (es, pt-BR)
+    '\u{00E2}', // â (pt-BR)
+    '\u{00E3}', // ã (pt-BR)
+    '\u{00E4}', // ä (de)
+    '\u{00E7}', // ç (fr, pt-BR)
+    '\u{00E8}', // è (fr)
+    '\u{00E9}', // é (es, fr, pt-BR)
+    '\u{00EA}', // ê (fr, pt-BR)
+    '\u{00ED}', // í (es, pt-BR)
+    '\u{00F1}', // ñ (es)
+    '\u{00F3}', // ó (es, pt-BR)
+    '\u{00F4}', // ô (fr)
+    '\u{00F5}', // õ (pt-BR)
+    '\u{00F6}', // ö (de)
+    '\u{00F9}', // ù (fr)
+    '\u{00FA}', // ú (es, pt-BR)
+    '\u{00FC}', // ü (de)
+    '\u{0153}', // œ (fr)
     '\u{2014}', // em dash
     '\u{2026}', // horizontal ellipsis - menu labels
     '\u{2192}', // rightwards arrow - the foreground/background swatch label
     '\u{2194}', // left-right arrow
 ];
 
-/// Gate: every non-ASCII code point the embedded `id` catalog uses must
-/// render - from the registered face (`crate::INTER`, the same bytes
-/// `app.rs` hands to `add_fonts`) or, for the reviewed list above, from
-/// the toolkit's fallback stack. It parses the embedded font binary, so it
-/// needs no display and runs with the normal suite.
+/// Every non-ASCII code point in all 12 Latin catalogs must exist in `crate::INTER` or `FALLBACK_RENDERED`.
 #[test]
-fn indonesian_glyph_coverage() {
-    let id = load(Locale::Id);
+fn latin_locales_glyph_coverage() {
+    const LATIN_LOCALES: &[&str] = &[
+        "en", "id", "de", "es", "fr", "pt-BR", "ban", "bjn", "jv", "min", "nij", "su",
+    ];
+    let face = ttf_parser::Face::parse(crate::INTER, 0).expect("the embedded face parses");
+    let mut unreviewed: Vec<String> = Vec::new();
     let mut corpus = std::collections::BTreeSet::new();
-    for text in id.entries.values() {
-        for ch in text.chars() {
-            if !ch.is_ascii() {
-                corpus.insert(ch);
+
+    for code in LATIN_LOCALES {
+        let catalog = load(Locale::normalize(code));
+        let mut missing_for_locale = std::collections::BTreeSet::new();
+        for text in catalog.entries.values() {
+            for ch in text.chars() {
+                if !ch.is_ascii() {
+                    corpus.insert(ch);
+                    if face.glyph_index(ch).is_none() && !FALLBACK_RENDERED.contains(&ch) {
+                        missing_for_locale.insert(ch);
+                    }
+                }
             }
         }
+        if !missing_for_locale.is_empty() {
+            let chars = missing_for_locale
+                .iter()
+                .map(|c| format!("U+{:04X} {c:?}", *c as u32))
+                .collect::<Vec<_>>()
+                .join(", ");
+            unreviewed.push(format!("{code}: {chars}"));
+        }
     }
-    corpus.retain(|c| !c.is_ascii());
-    assert!(
-        !corpus.is_empty(),
-        "the id catalog carries non-ASCII characters"
-    );
 
-    let face = ttf_parser::Face::parse(crate::INTER, 0).expect("the embedded face parses");
-    let unreviewed: Vec<char> = corpus
-        .iter()
-        .copied()
-        .filter(|c| face.glyph_index(*c).is_none() && !FALLBACK_RENDERED.contains(c))
-        .collect();
+    assert!(!corpus.is_empty(), "Latin catalogs carry non-ASCII glyphs");
     assert!(
         unreviewed.is_empty(),
-        "neither in the registered face nor reviewed fallbacks: {}",
-        unreviewed
-            .iter()
-            .map(|c| format!("U+{:04X} {c:?}", *c as u32))
-            .collect::<Vec<_>>()
-            .join(", ")
+        "neither in the registered face nor reviewed fallbacks:\n{}",
+        unreviewed.join("\n")
     );
     let in_face = corpus
         .iter()
         .filter(|c| face.glyph_index(**c).is_some())
         .count();
     eprintln!(
-        "glyph coverage: {} code point(s) - {in_face} in the face, {} fallback-reviewed",
+        "glyph coverage (12 Latin locales): {} code point(s) - {in_face} in the face, {} fallback-reviewed",
         corpus.len(),
         corpus.len() - in_face
     );

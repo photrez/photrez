@@ -191,7 +191,9 @@ fn dropdown_row(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .truncate()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .font_weight(FontWeight(500.))
                 .child(value),
         )
@@ -224,7 +226,9 @@ fn dropdown_row(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .truncate()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(11.5))
                 .text_color(color::TEXT_DIM)
                 .child(label),

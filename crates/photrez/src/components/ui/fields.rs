@@ -217,14 +217,9 @@ pub fn prop_row(label: &str, slot: impl IntoElement) -> Div {
             div()
                 .w(px(LABEL_W))
                 .flex_none()
-                // `flex_none()` holds the 50px; `overflow_hidden()` clips a
-                // label that does not fit inside it. `flex_none()` alone gave
-                // the right width and the wrong overflow behaviour: the box
-                // stayed 50px while the glyphs kept going, so a label like
-                // "Invert Selection" ran under the field beside it. Overflow is
-                // visible by default, so the label column clips rather than
-                // letting the text run on.
                 .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(TEXT_SM))
                 .font_family(FONT_UI)
                 .font_weight(FontWeight(500.))

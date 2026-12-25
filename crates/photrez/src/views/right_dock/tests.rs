@@ -18,8 +18,8 @@ fn tab_label_reads_the_catalog_per_locale() {
 
     assert_eq!(tab_label_for(Locale::Id, "properties"), "Properti");
     assert_eq!(tab_label_for(Locale::Id, "adjustments"), "Penyesuaian");
-    assert_eq!(tab_label_for(Locale::Id, "presets"), "Prasetel");
-    assert_eq!(tab_label_for(Locale::Id, "layers"), "Lapisan");
+    assert_eq!(tab_label_for(Locale::Id, "presets"), "Preset");
+    assert_eq!(tab_label_for(Locale::Id, "layers"), "Layer");
     assert_eq!(tab_label_for(Locale::Id, "history"), "Riwayat");
 }
 

@@ -674,7 +674,7 @@ fn properties_panel_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.simulate_window_resize(
         window.into(),
-        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(500.)),
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(360.)),
     );
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {

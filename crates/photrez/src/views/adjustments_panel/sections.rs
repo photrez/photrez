@@ -290,6 +290,8 @@ fn slider_row(
                 .flex_none()
                 // Clip captions to the measured 58px label width.
                 .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(SLIDER_LABEL))
                 .font_family(ui::FONT_UI)
                 .font_weight(FontWeight(500.))

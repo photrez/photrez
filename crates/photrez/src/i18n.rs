@@ -56,8 +56,7 @@ impl Locale {
         }
     }
 
-    /// Matches an exact catalog tag or its most specific parent. Unknown tags
-    /// use English. POSIX separators and codesets are accepted.
+    /// Matches an exact catalog tag, its most specific parent, or a unique primary subtag.
     pub fn normalize(tag: &str) -> Self {
         let tag = tag
             .trim()
@@ -65,7 +64,7 @@ impl Locale {
             .next()
             .unwrap_or_default()
             .replace('_', "-");
-        locales()
+        if let Some(matched) = locales()
             .iter()
             .filter(|locale| {
                 let code = locale.code().replace('_', "-");
@@ -77,7 +76,27 @@ impl Locale {
             })
             .max_by_key(|locale| locale.code().len())
             .copied()
-            .unwrap_or(Locale::En)
+        {
+            return matched;
+        }
+
+        let primary = tag.split('-').next().unwrap_or_default();
+        if !primary.is_empty() {
+            let mut primary_matches = locales().iter().copied().filter(|locale| {
+                locale
+                    .code()
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|code_primary| code_primary.eq_ignore_ascii_case(primary))
+            });
+            if let Some(only) = primary_matches.next()
+                && primary_matches.next().is_none()
+            {
+                return only;
+            }
+        }
+
+        Locale::En
     }
 }
 
