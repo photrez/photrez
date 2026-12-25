@@ -381,19 +381,16 @@ const SELECTION_SHAPE_OPTIONS: [&str; 2] = ["tools.rectSelect", "tools.ellipseSe
 
 /// The header dropdown's localized labels, cached per locale.
 fn selection_shape_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str] {
-    static EN: std::sync::OnceLock<[&'static str; 2]> = std::sync::OnceLock::new();
-    static ID: std::sync::OnceLock<[&'static str; 2]> = std::sync::OnceLock::new();
-    static BJN: std::sync::OnceLock<[&'static str; 2]> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, &'static [&'static str; 2]>>,
+    > = std::sync::OnceLock::new();
 
-    let (cache, locale) = match locale {
-        crate::i18n::Locale::En => (&EN, crate::i18n::Locale::En),
-        crate::i18n::Locale::Id => (&ID, crate::i18n::Locale::Id),
-        crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
-        crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
-    };
-    cache.get_or_init(|| {
-        SELECTION_SHAPE_OPTIONS
-            .map(|key| Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str)
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    *guard.entry(locale.code()).or_insert_with(|| {
+        Box::leak(Box::new(SELECTION_SHAPE_OPTIONS.map(|key| {
+            Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
+        })))
     })
 }
 

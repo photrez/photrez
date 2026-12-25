@@ -642,6 +642,11 @@ fn locale_normalisation_degrades_to_english() {
     assert_eq!(Locale::normalize("id_ID.UTF-8"), Locale::Id);
     assert_eq!(Locale::normalize("en"), Locale::En);
     assert_eq!(Locale::normalize("en-US"), Locale::En);
+    assert_eq!(Locale::normalize("fr-FR"), Locale::Catalog("fr"));
+    assert_eq!(Locale::normalize("pt-BR"), Locale::Catalog("pt-BR"));
+    assert_eq!(Locale::normalize("pt_BR.UTF-8"), Locale::Catalog("pt-BR"));
+    assert_eq!(Locale::normalize("zh-CN"), Locale::Catalog("zh-CN"));
+    assert_eq!(Locale::normalize("zh_CN.UTF-8"), Locale::Catalog("zh-CN"));
     assert_eq!(Locale::normalize("xx-XX"), Locale::En);
     assert_eq!(Locale::normalize(""), Locale::En);
     for locale in crate::i18n::locales() {
