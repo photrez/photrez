@@ -350,6 +350,7 @@ impl App {
             {
                 pixels.grid().prewarm_mips();
             }
+            let insert_index = self.insert_index_above_active(doc_id, cx);
             if let Err(error) = self.apply_doc_command(
                 doc_id,
                 Command::AddLayer {
@@ -357,7 +358,7 @@ impl App {
                     name,
                     width: image.width as f64,
                     height: image.height as f64,
-                    index: 0,
+                    index: insert_index,
                     x: Some(x),
                     y: Some(y),
                     layer_type: Some(LayerType::Raster),

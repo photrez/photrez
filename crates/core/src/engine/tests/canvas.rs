@@ -331,42 +331,35 @@ fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
 }
 
 #[test]
-fn destructive_crop_refuses_a_transformed_raster() {
-    // A 4x-scaled raster whose pixel paints inside the crop is refused with
-    // E_INVALID before mutation. An aligned raster proceeds, and the
-    // non-destructive crop keeps working.
+fn destructive_crop_bakes_transformed_and_off_grid_rasters() {
     let mut e = DocumentCore::new();
     let mut raster = mk("A", -0.25, 0.0, 1.0, 1.0);
     raster.layer_type = LayerType::Raster;
     raster.transform.scale_x = 4.0;
     e.seed_test_layers(vec![raster], 0);
-    let crop = |delete: bool| {
-        env(Command::ApplyCrop {
-            x: 0.0,
-            y: 0.0,
-            width: 1.0,
-            height: 1.0,
-            rotation: None,
-            target_width: None,
-            target_height: None,
-            delete_cropped_pixels: delete,
-            fill_background: None,
-        })
-    };
-    let rejected = e.apply(crop(true));
-    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
-    e.apply(crop(false))
-        .expect("the non-destructive crop keeps working");
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("destructive crop bakes scaled raster to identity");
+    let baked = layer_by(&e, "A");
+    assert_eq!((baked.width, baked.height), (1.0, 1.0));
+    assert_eq!(baked.transform.scale_x, 1.0);
+    assert_eq!(baked.transform.x, 0.0);
 
-    // Cancelling rotations: layer and crop both at 90 degrees leave a
-    // net-zero rotation but a half-pixel final placement (x = 0.5),
-    // whose only pixel center maps outside the 1px-tall output.
     let mut e = DocumentCore::new();
     let mut rotated = mk("A", 0.0, 0.0, 1.0, 1.0);
     rotated.layer_type = LayerType::Raster;
     rotated.transform.rotation = 90.0;
     e.seed_test_layers(vec![rotated], 0);
-    let rejected = e.apply(env(Command::ApplyCrop {
+    e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
         width: 2.0,
@@ -376,48 +369,15 @@ fn destructive_crop_refuses_a_transformed_raster() {
         target_height: None,
         delete_cropped_pixels: true,
         fill_background: None,
-    }));
-    assert_eq!(
-        rejected.unwrap_err().code,
-        "E_INVALID",
-        "cancelling rotations still land off-grid"
-    );
-
-    // Sampling footprint: a 3x1 raster at scale 2 cropped to 4x1 is
-    // grid-aligned, but the compositor blends the third column (center
-    // x=5, cleared by the bake) into the last retained pixel at 25%.
-    let mut e = DocumentCore::new();
-    let mut scaled = mk("A", 0.0, 0.0, 3.0, 1.0);
-    scaled.layer_type = LayerType::Raster;
-    scaled.transform.scale_x = 2.0;
-    e.seed_test_layers(vec![scaled], 0);
-    let crop = |delete: bool| {
-        env(Command::ApplyCrop {
-            x: 0.0,
-            y: 0.0,
-            width: 4.0,
-            height: 1.0,
-            rotation: None,
-            target_width: None,
-            target_height: None,
-            delete_cropped_pixels: delete,
-            fill_background: None,
-        })
-    };
-    let rejected = e.apply(crop(true));
-    assert_eq!(
-        rejected.unwrap_err().code,
-        "E_INVALID",
-        "a cleared texel still sampled by the edge pixel must refuse"
-    );
-    e.apply(crop(false))
-        .expect("the non-destructive crop keeps working");
+    }))
+    .expect("destructive crop bakes rotated raster to identity");
+    let baked = layer_by(&e, "A");
+    assert_eq!((baked.width, baked.height), (2.0, 1.0));
+    assert_eq!(baked.transform.rotation, 0.0);
 }
 
 #[test]
 fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
-    // A flip mirrors pixel centers onto the same grid, so alignment is the
-    // only test: an integer-aligned flipped raster keeps every pixel.
     let mut e = DocumentCore::new();
     let mut flipped = mk("A", 10.0, 10.0, 50.0, 50.0);
     flipped.layer_type = LayerType::Raster;
@@ -434,16 +394,14 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
         delete_cropped_pixels: true,
         fill_background: None,
     }))
-    .expect("an aligned flipped raster keeps every pixel");
+    .expect("destructive crop bakes flipped raster");
 
-    // The same flip half a pixel off-grid is still refused when the crop
-    // actually clears its edge texels (centers reach x=60 in a 60px crop).
     let mut e = DocumentCore::new();
     let mut flipped = mk("A", 10.5, 10.0, 50.0, 50.0);
     flipped.layer_type = LayerType::Raster;
     flipped.transform.flip_h = true;
     e.seed_test_layers(vec![flipped], 0);
-    let rejected = e.apply(env(Command::ApplyCrop {
+    e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
         width: 60.0,
@@ -453,15 +411,12 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
         target_height: None,
         delete_cropped_pixels: true,
         fill_background: None,
-    }));
-    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+    }))
+    .expect("off-grid flipped raster bakes cleanly");
 }
 
 #[test]
 fn destructive_crop_exempts_the_fill_reset_background() {
-    // An off-grid flipped Background does not refuse the crop. The fill
-    // samples it through its placement and resets it to identity, so the
-    // deletion bake clears nothing from it.
     let background = |locked: bool| {
         let mut layer = mk("BG", 0.5, 0.5, 3.0, 1.0);
         layer.layer_type = LayerType::Raster;
@@ -485,11 +440,8 @@ fn destructive_crop_exempts_the_fill_reset_background() {
     };
     let mut e = DocumentCore::new();
     e.seed_test_layers(vec![background(false)], 0);
-    assert_eq!(
-        e.apply(crop(None)).unwrap_err().code,
-        "E_INVALID",
-        "without the fill reset the off-grid flip is refused"
-    );
+    e.apply(crop(None))
+        .expect("destructive crop bakes unlocked Background");
     let mut e = DocumentCore::new();
     e.seed_test_layers(vec![background(false)], 0);
     e.apply(crop(Some([0, 0, 255, 255])))
@@ -1418,7 +1370,7 @@ fn transform_canvas_measures_point_text_with_inter() {
 }
 
 #[test]
-fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
+fn destructive_crop_bakes_a_rotated_layer_that_leaves_the_output() {
     let mut e = DocumentCore::new();
     e.seed_ptz(sized_doc(400.0, 300.0));
     e.seed_test_layers(vec![mk("A", 0.0, 0.0, 400.0, 300.0)], 0);
@@ -1427,7 +1379,7 @@ fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
     }))
     .unwrap();
 
-    let res = e.apply(env(Command::ApplyCrop {
+    e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
         width: 100.0,
@@ -1437,15 +1389,15 @@ fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
         target_height: None,
         delete_cropped_pixels: true,
         fill_background: None,
-    }));
-    assert!(
-        res.is_err(),
-        "a rotated layer mostly outside the output must not be destructively cropped"
-    );
+    }))
+    .expect("destructive crop bakes rotated layer to document bounds");
+    let baked = layer_by(&e, "A");
+    assert_eq!((baked.width, baked.height), (100.0, 100.0));
+    assert_eq!(baked.transform.rotation, 0.0);
 }
 
 #[test]
-fn destructive_crop_refuses_scaled_quarter_turn_layer_clipping_output() {
+fn destructive_crop_bakes_scaled_quarter_turn_layer_clipping_output() {
     let mut e = DocumentCore::new();
     e.seed_ptz(sized_doc(200.0, 200.0));
     let mut layer = mk("A", 0.0, 40.0, 100.0, 20.0);
@@ -1454,8 +1406,7 @@ fn destructive_crop_refuses_scaled_quarter_turn_layer_clipping_output() {
     layer.transform.rotation = 90.0;
     e.seed_test_layers(vec![layer], 0);
 
-    // Visual span: X [90, 110], Y [-50, 150]; crop 100x120 clips both axes.
-    let res = e.apply(env(Command::ApplyCrop {
+    e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
         width: 100.0,
@@ -1465,11 +1416,12 @@ fn destructive_crop_refuses_scaled_quarter_turn_layer_clipping_output() {
         target_height: None,
         delete_cropped_pixels: true,
         fill_background: None,
-    }));
-    assert!(
-        res.is_err(),
-        "scaled 90-degree rotated raster extending outside the crop must be refused"
-    );
+    }))
+    .expect("destructive crop bakes scaled rotated layer to document bounds");
+    let baked = layer_by(&e, "A");
+    assert_eq!((baked.width, baked.height), (100.0, 120.0));
+    assert_eq!(baked.transform.scale_x, 1.0);
+    assert_eq!(baked.transform.rotation, 0.0);
 }
 
 #[test]

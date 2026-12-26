@@ -217,7 +217,7 @@ fn seed_mints_a_free_token_when_the_supplied_range_is_exhausted() {
 }
 
 #[test]
-fn crop_fill_refuses_a_background_that_only_carries_adjustment_values() {
+fn crop_fill_bakes_and_clears_background_adjustment_values() {
     let mut background = simple_layer("bg");
     background.is_background = Some(true);
     background.basic_adjustment = Some(BasicAdjustment {
@@ -228,20 +228,21 @@ fn crop_fill_refuses_a_background_that_only_carries_adjustment_values() {
     background.has_adjustments = None;
     let mut e = DocumentCore::new();
     e.seed_ptz(content(vec![background], 10.0, 10.0));
-    let error = e
-        .apply(env(Command::ApplyCrop {
-            x: 0.0,
-            y: 0.0,
-            width: 10.0,
-            height: 10.0,
-            rotation: None,
-            target_width: None,
-            target_height: None,
-            delete_cropped_pixels: false,
-            fill_background: Some([255, 0, 0, 255]),
-        }))
-        .unwrap_err();
-    assert_eq!(error.code, "E_INVALID");
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: Some([255, 0, 0, 255]),
+    }))
+    .expect("fill_background bakes adjusted Background");
+    let baked = e.layers.get(0).expect("bg");
+    assert!(baked.basic_adjustment.is_none());
+    assert_eq!(baked.opacity, 1.0);
 }
 
 #[test]

@@ -258,6 +258,12 @@ impl App {
             None
         };
         let fill = shape_fill_for_kind(&kind, fill_mode, fill_enabled, gradient, color);
+        // Visibility guard: if both fill and stroke are disabled, enable stroke.
+        let effective_stroke = if fill.kind == ShapeFillKind::None && !stroke_enabled {
+            true
+        } else {
+            stroke_enabled
+        };
         ShapeParams {
             kind,
             width,
@@ -265,36 +271,104 @@ impl App {
             radius: radius.clamp(0.0, width.min(height) / 2.0),
             fill,
             stroke: ShapeStroke {
-                enabled: stroke_enabled,
+                enabled: effective_stroke,
                 color: stroke_color,
                 width: stroke_width.max(1.0),
             },
-            arrow_head,
+            arrow_head: kind == ShapeKind::Line && arrow_head,
         }
     }
 
-    pub(super) fn apply_shape(
+    pub(super) fn apply_shape_gesture(
         &mut self,
-        start: (f64, f64),
-        end: (f64, f64),
+        pending: &PendingGesture,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let rect = normalized_rect(start, end);
-        let (x, y, _, _) = rect;
-        let (doc_w, doc_h) = self.active_document_size()?;
+        const MIN_DRAG_PX: f64 = 3.0;
+        let screen_dist = (pending.last_screen.0 - pending.start_screen.0)
+            .hypot(pending.last_screen.1 - pending.start_screen.1);
+        if screen_dist < MIN_DRAG_PX {
+            // A click on an existing shape selects it instead of creating a 1x1 shape.
+            let hit_shape_id = self
+                .active_document
+                .as_ref()
+                .and_then(|document| self.sessions.get(&document.doc_id))
+                .map(|session| session.loaded_document().content_snapshot())
+                .and_then(|content| {
+                    content.layers.iter().find_map(|layer| {
+                        if !layer.visible
+                            || layer.locked
+                            || !matches!(layer.layer_type, LayerType::Shape)
+                        {
+                            return None;
+                        }
+                        let (frame_w, frame_h) =
+                            crate::app::transform_geometry::layer_frame_size(layer);
+                        let local = crate::app::transform_geometry::document_to_layer_local(
+                            pending.start.0,
+                            pending.start.1,
+                            &layer.transform,
+                            frame_w,
+                            frame_h,
+                        );
+                        (local.x >= 0.0
+                            && local.x <= frame_w
+                            && local.y >= 0.0
+                            && local.y <= frame_h)
+                            .then(|| layer.id.clone())
+                    })
+                });
+            if let Some(shape_id) = hit_shape_id {
+                self.project_layers_with_selection(Some(shape_id.as_str()), cx);
+                cx.notify();
+            }
+            return Ok(());
+        }
+        let kind = self.state.read(cx).shape_kind;
+        let shape_box = compute_shape_box(
+            kind,
+            pending.start,
+            pending.last,
+            pending.shift,
+            pending.alt,
+        );
+        let rect = (
+            shape_box.doc_x,
+            shape_box.doc_y,
+            shape_box.width,
+            shape_box.height,
+        );
         let params = self.shape_params_for_rect(rect, cx);
+        let margin = photrez_core::render::shape_render_margin(&params);
+        let (bitmap_w, bitmap_h) = photrez_core::render::shape_raster_dimensions(&params)
+            .unwrap_or((
+                shape_box.width.ceil().max(1.0) as u32,
+                shape_box.height.ceil().max(1.0) as u32,
+            ));
         let doc_id = self.active_doc_id()?;
         let id = self.next_unused_layer_id(&doc_id)?;
+        let insert_index = self.insert_index_above_active(&doc_id, cx);
         let result = self.apply_core_command(
             &doc_id,
-            Command::AddLayer {
+            Command::AddLayerWithState {
                 id: id.clone(),
                 name: "Shape".to_string(), // i18n-exempt: layer name set by the shape tool
-                width: doc_w,
-                height: doc_h,
-                index: 0,
-                x: Some(x),
-                y: Some(y),
+                width: f64::from(bitmap_w),
+                height: f64::from(bitmap_h),
+                index: insert_index,
+                transform: Transform2D {
+                    x: shape_box.doc_x - margin,
+                    y: shape_box.doc_y - margin,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: shape_box.flip_h,
+                    flip_v: shape_box.flip_v,
+                },
+                opacity: 1.0,
+                blend_mode: photrez_core::document::content::BlendMode::Normal,
+                visible: true,
+                locked: false,
                 layer_type: Some(LayerType::Shape),
                 shape_params: Some(params),
                 text_data: None,
@@ -303,7 +377,6 @@ impl App {
             cx,
         );
         if result.is_ok() {
-            // Reproject with the new core id so the inspector fields follow the layer.
             self.project_layers_with_selection(Some(id.as_str()), cx);
         }
         result
@@ -383,6 +456,7 @@ impl App {
         let doc_id = self.active_doc_id()?;
         let id = self.next_unused_layer_id(&doc_id)?;
         let edit_id = id.clone();
+        let insert_index = self.insert_index_above_active(&doc_id, cx);
         self.apply_core_command(
             &doc_id,
             Command::AddLayer {
@@ -390,7 +464,7 @@ impl App {
                 name: format!("Text at {:.0},{:.0}", origin.0, origin.1),
                 width: layer_width,
                 height: layer_height,
-                index: 0,
+                index: insert_index,
                 x: Some(origin.0),
                 y: Some(origin.1),
                 layer_type: Some(LayerType::Text),

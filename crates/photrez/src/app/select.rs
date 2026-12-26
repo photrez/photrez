@@ -403,19 +403,17 @@ impl App {
                 "opt-shape-kind" => {
                     state.shape_kind = match index {
                         1 => ShapeKind::Ellipse,
-                        2 => ShapeKind::Line,
-                        3 => ShapeKind::Triangle,
-                        4 => ShapeKind::Star,
-                        5 => ShapeKind::BlockArrow,
-                        6 => ShapeKind::Heart,
-                        7 => ShapeKind::Diamond,
-                        8 => ShapeKind::SpeechBubble,
-                        9 => ShapeKind::Hexagon,
+                        2 | 3 => ShapeKind::Line,
+                        4 => ShapeKind::Triangle,
+                        5 => ShapeKind::Star,
+                        6 => ShapeKind::BlockArrow,
+                        7 => ShapeKind::Heart,
+                        8 => ShapeKind::Diamond,
+                        9 => ShapeKind::SpeechBubble,
+                        10 => ShapeKind::Hexagon,
                         _ => ShapeKind::Rect,
                     };
-                    // Choosing a kind clears the arrow head for every
-                    // preset except the dedicated Arrow entry.
-                    state.shape_arrow_head = false;
+                    state.shape_arrow_head = index == 3;
                 }
                 _ => {}
             }
@@ -449,16 +447,19 @@ impl App {
             self.set_text_box_mode(index == 1, cx);
         }
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {
-            let kind = self.state.read(cx).shape_kind;
+            let (kind, arrow_head) = {
+                let s = self.state.read(cx);
+                (s.shape_kind, s.shape_arrow_head)
+            };
             let line = kind == photrez_core::document::layer_params::ShapeKind::Line;
             if let Err(error) = self.edit_selected_shape(cx, |params| {
                 params.kind = kind;
-                params.arrow_head = false;
+                params.arrow_head = arrow_head;
                 if line {
-                    // A Line renders its stroke, never a gradient fill. Keep
-                    // the same Solid fallback the fill-mode control uses, but
-                    // do not turn a stroke-only shape into a filled one.
                     line_fill_fallback(&mut params.fill);
+                } else {
+                    params.width = params.width.max(1.0);
+                    params.height = params.height.max(1.0);
                 }
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);

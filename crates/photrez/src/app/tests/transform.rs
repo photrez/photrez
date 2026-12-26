@@ -543,9 +543,13 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
         window.render_frame(cx);
         drag_doc(window, (400, 300), (50.0, 50.0), (250.0, 200.0), cx);
         content.update(cx, |app, cx| {
+            app.duplicate_selected_layer_id(cx)
+                .expect("second movable layer");
             app.select_all_layers(cx);
-            app.state_for_test()
-                .update(cx, |state, _| state.active_tool = ToolId::Move);
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Move;
+                state.snap_enabled = false;
+            });
         });
         window.render_frame(cx);
         let before: Vec<(String, f64, f64)> = content.update(cx, |app, _| {
@@ -559,10 +563,11 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
             content
                 .layers
                 .iter()
+                .filter(|layer| layer.is_background != Some(true))
                 .map(|layer| (layer.id.clone(), layer.transform.x, layer.transform.y))
                 .collect()
         });
-        drag_doc(window, (400, 300), (200.0, 150.0), (240.0, 180.0), cx);
+        drag_doc(window, (400, 300), (200.0, 150.0), (240.0, 170.0), cx);
         content.update(cx, |app, _| {
             let doc_id = app.active_doc_id().unwrap();
             let content = app
@@ -571,12 +576,12 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
                 .unwrap()
                 .loaded_document()
                 .content_snapshot();
-            assert_eq!(content.layers.len(), 2);
+            assert_eq!(content.layers.len(), 3);
             for (id, x, y) in before {
                 let layer = content.layers.iter().find(|layer| layer.id == id).unwrap();
                 assert!(
                     (layer.transform.x - (x + 40.0)).abs() < 1e-3
-                        && (layer.transform.y - (y + 30.0)).abs() < 1e-3,
+                        && (layer.transform.y - (y + 20.0)).abs() < 1e-3,
                     "{id} moved to {:?} from {:?}",
                     (layer.transform.x, layer.transform.y),
                     (x, y)

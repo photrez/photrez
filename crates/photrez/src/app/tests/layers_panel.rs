@@ -2194,17 +2194,17 @@ fn merge_refuses_non_normal_blend_layers(cx: &mut gpui_kit::TestAppContext) {
         content.update(cx, |app, cx| {
             app.set_selected_blend(1, cx);
             let before = app.active_core_layer_count_for_test();
-            let error = app
-                .merge_selected_layer_down(cx)
-                .expect_err("a blended top layer cannot merge down");
-            assert!(error.contains("Multiply"), "{error}");
-            assert_eq!(app.active_core_layer_count_for_test(), before);
+            app.merge_selected_layer_down(cx)
+                .expect("a blended top layer merges down");
+            assert_eq!(
+                app.active_core_layer_count_for_test(),
+                before.map(|n| n - 1)
+            );
+            app.step_history(true, cx).expect("undo merge down");
             app.select_all_layers(cx);
-            let error = app
-                .merge_selected_layers(cx)
-                .expect_err("a blended subset cannot merge");
-            assert!(error.contains("Multiply"), "{error}");
-            assert_eq!(app.active_core_layer_count_for_test(), before);
+            app.merge_selected_layers(cx)
+                .expect("a blended subset merges");
+            assert_eq!(app.active_core_layer_count_for_test(), Some(1));
         });
     })
     .expect("test window remains open");
@@ -2453,6 +2453,8 @@ fn select_all_projects_multi_bounds_immediately(cx: &mut gpui_kit::TestAppContex
             app.create_document(200, 150, cx).expect("blank document");
             app.duplicate_selected_layer_id(cx)
                 .expect("a second pixel layer");
+            app.duplicate_selected_layer_id(cx)
+                .expect("a third pixel layer");
             app.state_for_test().update(cx, |state, _| {
                 state.selected_layers.truncate(1);
             });
@@ -2464,7 +2466,7 @@ fn select_all_projects_multi_bounds_immediately(cx: &mut gpui_kit::TestAppContex
             app.select_all_layers(cx);
             let state = app.state_for_test();
             let state = state.read(cx);
-            assert_eq!(state.selected_layers.len(), state.layers.len());
+            assert_eq!(state.selected_layers.len(), 2);
             assert!(
                 state.multi_bounds.is_some(),
                 "select all projects the combined bounds at once"
@@ -2615,6 +2617,162 @@ fn ctrl_e_multi_select_merges_selected_layers_with_tight_bounds(cx: &mut gpui_ki
             assert_eq!(merged.height, 16.0);
             let store = loaded.document.get_layer(&merged_id).expect("pixel store");
             assert_eq!((store.width, store.height), (16, 16));
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn merge_down_and_merge_selected_support_non_normal_blend_modes(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        select_layer(&content, cx, rows[0].id);
+        content.update(cx, |app, cx| {
+            app.set_selected_blend(1, cx);
+            app.merge_selected_layer_down(cx)
+                .expect("merging a Multiply layer down must succeed");
+            assert_eq!(app.active_core_layer_count_for_test(), Some(1));
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn delete_layer_protects_last_remaining_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("new doc");
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            let layer_id = app.active_core_layer_ids_for_test()[0].clone();
+            // Rename Background so is_background becomes false, then try deleting it.
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::Rename {
+                    id: layer_id,
+                    name: "Layer 0".to_string(),
+                },
+                true,
+                cx,
+            )
+            .expect("rename background");
+            app.delete_selected_layer(cx);
+            assert_eq!(
+                app.active_core_layer_count_for_test(),
+                Some(1),
+                "document must never become 0-layer"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn locked_layer_blocks_blend_and_rasterize_and_sub_locks_batch_undo(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        let top_core = rows[0].core_id.clone().expect("top core id");
+        select_layer(&content, cx, rows[0].id);
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(top_core.clone(), cx);
+            app.set_selected_blend(1, cx);
+            let (_, layer) = app.selected_layer(cx).expect("selected");
+            assert_eq!(
+                layer.blend_mode,
+                photrez_core::document::content::BlendMode::Normal,
+                "locked layer must reject blend mode changes"
+            );
+            app.toggle_layer_locked(top_core.clone(), cx);
+
+            // Multi-select sub-lock toggles both layers in 1 undo step.
+            app.select_all_layers(cx);
+            app.toggle_layer_lock(top_core, photrez_core::protocol::LockKind::Transparency, cx);
+            let doc_id = app.active_tab_id_for_test().expect("doc");
+            let snapshot = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            assert!(
+                snapshot
+                    .layers
+                    .iter()
+                    .all(|layer| layer.lock_transparency == Some(true)),
+                "sub-lock must apply to all selected layers"
+            );
+            app.step_history(true, cx).expect("1-step undo");
+            let snapshot = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            assert!(
+                snapshot
+                    .layers
+                    .iter()
+                    .all(|layer| layer.lock_transparency != Some(true)),
+                "1 undo step restores all selected layers' sub-lock"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn new_layer_inserts_above_active_and_select_all_excludes_background(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            let rows = app.state_for_test().read(cx).layers.clone();
+            assert_eq!(rows.len(), 2);
+            // Select the bottom (Background) row and add a new layer: it must land at index 1 (above Background), not 0.
+            let bg_row = rows[1].id;
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = bg_row;
+                state.selected_layers = vec![bg_row];
+            });
+            app.add_empty_layer(cx);
+            let ids = app.active_core_layer_ids_for_test();
+            assert_eq!(ids.len(), 3);
+            let selected_id = app.selected_layer(cx).expect("selected").1.id;
+            assert_eq!(
+                ids[1], selected_id,
+                "new layer must insert directly above the active layer"
+            );
+
+            // Ctrl+Alt+A must exclude Background.
+            app.select_all_layers(cx);
+            assert_eq!(
+                app.selected_layer_count(cx),
+                2,
+                "select_all_layers must exclude Background"
+            );
         });
     })
     .expect("test window remains open");

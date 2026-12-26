@@ -126,7 +126,7 @@ fn a_shape_drag_previews_live_with_shift_and_alt_before_committing(
             content
                 .update(cx, |app, cx| app.shape_preview_for_test(cx))
                 .unwrap(),
-            (-15.0, -5.0, 50.0, 30.0),
+            (-40.0, -20.0, 100.0, 60.0),
         );
 
         release(window, (w, h), (60.0, 40.0), cx);
@@ -1030,6 +1030,101 @@ fn locked_text_layer_keeps_typography_triggers_inert(cx: &mut gpui_kit::TestAppC
                 "{id} opens no popover while locked"
             );
         }
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn shape_tool_handles_direction_shift_alt_margin_click_guard_and_select(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.shape_kind = photrez_core::document::layer_params::ShapeKind::Line;
+                state.shape_arrow_head = true;
+                state.shape_stroke = true;
+                state.shape_stroke_width = 4.0;
+                state.shape_fill = false;
+            });
+        });
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        let initial_layers = content.read(cx).active_core_layer_count_for_test().unwrap();
+
+        // Click without drag (<3px) must not create a 1x1 shape layer.
+        press(window, (w, h), (40.0, 40.0), modifiers(false, false), cx);
+        release(window, (w, h), (40.0, 40.0), cx);
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            initial_layers,
+            "accidental click (<3px) must not create a shape layer"
+        );
+
+        // Right-to-left drag on Line+Arrow sets flip_h=true and offsets by -margin.
+        press(window, (w, h), (80.0, 50.0), modifiers(false, false), cx);
+        drag_to(window, (w, h), (20.0, 50.0), modifiers(true, false), cx);
+        release(window, (w, h), (20.0, 50.0), cx);
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            initial_layers + 1
+        );
+        let (flip_h, params, layer_w, layer_h, tx) = content.update(cx, |app, cx| {
+            let (_, layer) = app.selected_layer(cx).expect("selected shape");
+            (
+                layer.transform.flip_h,
+                layer.shape_params.clone().expect("shape params"),
+                layer.width,
+                layer.height,
+                layer.transform.x,
+            )
+        });
+        assert!(flip_h, "right-to-left line drag must set flip_h");
+        assert!(
+            params.height < 1.0,
+            "horizontal Shift-snapped line must stay flat, got h={}",
+            params.height
+        );
+        let (expected_w, expected_h) =
+            photrez_core::render::shape_raster_dimensions(&params).expect("shape dims");
+        assert_eq!(
+            (layer_w, layer_h),
+            (f64::from(expected_w), f64::from(expected_h)),
+            "shape layer width/height must match rasterized bitmap, not doc size"
+        );
+        assert!(
+            tx < 20.0,
+            "stroked arrow transform.x ({tx}) must be offset by -margin"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn shape_option_bar_has_arrow_preset_and_block_arrow_label(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            // Index 3 is the dedicated Arrow preset (Line + arrow_head = true).
+            app.choose_select("opt-shape-kind", 3, cx);
+        });
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.shape_kind,
+            photrez_core::document::layer_params::ShapeKind::Line
+        );
+        assert!(
+            state.shape_arrow_head,
+            "Arrow preset must enable arrow_head on Line"
+        );
     })
     .expect("test window remains open");
 }

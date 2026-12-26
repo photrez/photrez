@@ -176,7 +176,7 @@ fn blend_header(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div 
         .gap(px(GAP_2))
         .px(px(PAD_X))
         .pt(px(PAD_T))
-        .child(blend_select(blend, active_document, state, cx))
+        .child(blend_select(blend, editable, state, cx))
         .child(opacity_control(opacity, editable, state, cx));
     if !active_document {
         row = row.opacity(disabled_row_opacity());

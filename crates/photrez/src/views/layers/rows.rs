@@ -226,14 +226,20 @@ pub(super) fn layer_list(
         .border_color(color::BORDER)
         .children(layers.iter().enumerate().map(|(index, layer)| {
             let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+            let is_background = flags.get(index).is_some_and(|flag| flag.is_background);
+            let next_background = flags.get(index + 1).is_some_and(|flag| flag.is_background);
             layer_row(
                 layer,
                 RowView {
                     flags: flags.get(index).copied(),
                     active: selected_layers.contains(&layer.id) && layer.id == selected,
                     selected: selected_layers.contains(&layer.id),
-                    up_target: index.checked_sub(1).map(|up| layers[up].id),
-                    down_target: layers.get(index + 1).map(|down| down.id),
+                    up_target: (!is_background)
+                        .then(|| index.checked_sub(1).map(|up| layers[up].id))
+                        .flatten(),
+                    down_target: (!is_background && !next_background)
+                        .then(|| layers.get(index + 1).map(|down| down.id))
+                        .flatten(),
                     thumb: thumbs.get(index).and_then(|thumb| thumb.as_ref()),
                     bounds: Rc::clone(&bounds),
                     rows_bottom: Rc::clone(&rows_bottom),

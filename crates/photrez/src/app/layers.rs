@@ -171,6 +171,7 @@ impl App {
 
     /// Composite every visible layer into a new top raster layer, keeping the sources.
     pub(crate) fn stamp_visible(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.commit_text_edit(cx)?;
         let (doc_id, content) = {
             let doc_id = self.active_doc_id()?;
             let content = self.content(&doc_id)?;
@@ -413,7 +414,11 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         use photrez_core::protocol::RasterizePixels;
+        self.commit_text_edit(cx)?;
         let (doc_id, layer) = self.selected_layer(cx)?;
+        if layer.locked {
+            return Err("the selected layer is locked".to_string());
+        }
         let rendered = match layer.layer_type {
             // The compositor paints empty text as a transparent 1x1 bitmap;
             // the text rasterizer rejects empty ink, so materialize the same
@@ -455,14 +460,24 @@ impl App {
         self.state.read(cx).selected_layers.len()
     }
 
-    /// Select every layer row (Ctrl+Alt+A / Layer menu).
+    /// Select every non-Background layer row (Ctrl+Alt+A / Layer menu).
     pub(crate) fn select_all_layers(&mut self, cx: &mut Context<Self>) {
         self.cancel_layer_backed_color_picker(cx);
         self.state.update(cx, |state, _| {
-            state.selected_layers = state.layers.iter().map(|row| row.id).collect();
-            if let Some(first) = state.layers.first() {
-                state.selected_layer = first.id;
-            }
+            let selectable: Vec<u64> = state
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    !state
+                        .layer_flags
+                        .get(*index)
+                        .is_some_and(|flags| flags.is_background)
+                })
+                .map(|(_, row)| row.id)
+                .collect();
+            state.selected_layers = selectable;
+            state.selected_layer = state.selected_layers.first().copied().unwrap_or(0);
         });
         self.commit_text_edit_if_selection_left(cx);
         if !self.state.read(cx).layers.is_empty() {
@@ -496,6 +511,7 @@ impl App {
     /// Merge every selected layer into one raster at the highest selected
     /// position (`Command::MergeSelected`), seeding the composited pixels.
     pub(crate) fn merge_selected_layers(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.commit_text_edit(cx)?;
         let (doc_id, content, selected) = {
             let (doc_id, _) = self.selected_layer(cx)?;
             let content = self.content(&doc_id)?;
@@ -516,15 +532,6 @@ impl App {
         };
         if selected.len() < 2 {
             return Err("select at least two layers to merge".to_string());
-        }
-        if let Some(blended) = selected
-            .iter()
-            .find(|layer| layer.blend_mode != BlendMode::Normal)
-        {
-            return Err(format!(
-                "merge selected: cannot merge a {} blend layer whose appearance depends on layers outside the selection",
-                blend_label(&blended.blend_mode)
-            ));
         }
         let new_id = self.next_unused_layer_id(&doc_id)?;
         let ids: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
@@ -551,6 +558,7 @@ impl App {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.commit_text_edit(cx)?;
         let (doc_id, selected) = self.selected_layer(cx)?;
         let content = self.content(&doc_id)?;
         let index = content
@@ -563,20 +571,6 @@ impl App {
             .get(index + 1)
             .ok_or_else(|| "the selected layer has no layer below it".to_string())?
             .clone();
-        // The pair composite omits the backdrop each blend expects, and core
-        // keeps the lower layer's blend on the merged result.
-        if below.blend_mode != BlendMode::Normal {
-            return Err(format!(
-                "merge down: cannot merge onto a {} blend layer",
-                blend_label(&below.blend_mode)
-            ));
-        }
-        if selected.blend_mode != BlendMode::Normal {
-            return Err(format!(
-                "merge down: cannot merge a {} blend layer whose appearance depends on layers outside the pair",
-                blend_label(&selected.blend_mode)
-            ));
-        }
         let new_id = self.next_unused_layer_id(&doc_id)?;
         self.composite_and_commit(
             &doc_id,
@@ -596,6 +590,7 @@ impl App {
 
     /// Flatten every layer into one background raster.
     pub(crate) fn flatten_document(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.commit_text_edit(cx)?;
         let doc_id = self.active_doc_id()?;
         let content = self.content(&doc_id)?;
         if content.layers.len() < 2 {
@@ -707,15 +702,6 @@ impl App {
             .map_err(ApplyFailure::after_apply)?;
         cx.notify();
         Ok(())
-    }
-
-    fn target_core_ids(&self, cx: &Context<Self>, primary: &str) -> Vec<String> {
-        let ids = self.selected_core_ids(cx);
-        if ids.is_empty() {
-            vec![primary.to_string()]
-        } else {
-            ids
-        }
     }
 
     pub(crate) fn commit_new_layer(
@@ -879,7 +865,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let result = (|| {
-            let (doc_id, layer) = self.layer_by_core_id(&core_id)?;
+            let ids = self
+                .tid_group_for_core(&core_id, cx)
+                .ok_or_else(|| "the layer is no longer projected".to_string())?;
+            let (doc_id, layer) = self.layer_by_core_id(&ids[0])?;
             let locked = match kind {
                 LockKind::Base => !layer.locked,
                 LockKind::Transparency => !layer.lock_transparency.unwrap_or(false),
@@ -888,16 +877,38 @@ impl App {
             };
             self.apply_core_command(
                 &doc_id,
-                Command::SetLocked {
-                    id: layer.id,
-                    kind,
-                    locked,
-                },
+                Command::SetLayersLocked { ids, kind, locked },
                 true,
                 cx,
             )
         })();
         self.report_layer_op(result, cx);
+    }
+
+    /// Insertion index directly above the active selected layer (0 when none selected).
+    pub(crate) fn insert_index_above_active(&self, doc_id: &str, cx: &Context<Self>) -> usize {
+        let state = self.state.read(cx);
+        if state.selected_layers.is_empty() {
+            return 0;
+        }
+        let active_core_id = state
+            .layers
+            .iter()
+            .find(|row| row.id == state.selected_layer)
+            .and_then(|row| row.core_id.as_deref());
+        let Some(active_core_id) = active_core_id else {
+            return 0;
+        };
+        self.sessions
+            .get(doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .and_then(|content| {
+                content
+                    .layers
+                    .iter()
+                    .position(|layer| layer.id == active_core_id)
+            })
+            .unwrap_or(0)
     }
 
     pub(crate) fn add_empty_layer(&mut self, cx: &mut Context<Self>) {
@@ -914,6 +925,7 @@ impl App {
                 .collect();
             let name = next_new_layer_name(&names);
             let id = self.next_unused_layer_id(&doc_id)?;
+            let insert_index = self.insert_index_above_active(&doc_id, cx);
             self.commit_new_layer(
                 &doc_id,
                 &id,
@@ -923,7 +935,7 @@ impl App {
                     name,
                     width: doc_w,
                     height: doc_h,
-                    index: 0,
+                    index: insert_index,
                     x: None,
                     y: None,
                     layer_type: Some(LayerType::Raster),
@@ -946,10 +958,12 @@ impl App {
                 return Err(crate::i18n::t("adjustments.noLayerSelected"));
             }
             let (doc_id, _) = self.selected_layer(cx)?;
-            let backgrounds = self
+            let snapshot = self
                 .sessions
                 .get(&doc_id)
-                .map(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot());
+            let total_layers = snapshot.as_ref().map(|c| c.layers.len()).unwrap_or(0);
+            let backgrounds = snapshot
                 .map(|content| {
                     content
                         .layers
@@ -965,8 +979,10 @@ impl App {
                 .cloned()
                 .collect();
             if targets.is_empty() {
-                // The Background is the page itself and is never deleted.
                 return Err(crate::i18n::t("layers.cannotDeleteBackground"));
+            }
+            if total_layers <= 1 || targets.len() >= total_layers {
+                return Err("cannot delete the last remaining layer".to_string());
             }
             self.apply_core_command(&doc_id, Command::DeleteLayers { ids: targets }, true, cx)
         })();
@@ -1025,8 +1041,7 @@ impl App {
             .unwrap_or(ids)
     }
 
-    /// Set blend mode on all selected layers; unlike opacity, blend is not
-    /// locked-gated, so locked members answer too.
+    /// Set blend mode on unlocked selected layers; locked members are skipped.
     pub(crate) fn set_selected_blend(&mut self, index: usize, cx: &mut Context<Self>) {
         let result = (|| {
             let mode = BLEND_MODES
@@ -1034,7 +1049,13 @@ impl App {
                 .cloned()
                 .ok_or_else(|| "unknown blend mode".to_string())?;
             let (doc_id, layer) = self.selected_layer(cx)?;
-            let ids = self.target_core_ids(cx, &layer.id);
+            if layer.locked {
+                return Ok(());
+            }
+            let ids = self.unlocked_selected_core_ids(cx, &doc_id, &layer.id);
+            if ids.is_empty() {
+                return Ok(());
+            }
             self.apply_core_command(&doc_id, Command::SetLayersBlendMode { ids, mode }, true, cx)
         })();
         self.report_layer_op(result, cx);

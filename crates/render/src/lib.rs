@@ -79,3 +79,8 @@ pub fn shape_raster_dimensions(
 ) -> Option<(u32, u32)> {
     shape::shape_bitmap_dimensions(params).ok()
 }
+
+/// Return the outer render padding (in document pixels) around a shape's box.
+pub fn shape_render_margin(params: &photrez_document::layer_params::ShapeParams) -> f64 {
+    shape::shape_render_margin(params)
+}
