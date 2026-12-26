@@ -144,7 +144,11 @@ impl App {
         _: &MergeLayerDownAction,
         cx: &mut Context<Self>,
     ) {
-        let result = self.merge_selected_layer_down(cx);
+        let result = if self.selected_layer_count(cx) > 1 {
+            self.merge_selected_layers(cx)
+        } else {
+            self.merge_selected_layer_down(cx)
+        };
         self.report_layer_op(result, cx);
     }
 
@@ -511,20 +515,6 @@ impl App {
         if selected.len() < 2 {
             return Err("select at least two layers to merge".to_string());
         }
-        // The subset composite omits layers between selected ones, so a
-        // non-contiguous selection would bake a different stack order.
-        let positions: Vec<usize> = content
-            .layers
-            .iter()
-            .enumerate()
-            .filter(|(_, layer)| selected.iter().any(|item| item.id == layer.id))
-            .map(|(index, _)| index)
-            .collect();
-        if positions.len() != selected.len()
-            || positions.windows(2).any(|pair| pair[1] != pair[0] + 1)
-        {
-            return Err("merge selected: layers must be contiguous in the stack".to_string());
-        }
         if let Some(blended) = selected
             .iter()
             .find(|layer| layer.blend_mode != BlendMode::Normal)
@@ -544,6 +534,7 @@ impl App {
             Command::MergeSelected {
                 ids,
                 merged_id: new_id,
+                bounds: None,
             },
             Some(true),
             "Merge Layers",
@@ -593,6 +584,7 @@ impl App {
             Command::MergeDown {
                 id: selected.id,
                 merged_id: new_id,
+                bounds: None,
             },
             None,
             "Merge Down",

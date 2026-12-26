@@ -105,6 +105,11 @@ impl Document {
                 crate::engine::history::EntryPayload::Pixel { layer_id, .. } => {
                     reachable.insert(layer_id.as_str());
                 }
+                crate::engine::history::EntryPayload::MultiPixel { deltas } => {
+                    for delta in deltas {
+                        reachable.insert(delta.layer_id.as_str());
+                    }
+                }
             }
         }
         self.layers.retain(|id, _| reachable.contains(id.as_str()));
@@ -609,7 +614,7 @@ mod access;
 mod history;
 mod pixels;
 
-pub use pixels::CommitPhases;
+pub use pixels::{CommitPhases, LayerRegionWrite};
 
 #[cfg(test)]
 mod tests;

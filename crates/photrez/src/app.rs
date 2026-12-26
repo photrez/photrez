@@ -329,7 +329,7 @@ pub struct App {
     #[cfg(feature = "input-measurement")]
     frame_collector: gpui_kit::profiler::FrameTimingCollector,
     /// Active smart-guide lines while a transform snaps.
-    snap_guides: Vec<(bool, f64)>,
+    snap_guides: Vec<crate::display::canvas_bridge::SmartGuide>,
     /// Last hovered canvas position (window coords) for crop cursors.
     hover_pos: Option<Point<Pixels>>,
     /// The window scale last rendered; the native ring raster uses it.

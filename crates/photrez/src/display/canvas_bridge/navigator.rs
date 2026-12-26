@@ -222,6 +222,69 @@ pub(crate) const NAV_BOX_H: f32 = 88.;
 const NAV_H: f32 = 185.;
 const NAV_HEADER_H: f32 = 38.;
 
+/// Category of a smart alignment or equal-spacing guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmartGuideKind {
+    Canvas,
+    Layer,
+    Gap,
+}
+
+/// Typed smart guide segment in document space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SmartGuide {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    pub kind: SmartGuideKind,
+    pub is_dashed: bool,
+    pub label: Option<String>,
+}
+
+impl SmartGuide {
+    pub fn axis(vertical: bool, position: f64, kind: SmartGuideKind) -> Self {
+        if vertical {
+            Self {
+                x1: position,
+                y1: -10_000.0,
+                x2: position,
+                y2: 10_000.0,
+                kind,
+                is_dashed: true,
+                label: None,
+            }
+        } else {
+            Self {
+                x1: -10_000.0,
+                y1: position,
+                x2: 10_000.0,
+                y2: position,
+                kind,
+                is_dashed: true,
+                label: None,
+            }
+        }
+    }
+
+    pub fn is_vertical(&self) -> bool {
+        (self.x1 - self.x2).abs() < 1e-6
+    }
+
+    pub fn is_horizontal(&self) -> bool {
+        (self.y1 - self.y2).abs() < 1e-6
+    }
+
+    #[cfg(test)]
+    pub fn axis_position(&self) -> (bool, f64) {
+        if self.is_vertical() {
+            (true, self.x1)
+        } else {
+            (false, self.y1)
+        }
+    }
+}
+
 /// Crop geometry uses document space; its shield is clipped to the viewport.
 #[derive(Clone, Default)]
 pub(crate) struct CanvasOverlay {
@@ -251,8 +314,8 @@ pub(crate) struct CanvasOverlay {
     /// Mode B (interactive handles) when true; Mode A (corner brackets) when
     /// false. Only consulted while `transform` is present.
     pub transform_controls: bool,
-    /// Smart-guide lines: `(vertical, document coordinate)`.
-    pub guides: Vec<(bool, f64)>,
+    /// Typed smart-guide lines rendered over the canvas.
+    pub guides: Vec<SmartGuide>,
     /// Move-tool layer marquee `(x, y, width, height)` in document space.
     pub move_marquee: Option<(f64, f64, f64, f64)>,
     /// Move-tool hover outline as document-space corners (TL, TR, BR, BL).

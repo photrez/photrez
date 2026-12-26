@@ -2162,11 +2162,18 @@ fn merge_selected_refuses_a_non_contiguous_selection(cx: &mut gpui_kit::TestAppC
                 state.selected_layer = rows[0].id;
             });
             let before = app.active_core_layer_count_for_test();
-            let error = app
-                .merge_selected_layers(cx)
-                .expect_err("a non-contiguous subset cannot merge");
-            assert!(error.contains("contiguous"), "{error}");
-            assert_eq!(app.active_core_layer_count_for_test(), before);
+            let middle_core_id = rows[1].core_id.clone().expect("middle layer core id");
+            app.merge_selected_layers(cx)
+                .expect("a non-contiguous subset merges in stack order");
+            assert_eq!(
+                app.active_core_layer_count_for_test(),
+                before.map(|count| count - 1)
+            );
+            let after_rows = app.state_for_test().read(cx).layers.clone();
+            assert_eq!(
+                after_rows[1].core_id.as_deref(),
+                Some(middle_core_id.as_str())
+            );
         });
     })
     .expect("test window remains open");
@@ -2553,6 +2560,61 @@ fn closing_tab_evicts_cached_thumbnails_and_paint_job_generations(
                 Some(22),
                 "sibling tab paint generation must remain"
             );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn ctrl_e_multi_select_merges_selected_layers_with_tight_bounds(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("new 64x64 doc");
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            app.add_empty_layer(cx);
+            app.add_empty_layer(cx);
+            let rows = app.state_for_test().read(cx).layers.clone();
+            assert!(rows.len() >= 3);
+            let top_id = rows[0].core_id.clone().expect("top id");
+            let mid_id = rows[1].core_id.clone().expect("mid id");
+            {
+                let session = app.sessions.get_mut(&doc_id).expect("session");
+                let doc = &mut session.loaded_document_mut().document;
+                doc.write_region(&top_id, 10, 12, 4, 4, vec![255u8; 4 * 4 * 4])
+                    .expect("paint top");
+                doc.write_region(&mid_id, 20, 24, 6, 4, vec![200u8; 6 * 4 * 4])
+                    .expect("paint mid");
+            }
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = vec![rows[0].id, rows[1].id];
+                state.selected_layer = rows[0].id;
+            });
+            app.merge_layer_down_action(&crate::app::layers::MergeLayerDownAction, cx);
+            let after_rows = app.state_for_test().read(cx).layers.clone();
+            assert_eq!(
+                after_rows.len(),
+                rows.len() - 1,
+                "Ctrl+E merged 2 selected layers"
+            );
+            let merged_id = after_rows[0].core_id.clone().expect("merged id");
+            let session = app.sessions.get(&doc_id).expect("session");
+            let loaded = session.loaded_document();
+            let snapshot = loaded.content_snapshot();
+            let merged = snapshot
+                .layers
+                .iter()
+                .find(|layer| layer.id == merged_id)
+                .expect("merged layer");
+            // Tight AABB spans x=[10..26) (w=16), y=[12..28) (h=16).
+            assert_eq!(merged.transform.x, 10.0);
+            assert_eq!(merged.transform.y, 12.0);
+            assert_eq!(merged.width, 16.0);
+            assert_eq!(merged.height, 16.0);
+            let store = loaded.document.get_layer(&merged_id).expect("pixel store");
+            assert_eq!((store.width, store.height), (16, 16));
         });
     })
     .expect("test window remains open");

@@ -63,6 +63,8 @@ pub(crate) enum EntryPayload {
         before: Arc<StateNode>,
         after: Arc<StateNode>,
     },
+    /// Atomic multi-layer pixel history entry (one undo/redo step across multiple layers).
+    MultiPixel { deltas: Vec<PixelDelta> },
 }
 
 #[derive(Debug)]

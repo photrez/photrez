@@ -125,6 +125,10 @@ impl DocumentCore {
     fn entry_pixel_pairs(entry: &HistoryEntry) -> Vec<(&Arc<StateNode>, &Arc<StateNode>)> {
         match &entry.payload {
             EntryPayload::Pixel { before, after, .. } => vec![(before, after)],
+            EntryPayload::MultiPixel { deltas } => deltas
+                .iter()
+                .map(|delta| (&delta.before, &delta.after))
+                .collect(),
             EntryPayload::Native { pixel_deltas, .. } => pixel_deltas
                 .iter()
                 .map(|delta| (&delta.before, &delta.after))

@@ -18,8 +18,8 @@ pub use crate::document::content::DocumentView;
 pub use crate::document::identity::ResourceId;
 pub use crate::wire::ProtocolError;
 pub use crate::wire::command::{
-    CanvasTransform, Command, CommandResult, DocumentVersion, LockKind, PixelPatchHandoff,
-    RasterizePixels, TransformLayerEntry, TransformPatch,
+    CanvasTransform, Command, CommandResult, DocumentVersion, LockKind, MergeBounds,
+    PixelPatchHandoff, RasterizePixels, TransformLayerEntry, TransformPatch,
 };
 pub use crate::wire::history::{HistoryEntryView, HistoryQuery};
 

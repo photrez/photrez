@@ -60,10 +60,16 @@ impl DocumentCore {
             // sequence. Helpers reject E_INVALID before mutation and treat
             // unknown / not-mergeable ids as silent no-ops.
             Command::DuplicateLayer { id, new_id } => self.apply_duplicate(&id, &new_id)?,
-            Command::MergeDown { id, merged_id } => self.apply_merge_down(&id, &merged_id)?,
-            Command::MergeSelected { ids, merged_id } => {
-                self.apply_merge_selected(&ids, &merged_id)?
-            }
+            Command::MergeDown {
+                id,
+                merged_id,
+                bounds,
+            } => self.apply_merge_down(&id, &merged_id, bounds)?,
+            Command::MergeSelected {
+                ids,
+                merged_id,
+                bounds,
+            } => self.apply_merge_selected(&ids, &merged_id, bounds)?,
             Command::Flatten { merged_id } => self.apply_flatten(&merged_id)?,
             Command::RasterizeLayer { id, pixels } => self.apply_rasterize(&id, pixels)?,
             Command::ApplyBasicAdjustment { id, pixels } => self.apply_adjustment(&id, pixels)?,
@@ -136,6 +142,11 @@ impl DocumentCore {
                                 self.cursor -= 1;
                             }
                         }
+                        EntryPayload::MultiPixel { deltas } => {
+                            let restore = restored_pixel_steps(deltas, false);
+                            self.pending_pixels.extend(restore);
+                            self.cursor -= 1;
+                        }
                     }
                 }
             }
@@ -163,6 +174,11 @@ impl DocumentCore {
                                 self.pending_pixels.push((layer_id, tiles, node));
                                 self.cursor += 1;
                             }
+                        }
+                        EntryPayload::MultiPixel { deltas } => {
+                            let restore = restored_pixel_steps(deltas, true);
+                            self.pending_pixels.extend(restore);
+                            self.cursor += 1;
                         }
                     }
                 }

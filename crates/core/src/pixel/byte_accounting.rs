@@ -122,11 +122,20 @@ impl Document {
         }
 
         for entry in &self.history.entries {
-            let EntryPayload::Pixel { before, after, .. } = &entry.payload else {
-                continue;
-            };
-            for node in [before, after] {
-                visit(&mut tiles, &mut states, &mut tile_reference_count, node);
+            match &entry.payload {
+                EntryPayload::Pixel { before, after, .. } => {
+                    for node in [before, after] {
+                        visit(&mut tiles, &mut states, &mut tile_reference_count, node);
+                    }
+                }
+                EntryPayload::MultiPixel { deltas } => {
+                    for delta in deltas {
+                        for node in [&delta.before, &delta.after] {
+                            visit(&mut tiles, &mut states, &mut tile_reference_count, node);
+                        }
+                    }
+                }
+                EntryPayload::Native { .. } => {}
             }
         }
 

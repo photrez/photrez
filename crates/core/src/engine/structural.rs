@@ -21,6 +21,29 @@ fn canonical_dims(engine: &DocumentCore) -> Result<(f64, f64), ProtocolError> {
     })
 }
 
+/// Resolve optional tight merge bounds, or fall back to canonical canvas dims at (0, 0).
+fn resolve_merge_bounds(
+    engine: &DocumentCore,
+    bounds: Option<crate::wire::command::MergeBounds>,
+) -> Result<(f64, f64, f64, f64), ProtocolError> {
+    let (canonical_width, canonical_height) = canonical_dims(engine)?;
+    let Some(bounds) = bounds else {
+        return Ok((0.0, 0.0, canonical_width, canonical_height));
+    };
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+        || bounds.width < 1.0
+        || bounds.height < 1.0
+    {
+        return Err(e_invalid(
+            "merge bounds must be finite with positive dimensions",
+        ));
+    }
+    Ok((bounds.x, bounds.y, bounds.width, bounds.height))
+}
+
 /// Identity placement shared by the engine-minted raster nodes.
 fn identity_transform() -> Transform2D {
     Transform2D {
@@ -94,6 +117,7 @@ impl DocumentCore {
         &mut self,
         id: &str,
         merged_id: &str,
+        bounds: Option<crate::wire::command::MergeBounds>,
     ) -> Result<(), ProtocolError> {
         if merged_id.is_empty() {
             return Err(e_invalid("a merged layer needs a non-empty id"));
@@ -122,7 +146,7 @@ impl DocumentCore {
         let name = bottom.name.clone();
         let locked = bottom.locked || top.locked;
         let blend_mode = bottom.blend_mode.clone();
-        let (w, h) = canonical_dims(self)?;
+        let (x, y, w, h) = resolve_merge_bounds(self, bounds)?;
         let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
         let rid = self.mint_resource(&used);
         let merged = PtzLayer {
@@ -140,7 +164,11 @@ impl DocumentCore {
             basic_adjustment: None,
             resource_id: Some(rid),
             blend_mode,
-            transform: identity_transform(),
+            transform: Transform2D {
+                x,
+                y,
+                ..identity_transform()
+            },
             width: w,
             height: h,
             shape_params: None,
@@ -164,6 +192,7 @@ impl DocumentCore {
         &mut self,
         ids: &[String],
         merged_id: &str,
+        bounds: Option<crate::wire::command::MergeBounds>,
     ) -> Result<(), ProtocolError> {
         if merged_id.is_empty() {
             return Err(e_invalid("mergeSelected mergedId must not be empty"));
@@ -189,7 +218,7 @@ impl DocumentCore {
         }
         let name = selected[0].name.clone();
         let locked = selected.iter().any(|l| l.locked);
-        let (w, h) = canonical_dims(self)?;
+        let (x, y, w, h) = resolve_merge_bounds(self, bounds)?;
         let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
         let rid = self.mint_resource(&used);
         let merged = PtzLayer {
@@ -207,7 +236,11 @@ impl DocumentCore {
             basic_adjustment: None,
             resource_id: Some(rid),
             blend_mode: BlendMode::Normal,
-            transform: identity_transform(),
+            transform: Transform2D {
+                x,
+                y,
+                ..identity_transform()
+            },
             width: w,
             height: h,
             shape_params: None,

@@ -20,7 +20,7 @@ pub use photrez_format::export;
 
 #[cfg(test)]
 pub use byte_accounting::{PixelStoreBytes, TileByteReport};
-pub use document::{CommitPhases, Document};
+pub use document::{CommitPhases, Document, LayerRegionWrite};
 
 #[cfg(test)]
 mod tests;

@@ -205,6 +205,7 @@ fn merge_down_keeps_the_bottom_name_and_inherits_bottom_blend() {
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     // Only the merged node survives.
@@ -229,6 +230,7 @@ fn merge_down_merged_node_mints_fresh_resource_id() {
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     let m = layer_by(&e, "M");
@@ -247,6 +249,7 @@ fn merge_down_locked_derivation_either_source() {
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert!(layer_by(&e, "M").locked);
@@ -260,6 +263,7 @@ fn merge_down_unknown_id_is_noop() {
     e.apply(env(Command::MergeDown {
         id: "ZZZ".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(ids_of(&e), vec!["A", "B"]);
@@ -274,6 +278,7 @@ fn merge_down_bottommost_is_noop() {
     e.apply(env(Command::MergeDown {
         id: "B".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(ids_of(&e), vec!["A", "B"]);
@@ -298,6 +303,7 @@ fn merge_down_with_bystanders_places_merged_between_x_and_y() {
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     // Final stack: X, M, Y.
@@ -316,6 +322,7 @@ fn merge_down_rejects_empty_and_present_merged_id() {
     let r1 = e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "".into(),
+        bounds: None,
     }));
     assert!(r1.is_err(), "empty merged_id must be rejected");
     assert_eq!(r1.unwrap_err().code, "E_INVALID");
@@ -327,6 +334,7 @@ fn merge_down_rejects_empty_and_present_merged_id() {
     let r2 = e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "A".into(),
+        bounds: None,
     }));
     assert!(r2.is_err(), "present merged_id must be rejected");
     assert_eq!(r2.unwrap_err().code, "E_INVALID");
@@ -347,6 +355,7 @@ fn merge_selected_keeps_the_topmost_name() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(ids_of(&e), vec!["M"]);
@@ -372,6 +381,7 @@ fn merge_selected_merged_node_mints_fresh_resource_id() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into(), "C".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     let m = layer_by(&e, "M");
@@ -396,6 +406,7 @@ fn merge_selected_three_keeps_the_topmost_name() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into(), "C".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(layer_by(&e, "M").name, "Layer 1");
@@ -418,6 +429,7 @@ fn merge_selected_places_merged_at_highest_selected_position() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["B".into(), "C".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(ids_of(&e), vec!["A", "M"]);
@@ -433,6 +445,7 @@ fn merge_selected_locked_when_any_selected_locked() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert!(layer_by(&e, "M").locked);
@@ -447,6 +460,7 @@ fn merge_selected_noop_when_fewer_than_two_ids_or_matched() {
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "ZZZ".into()],
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
     assert_eq!(ids_of(&e), vec!["A", "B"]);
@@ -461,6 +475,7 @@ fn merge_selected_rejects_empty_and_present_merged_id() {
     let r1 = e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "".into(),
+        bounds: None,
     }));
     assert!(r1.is_err(), "empty merged_id must be rejected");
     assert_eq!(r1.unwrap_err().code, "E_INVALID");
@@ -472,6 +487,7 @@ fn merge_selected_rejects_empty_and_present_merged_id() {
     let r2 = e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "A".into(),
+        bounds: None,
     }));
     assert!(r2.is_err(), "present merged_id must be rejected");
     assert_eq!(r2.unwrap_err().code, "E_INVALID");
@@ -814,6 +830,7 @@ fn structural_arms_never_drop_pixel_store_buffers() {
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
+        bounds: None,
     }))
     .unwrap();
 
@@ -844,4 +861,80 @@ fn structural_arms_never_drop_pixel_store_buffers() {
         flatten.get_layer("B").is_some(),
         "source B buffer survives flatten"
     );
+}
+
+#[test]
+fn merge_down_and_merge_selected_apply_optional_tight_bounds() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(canonical_dim_doc());
+    e.seed_test_layers(
+        vec![
+            mk("A", "Layer 1", 10),
+            mk("B", "Layer 2", 20),
+            mk("C", "Layer 3", 30),
+        ],
+        0,
+    );
+    let tight = crate::wire::command::MergeBounds {
+        x: 3.0,
+        y: 4.0,
+        width: 5.0,
+        height: 6.0,
+    };
+    e.apply(env(Command::MergeDown {
+        id: "A".into(),
+        merged_id: "M1".into(),
+        bounds: Some(tight),
+    }))
+    .unwrap();
+    let m1 = layer_by(&e, "M1");
+    assert_eq!(m1.transform.x, 3.0);
+    assert_eq!(m1.transform.y, 4.0);
+    assert_eq!(m1.width, 5.0);
+    assert_eq!(m1.height, 6.0);
+
+    let tight2 = crate::wire::command::MergeBounds {
+        x: 1.0,
+        y: 2.0,
+        width: 7.0,
+        height: 8.0,
+    };
+    e.apply(env(Command::MergeSelected {
+        ids: vec!["M1".into(), "C".into()],
+        merged_id: "M2".into(),
+        bounds: Some(tight2),
+    }))
+    .unwrap();
+    let m2 = layer_by(&e, "M2");
+    assert_eq!(m2.transform.x, 1.0);
+    assert_eq!(m2.transform.y, 2.0);
+    assert_eq!(m2.width, 7.0);
+    assert_eq!(m2.height, 8.0);
+
+    let bad = e.apply(env(Command::MergeSelected {
+        ids: vec!["M2".into(), "M2".into()],
+        merged_id: "M3".into(),
+        bounds: Some(crate::wire::command::MergeBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 4.0,
+        }),
+    }));
+    // Only 1 unique layer left so MergeSelected is a no-op; verify rejection with 2 layers.
+    assert!(bad.is_ok());
+    e.seed_test_layers(vec![mk("X", "Layer X", 40), mk("Y", "Layer Y", 50)], 0);
+    let err = e
+        .apply(env(Command::MergeDown {
+            id: "X".into(),
+            merged_id: "Bad".into(),
+            bounds: Some(crate::wire::command::MergeBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 4.0,
+            }),
+        }))
+        .expect_err("zero width merge bounds must fail");
+    assert_eq!(err.code, "E_INVALID");
 }

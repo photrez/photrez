@@ -255,3 +255,67 @@ fn stale_expected_version_is_rejected_with_the_version_mismatch_code() {
         format!("E_VERSION_MISMATCH: {}", err.message)
     );
 }
+
+#[test]
+fn write_regions_atomic_commits_and_replays_multiple_layers_in_one_step() {
+    let mut reg = Document::new();
+    reg.add_layer("L1", 4, 4, vec![10u8; 4 * 4 * 4]).unwrap();
+    reg.add_layer("L2", 4, 4, vec![20u8; 4 * 4 * 4]).unwrap();
+
+    let (handoffs, _version) = reg
+        .write_regions_atomic(vec![
+            crate::pixel::LayerRegionWrite {
+                layer_id: "L1".to_string(),
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+                rgba: vec![0u8; 2 * 2 * 4],
+            },
+            crate::pixel::LayerRegionWrite {
+                layer_id: "L2".to_string(),
+                x: 1,
+                y: 1,
+                width: 2,
+                height: 2,
+                rgba: vec![99u8; 2 * 2 * 4],
+            },
+        ])
+        .expect("atomic multi-layer write succeeds");
+    assert_eq!(handoffs.len(), 2);
+    assert_eq!(reg.history_cursor(), 1, "one atomic history entry");
+    assert_eq!(
+        reg.get_layer("L1").unwrap().read_region(0, 0, 1, 1),
+        vec![0, 0, 0, 0]
+    );
+    assert_eq!(
+        reg.get_layer("L2").unwrap().read_region(1, 1, 1, 1),
+        vec![99, 99, 99, 99]
+    );
+
+    let undo = reg.apply_command(envelope(Command::Undo)).expect("undo");
+    let undo_patches = undo.pixel_patches.expect("undo returns pixel patches");
+    assert_eq!(undo_patches.len(), 2, "both layers restored in one undo");
+    assert_eq!(reg.history_cursor(), 0);
+    assert_eq!(
+        reg.get_layer("L1").unwrap().read_region(0, 0, 1, 1),
+        vec![10, 10, 10, 10]
+    );
+    assert_eq!(
+        reg.get_layer("L2").unwrap().read_region(1, 1, 1, 1),
+        vec![20, 20, 20, 20]
+    );
+
+    let redo = reg.apply_command(envelope(Command::Redo)).expect("redo");
+    let redo_patches = redo.pixel_patches.expect("redo returns pixel patches");
+    assert_eq!(redo_patches.len(), 2, "both layers re-applied in one redo");
+    assert_eq!(reg.history_cursor(), 1);
+    assert_eq!(
+        reg.get_layer("L1").unwrap().read_region(0, 0, 1, 1),
+        vec![0, 0, 0, 0]
+    );
+    assert_eq!(
+        reg.get_layer("L2").unwrap().read_region(1, 1, 1, 1),
+        vec![99, 99, 99, 99]
+    );
+}

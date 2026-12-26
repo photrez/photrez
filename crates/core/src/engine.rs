@@ -109,6 +109,7 @@ impl DocumentCore {
     fn entry_has_pixels(entry: &HistoryEntry) -> bool {
         match &entry.payload {
             EntryPayload::Pixel { .. } => true,
+            EntryPayload::MultiPixel { deltas } => !deltas.is_empty(),
             EntryPayload::Native { pixel_deltas, .. } => !pixel_deltas.is_empty(),
         }
     }
@@ -191,6 +192,30 @@ impl DocumentCore {
         self.version += 1;
         self.version
     }
+
+    pub(crate) fn apply_pixel_patches(&mut self, deltas: Vec<PixelDelta>) -> u64 {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            self.history_pruned = true;
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let cost: u64 = deltas
+            .iter()
+            .map(|delta| state_node_delta_memory_cost(&delta.before, &delta.after))
+            .sum();
+        self.entries.push(HistoryEntry {
+            seq,
+            label: "pixel".to_string(),
+            memory_cost_bytes: cost,
+            payload: EntryPayload::MultiPixel { deltas },
+        });
+        self.cursor = self.entries.len();
+        self.trim_pixel_history();
+        self.trim_history();
+        self.version += 1;
+        self.version
+    }
     /// Fold a destructive step's pixel half into the metadata entry at `idx`.
     /// The engine owns no pixel buffer; `Document` computes the
     /// before/after nodes while it bakes and hands them back here, so one
@@ -224,11 +249,43 @@ impl DocumentCore {
         let mut removed_below_cursor = 0usize;
         let mut kept = Vec::with_capacity(old.len());
         for (idx, mut entry) in old.into_iter().enumerate() {
-            let is_layer_pixel = matches!(
+            let mut drop_entry = matches!(
                 &entry.payload,
                 EntryPayload::Pixel { layer_id: l, .. } if l == layer_id
             );
-            if is_layer_pixel {
+            if !drop_entry {
+                match &mut entry.payload {
+                    EntryPayload::Native { pixel_deltas, .. } => {
+                        let removed_cost: u64 = pixel_deltas
+                            .iter()
+                            .filter(|d| d.layer_id == layer_id)
+                            .map(|d| state_node_delta_memory_cost(&d.before, &d.after))
+                            .sum();
+                        if removed_cost > 0 {
+                            entry.memory_cost_bytes =
+                                entry.memory_cost_bytes.saturating_sub(removed_cost);
+                        }
+                        pixel_deltas.retain(|d| d.layer_id != layer_id);
+                    }
+                    EntryPayload::MultiPixel { deltas } => {
+                        let removed_cost: u64 = deltas
+                            .iter()
+                            .filter(|d| d.layer_id == layer_id)
+                            .map(|d| state_node_delta_memory_cost(&d.before, &d.after))
+                            .sum();
+                        if removed_cost > 0 {
+                            entry.memory_cost_bytes =
+                                entry.memory_cost_bytes.saturating_sub(removed_cost);
+                        }
+                        deltas.retain(|d| d.layer_id != layer_id);
+                        if deltas.is_empty() {
+                            drop_entry = true;
+                        }
+                    }
+                    EntryPayload::Pixel { .. } => {}
+                }
+            }
+            if drop_entry {
                 if idx < old_cursor {
                     if kept.is_empty() {
                         // Only contiguous applied prefix removals move the floor.
@@ -237,18 +294,6 @@ impl DocumentCore {
                     removed_below_cursor += 1;
                 }
             } else {
-                if let EntryPayload::Native { pixel_deltas, .. } = &mut entry.payload {
-                    let removed_cost: u64 = pixel_deltas
-                        .iter()
-                        .filter(|d| d.layer_id == layer_id)
-                        .map(|d| state_node_delta_memory_cost(&d.before, &d.after))
-                        .sum();
-                    if removed_cost > 0 {
-                        entry.memory_cost_bytes =
-                            entry.memory_cost_bytes.saturating_sub(removed_cost);
-                    }
-                    pixel_deltas.retain(|d| d.layer_id != layer_id);
-                }
                 kept.push(entry);
             }
         }

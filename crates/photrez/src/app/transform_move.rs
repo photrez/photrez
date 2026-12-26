@@ -9,6 +9,7 @@ use crate::app::transform_geometry::{
     Handle, Point, apply_resize_handle, apply_rotation_drag, detect_press_handle,
     effective_lock_position, effective_lock_rotation, layer_center,
 };
+use crate::display::canvas_bridge::{SmartGuide, SmartGuideKind};
 use crate::state::LayerTransformReadout;
 
 use super::App;
@@ -16,8 +17,23 @@ use super::App;
 /// Axis-aligned document-space bounds: (x, y, width, height).
 pub(super) type LayerBounds = (f64, f64, f64, f64);
 
-/// A snap guide proposed while dragging: (is-vertical, document position).
-type GuideLine = (bool, f64);
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SnapRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub kind: SmartGuideKind,
+    pub priority: u8,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SnapOutcome {
+    pub dx: f64,
+    pub dy: f64,
+    pub x_guides: Vec<SmartGuide>,
+    pub y_guides: Vec<SmartGuide>,
+}
 
 /// Which target sets a Move/resize gesture may snap to.
 #[derive(Clone, Copy)]
@@ -63,6 +79,8 @@ pub(crate) struct GroupTransformDrag {
     pub mode: TransformMode,
     pub start_doc: Point,
     pub previews: Vec<(String, Transform2D)>,
+    pub snapped_x: bool,
+    pub snapped_y: bool,
     pub rotated_from_pin: bool,
 }
 
@@ -94,22 +112,428 @@ fn nearly_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
-/// The nearest source-to-target delta within `threshold`, if any.
-fn best_snap(sources: [f64; 3], targets: &[f64], threshold: f64) -> Option<(f64, f64)> {
-    let mut best: Option<(f64, f64)> = None;
-    for source in sources {
-        for target in targets {
-            let delta = target - source;
-            if delta.abs() <= threshold
-                && best
-                    .map(|(closest, _)| delta.abs() < closest.abs())
-                    .unwrap_or(true)
-            {
-                best = Some((delta, *target));
+fn axis_points(origin: f64, extent: f64) -> [f64; 3] {
+    [origin, origin + extent, origin + extent / 2.0]
+}
+
+fn format_gap_label(gap: f64) -> String {
+    format!("{}px", gap.round() as i64)
+}
+
+/// Compute edge/center alignment and equal-spacing gap snapping in document space.
+pub(crate) fn compute_smart_snap(
+    moving: SnapRect,
+    targets: &[SnapRect],
+    threshold_x: f64,
+    threshold_y: f64,
+) -> Option<SnapOutcome> {
+    let moving_x = axis_points(moving.x, moving.width);
+    let moving_y = axis_points(moving.y, moving.height);
+
+    let mut best_dx = 0.0;
+    let mut best_dx_dist = f64::INFINITY;
+    let mut best_dx_priority: i16 = -1;
+    let mut best_dx_guides: Vec<SmartGuide> = Vec::new();
+
+    let mut best_dy = 0.0;
+    let mut best_dy_dist = f64::INFINITY;
+    let mut best_dy_priority: i16 = -1;
+    let mut best_dy_guides: Vec<SmartGuide> = Vec::new();
+
+    for target in targets {
+        let target_x = axis_points(target.x, target.width);
+        let target_y = axis_points(target.y, target.height);
+        let priority = i16::from(target.priority);
+
+        for (moving_index, &moving_pos) in moving_x.iter().enumerate() {
+            for (target_index, &target_pos) in target_x.iter().enumerate() {
+                let delta = target_pos - moving_pos;
+                let dist = delta.abs();
+                let is_closer = dist < best_dx_dist - 0.001;
+                let is_tie_higher =
+                    (dist - best_dx_dist).abs() <= 0.001 && priority > best_dx_priority;
+                if dist <= threshold_x && (is_closer || is_tie_higher) {
+                    best_dx_dist = dist;
+                    best_dx_priority = priority;
+                    best_dx = delta;
+                    let line_y1 = moving.y.min(target.y) - 10.0;
+                    let line_y2 = (moving.y + moving.height).max(target.y + target.height) + 10.0;
+                    best_dx_guides = vec![SmartGuide {
+                        x1: target_pos,
+                        y1: line_y1,
+                        x2: target_pos,
+                        y2: line_y2,
+                        kind: target.kind,
+                        is_dashed: moving_index != 2 && target_index != 2,
+                        label: None,
+                    }];
+                }
+            }
+        }
+
+        for (moving_index, &moving_pos) in moving_y.iter().enumerate() {
+            for (target_index, &target_pos) in target_y.iter().enumerate() {
+                let delta = target_pos - moving_pos;
+                let dist = delta.abs();
+                let is_closer = dist < best_dy_dist - 0.001;
+                let is_tie_higher =
+                    (dist - best_dy_dist).abs() <= 0.001 && priority > best_dy_priority;
+                if dist <= threshold_y && (is_closer || is_tie_higher) {
+                    best_dy_dist = dist;
+                    best_dy_priority = priority;
+                    best_dy = delta;
+                    let line_x1 = moving.x.min(target.x) - 10.0;
+                    let line_x2 = (moving.x + moving.width).max(target.x + target.width) + 10.0;
+                    best_dy_guides = vec![SmartGuide {
+                        x1: line_x1,
+                        y1: target_pos,
+                        x2: line_x2,
+                        y2: target_pos,
+                        kind: target.kind,
+                        is_dashed: moving_index != 2 && target_index != 2,
+                        label: None,
+                    }];
+                }
             }
         }
     }
-    best
+
+    let static_layers: Vec<SnapRect> = targets
+        .iter()
+        .copied()
+        .filter(|target| {
+            target.kind == SmartGuideKind::Layer
+                && target.x.is_finite()
+                && target.y.is_finite()
+                && target.width.is_finite()
+                && target.height.is_finite()
+                && target.width > 0.0
+                && target.height > 0.0
+        })
+        .collect();
+
+    if static_layers.len() >= 2 {
+        let gap_priority: i16 = 1;
+
+        let mut sorted_x = static_layers.clone();
+        sorted_x.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for i in 0..sorted_x.len().saturating_sub(1) {
+            let first = sorted_x[i];
+            for j in (i + 1)..sorted_x.len() {
+                let second = sorted_x[j];
+                if first.x + first.width > second.x {
+                    continue;
+                }
+                let y_overlap = first.y.max(second.y)
+                    < (first.y + first.height).min(second.y + second.height) + 40.0;
+                if !y_overlap {
+                    continue;
+                }
+                let has_intervening = sorted_x.iter().enumerate().any(|(k_idx, other)| {
+                    k_idx != i
+                        && k_idx != j
+                        && other.x >= first.x + first.width
+                        && other.x + other.width <= second.x
+                        && first.y.max(other.y)
+                            < (first.y + first.height).min(other.y + other.height) + 40.0
+                });
+                if has_intervening {
+                    continue;
+                }
+                let gap = second.x - (first.x + first.width);
+                if gap >= 2.0 {
+                    let mid_y =
+                        ((first.y + first.height / 2.0) + (second.y + second.height / 2.0)) / 2.0;
+                    let label = format_gap_label(gap);
+
+                    let d_right = (second.x + second.width + gap) - moving.x;
+                    let dist_right = d_right.abs();
+                    if dist_right <= threshold_x
+                        && (dist_right < best_dx_dist - 0.001
+                            || ((dist_right - best_dx_dist).abs() <= 0.001
+                                && gap_priority > best_dx_priority))
+                    {
+                        best_dx_dist = dist_right;
+                        best_dx_priority = gap_priority;
+                        best_dx = d_right;
+                        best_dx_guides = vec![
+                            SmartGuide {
+                                x1: first.x + first.width,
+                                y1: mid_y,
+                                x2: second.x,
+                                y2: mid_y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                            SmartGuide {
+                                x1: second.x + second.width,
+                                y1: mid_y,
+                                x2: second.x + second.width + gap,
+                                y2: mid_y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                        ];
+                    }
+
+                    let d_left = (first.x - moving.width - gap) - moving.x;
+                    let dist_left = d_left.abs();
+                    if dist_left <= threshold_x
+                        && (dist_left < best_dx_dist - 0.001
+                            || ((dist_left - best_dx_dist).abs() <= 0.001
+                                && gap_priority > best_dx_priority))
+                    {
+                        best_dx_dist = dist_left;
+                        best_dx_priority = gap_priority;
+                        best_dx = d_left;
+                        best_dx_guides = vec![
+                            SmartGuide {
+                                x1: first.x - gap,
+                                y1: mid_y,
+                                x2: first.x,
+                                y2: mid_y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                            SmartGuide {
+                                x1: first.x + first.width,
+                                y1: mid_y,
+                                x2: second.x,
+                                y2: mid_y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                        ];
+                    }
+
+                    if gap > moving.width + 4.0 {
+                        let mid_gap = (gap - moving.width) / 2.0;
+                        let d_mid = (first.x + first.width + mid_gap) - moving.x;
+                        let dist_mid = d_mid.abs();
+                        if dist_mid <= threshold_x
+                            && (dist_mid < best_dx_dist - 0.001
+                                || ((dist_mid - best_dx_dist).abs() <= 0.001
+                                    && gap_priority > best_dx_priority))
+                        {
+                            best_dx_dist = dist_mid;
+                            best_dx_priority = gap_priority;
+                            best_dx = d_mid;
+                            let mid_label = format_gap_label(mid_gap);
+                            best_dx_guides = vec![
+                                SmartGuide {
+                                    x1: first.x + first.width,
+                                    y1: mid_y,
+                                    x2: first.x + first.width + mid_gap,
+                                    y2: mid_y,
+                                    kind: SmartGuideKind::Gap,
+                                    is_dashed: false,
+                                    label: Some(mid_label.clone()),
+                                },
+                                SmartGuide {
+                                    x1: first.x + first.width + mid_gap + moving.width,
+                                    y1: mid_y,
+                                    x2: second.x,
+                                    y2: mid_y,
+                                    kind: SmartGuideKind::Gap,
+                                    is_dashed: false,
+                                    label: Some(mid_label),
+                                },
+                            ];
+                        }
+                    }
+                }
+                break;
+            }
+        }
+
+        let mut sorted_y = static_layers;
+        sorted_y.sort_by(|a, b| a.y.total_cmp(&b.y));
+        for i in 0..sorted_y.len().saturating_sub(1) {
+            let first = sorted_y[i];
+            for j in (i + 1)..sorted_y.len() {
+                let second = sorted_y[j];
+                if first.y + first.height > second.y {
+                    continue;
+                }
+                let x_overlap = first.x.max(second.x)
+                    < (first.x + first.width).min(second.x + second.width) + 40.0;
+                if !x_overlap {
+                    continue;
+                }
+                let has_intervening = sorted_y.iter().enumerate().any(|(k_idx, other)| {
+                    k_idx != i
+                        && k_idx != j
+                        && other.y >= first.y + first.height
+                        && other.y + other.height <= second.y
+                        && first.x.max(other.x)
+                            < (first.x + first.width).min(other.x + other.width) + 40.0
+                });
+                if has_intervening {
+                    continue;
+                }
+                let gap = second.y - (first.y + first.height);
+                if gap >= 2.0 {
+                    let mid_x =
+                        ((first.x + first.width / 2.0) + (second.x + second.width / 2.0)) / 2.0;
+                    let label = format_gap_label(gap);
+
+                    let d_bottom = (second.y + second.height + gap) - moving.y;
+                    let dist_bottom = d_bottom.abs();
+                    if dist_bottom <= threshold_y
+                        && (dist_bottom < best_dy_dist - 0.001
+                            || ((dist_bottom - best_dy_dist).abs() <= 0.001
+                                && gap_priority > best_dy_priority))
+                    {
+                        best_dy_dist = dist_bottom;
+                        best_dy_priority = gap_priority;
+                        best_dy = d_bottom;
+                        best_dy_guides = vec![
+                            SmartGuide {
+                                x1: mid_x,
+                                y1: first.y + first.height,
+                                x2: mid_x,
+                                y2: second.y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                            SmartGuide {
+                                x1: mid_x,
+                                y1: second.y + second.height,
+                                x2: mid_x,
+                                y2: second.y + second.height + gap,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                        ];
+                    }
+
+                    let d_top = (first.y - moving.height - gap) - moving.y;
+                    let dist_top = d_top.abs();
+                    if dist_top <= threshold_y
+                        && (dist_top < best_dy_dist - 0.001
+                            || ((dist_top - best_dy_dist).abs() <= 0.001
+                                && gap_priority > best_dy_priority))
+                    {
+                        best_dy_dist = dist_top;
+                        best_dy_priority = gap_priority;
+                        best_dy = d_top;
+                        best_dy_guides = vec![
+                            SmartGuide {
+                                x1: mid_x,
+                                y1: first.y - gap,
+                                x2: mid_x,
+                                y2: first.y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                            SmartGuide {
+                                x1: mid_x,
+                                y1: first.y + first.height,
+                                x2: mid_x,
+                                y2: second.y,
+                                kind: SmartGuideKind::Gap,
+                                is_dashed: false,
+                                label: Some(label.clone()),
+                            },
+                        ];
+                    }
+
+                    if gap > moving.height + 4.0 {
+                        let mid_gap = (gap - moving.height) / 2.0;
+                        let d_mid = (first.y + first.height + mid_gap) - moving.y;
+                        let dist_mid = d_mid.abs();
+                        if dist_mid <= threshold_y
+                            && (dist_mid < best_dy_dist - 0.001
+                                || ((dist_mid - best_dy_dist).abs() <= 0.001
+                                    && gap_priority > best_dy_priority))
+                        {
+                            best_dy_dist = dist_mid;
+                            best_dy_priority = gap_priority;
+                            best_dy = d_mid;
+                            let mid_label = format_gap_label(mid_gap);
+                            best_dy_guides = vec![
+                                SmartGuide {
+                                    x1: mid_x,
+                                    y1: first.y + first.height,
+                                    x2: mid_x,
+                                    y2: first.y + first.height + mid_gap,
+                                    kind: SmartGuideKind::Gap,
+                                    is_dashed: false,
+                                    label: Some(mid_label.clone()),
+                                },
+                                SmartGuide {
+                                    x1: mid_x,
+                                    y1: first.y + first.height + mid_gap + moving.height,
+                                    x2: mid_x,
+                                    y2: second.y,
+                                    kind: SmartGuideKind::Gap,
+                                    is_dashed: false,
+                                    label: Some(mid_label),
+                                },
+                            ];
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if best_dx_guides.is_empty() && best_dy_guides.is_empty() {
+        return None;
+    }
+    Some(SnapOutcome {
+        dx: if best_dx_guides.is_empty() {
+            0.0
+        } else {
+            best_dx
+        },
+        dy: if best_dy_guides.is_empty() {
+            0.0
+        } else {
+            best_dy
+        },
+        x_guides: best_dx_guides,
+        y_guides: best_dy_guides,
+    })
+}
+
+fn resolve_snap_outcome(
+    outcome: SnapOutcome,
+    constrained_axis: Option<(f64, f64)>,
+) -> (f64, f64, Vec<SmartGuide>, bool, bool) {
+    if let Some((axis_x, axis_y)) = constrained_axis {
+        let mut best: Option<(f64, bool)> = None;
+        for (delta, component, is_x) in [(outcome.dx, axis_x, true), (outcome.dy, axis_y, false)] {
+            if delta != 0.0 && component.abs() > 1e-9 {
+                let step = delta / component;
+                if best.is_none_or(|(best_step, _)| step.abs() < best_step.abs()) {
+                    best = Some((step, is_x));
+                }
+            }
+        }
+        if let Some((step, is_x)) = best {
+            let guides = if is_x {
+                outcome.x_guides
+            } else {
+                outcome.y_guides
+            };
+            return (axis_x * step, axis_y * step, guides, is_x, !is_x);
+        }
+        return (0.0, 0.0, Vec::new(), false, false);
+    }
+    let snapped_x = !outcome.x_guides.is_empty();
+    let snapped_y = !outcome.y_guides.is_empty();
+    let mut guides = outcome.x_guides;
+    guides.extend(outcome.y_guides);
+    (outcome.dx, outcome.dy, guides, snapped_x, snapped_y)
 }
 
 /// A no-op update (click without drag, or a drag back to origin) is not a history entry.
@@ -326,7 +750,15 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn snap_guides_for_test(&self) -> &[(bool, f64)] {
+    pub(crate) fn snap_guides_for_test(&self) -> Vec<(bool, f64)> {
+        self.snap_guides
+            .iter()
+            .map(SmartGuide::axis_position)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn smart_guides_for_test(&self) -> &[SmartGuide] {
         &self.snap_guides
     }
 
@@ -601,6 +1033,8 @@ impl App {
                 y: point.1,
             },
             previews,
+            snapped_x: false,
+            snapped_y: false,
             rotated_from_pin,
         });
         true
@@ -678,7 +1112,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.group_transform_drag.is_some() {
-            return self.update_group_transform_drag(point, screen, shift, alt, cx);
+            return self.update_group_transform_drag(point, screen, shift, alt, bypass_snap, cx);
         }
         let Some(drag) = self.transform_drag.clone() else {
             return false;
@@ -765,40 +1199,21 @@ impl App {
                 .effective_camera()
                 .map(|camera| camera.zoom as f64)
                 .unwrap_or(1.0);
-            if let Some((dx, dy, guides)) = self.snap_offsets(
+            if let Some(outcome) = self.snap_offsets(
                 &drag.layer_id,
                 &next,
                 camera_zoom,
                 snap_targets,
                 (drag.snapped_x, drag.snapped_y),
             ) {
+                let (dx, dy, guides, hit_x, hit_y) =
+                    resolve_snap_outcome(outcome, constrained_axis);
+                next.x += dx;
+                next.y += dy;
                 self.snap_guides = guides;
-                if let Some((axis_x, axis_y)) = constrained_axis {
-                    // Align one guide exactly along the axis instead of pulling off it.
-                    let mut best: Option<(f64, bool)> = None;
-                    for (delta, component, vertical) in [(dx, axis_x, true), (dy, axis_y, false)] {
-                        if delta != 0.0 && component.abs() > 1e-9 {
-                            let step = delta / component;
-                            if best.is_none_or(|(best_step, _)| step.abs() < best_step.abs()) {
-                                best = Some((step, vertical));
-                            }
-                        }
-                    }
-                    if let Some((step, vertical)) = best {
-                        next.x += axis_x * step;
-                        next.y += axis_y * step;
-                        self.snap_guides
-                            .retain(|(is_vertical, _)| *is_vertical == vertical);
-                    } else {
-                        self.snap_guides.clear();
-                    }
-                } else {
-                    next.x += dx;
-                    next.y += dy;
-                }
+                snapped_x = hit_x;
+                snapped_y = hit_y;
             }
-            snapped_x = self.snap_guides.iter().any(|(vertical, _)| *vertical);
-            snapped_y = self.snap_guides.iter().any(|(vertical, _)| !*vertical);
         }
         if let Some(state) = self.transform_drag.as_mut() {
             state.snapped_x = snapped_x;
@@ -848,6 +1263,7 @@ impl App {
         screen: (f32, f32),
         shift: bool,
         alt: bool,
+        bypass_snap: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(drag) = self.group_transform_drag.clone() else {
@@ -864,9 +1280,57 @@ impl App {
         };
         let (move_dx, move_dy) =
             constrained_move_delta(doc.x - drag.start_doc.x, doc.y - drag.start_doc.y, shift);
+        let constrained_axis = if shift {
+            let length = move_dx.hypot(move_dy);
+            (length > 0.0).then_some((move_dx / length, move_dy / length))
+        } else {
+            None
+        };
+        self.snap_guides.clear();
+        let mut snapped_x = false;
+        let mut snapped_y = false;
+        let mut final_move_dx = move_dx;
+        let mut final_move_dy = move_dy;
+        if matches!(drag.mode, TransformMode::Move)
+            && !bypass_snap
+            && self.state.read(cx).snap_enabled
+        {
+            let snap_targets = {
+                let state = self.state.read(cx);
+                SnapTargets {
+                    layers: state.snap_to_layers,
+                    canvas: state.snap_to_canvas,
+                }
+            };
+            let camera_zoom = self
+                .effective_camera()
+                .map(|camera| camera.zoom as f64)
+                .unwrap_or(1.0);
+            let excluded_ids: Vec<&str> = drag
+                .members
+                .iter()
+                .map(|member| member.id.as_str())
+                .collect();
+            let moved_group = (gx + move_dx, gy + move_dy, gw, gh);
+            if let Some(outcome) = self.snap_bounds_offsets(
+                &excluded_ids,
+                moved_group,
+                camera_zoom,
+                snap_targets,
+                (drag.snapped_x, drag.snapped_y),
+            ) {
+                let (dx, dy, guides, hit_x, hit_y) =
+                    resolve_snap_outcome(outcome, constrained_axis);
+                final_move_dx += dx;
+                final_move_dy += dy;
+                self.snap_guides = guides;
+                snapped_x = hit_x;
+                snapped_y = hit_y;
+            }
+        }
         let mut previews: Vec<(String, Transform2D)> = match drag.mode {
             TransformMode::Move => {
-                let (dx, dy) = (move_dx, move_dy);
+                let (dx, dy) = (final_move_dx, final_move_dy);
                 drag.members
                     .iter()
                     .map(|member| {
@@ -950,10 +1414,10 @@ impl App {
                 mode: crate::state::HudMode::Move,
                 x: screen.0,
                 y: screen.1,
-                a: move_dx,
-                b: move_dy,
+                a: final_move_dx,
+                b: final_move_dy,
                 scale_percent: 0.0,
-                snap: shift,
+                snap: !self.snap_guides.is_empty(),
             }),
             TransformMode::Rotate => Some(crate::state::HudInfo {
                 mode: crate::state::HudMode::Rotate,
@@ -983,6 +1447,8 @@ impl App {
             self.state.update(cx, |state, _| state.hud = Some(hud));
         }
         if let Some(state) = self.group_transform_drag.as_mut() {
+            state.snapped_x = snapped_x;
+            state.snapped_y = snapped_y;
             state.previews = previews.clone();
         }
         if let Err(error) = self.preview_transform_group(&drag.members, &previews, cx) {
@@ -1001,7 +1467,7 @@ impl App {
         zoom: f64,
         targets: SnapTargets,
         snapped: (bool, bool),
-    ) -> Option<(f64, f64, Vec<GuideLine>)> {
+    ) -> Option<SnapOutcome> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let content = self
             .sessions
@@ -1010,54 +1476,70 @@ impl App {
             .content_snapshot();
         let dragged = content.layers.iter().find(|layer| layer.id == layer_id)?;
         let (dragged_w, dragged_h) = crate::app::transform_geometry::layer_frame_size(dragged);
-        let (left, top, width, height) =
-            crate::app::transform_geometry::layer_aabb(next, dragged_w, dragged_h);
-        let mut vertical_targets = Vec::new();
-        let mut horizontal_targets = Vec::new();
+        let bounds = crate::app::transform_geometry::layer_aabb(next, dragged_w, dragged_h);
+        self.snap_bounds_offsets(&[layer_id], bounds, zoom, targets, snapped)
+    }
+
+    fn snap_bounds_offsets(
+        &self,
+        excluded_ids: &[&str],
+        moving_bounds: LayerBounds,
+        zoom: f64,
+        targets: SnapTargets,
+        snapped: (bool, bool),
+    ) -> Option<SnapOutcome> {
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let content = self
+            .sessions
+            .get(&doc_id)?
+            .loaded_document()
+            .content_snapshot();
+        let mut snap_rects = Vec::new();
         if targets.canvas {
-            vertical_targets.extend([0.0, content.width / 2.0, content.width]);
-            horizontal_targets.extend([0.0, content.height / 2.0, content.height]);
+            snap_rects.push(SnapRect {
+                x: 0.0,
+                y: 0.0,
+                width: content.width,
+                height: content.height,
+                kind: SmartGuideKind::Canvas,
+                priority: 2,
+            });
         }
         if targets.layers {
             for layer in content.layers {
-                if layer.id == layer_id || !layer.visible {
+                if excluded_ids.contains(&layer.id.as_str()) || !layer.visible {
                     continue;
                 }
                 let (other_w, other_h) = crate::app::transform_geometry::layer_frame_size(layer);
-                let (x, y, w, h) =
+                let (x, y, width, height) =
                     crate::app::transform_geometry::layer_aabb(&layer.transform, other_w, other_h);
-                vertical_targets.extend([x, x + w / 2.0, x + w]);
-                horizontal_targets.extend([y, y + h / 2.0, y + h]);
+                snap_rects.push(SnapRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    kind: SmartGuideKind::Layer,
+                    priority: 1,
+                });
             }
         }
         let zoom = zoom.max(0.01);
         let capture = 9.5 / zoom;
         let release = 14.0 / zoom;
-        let best_x = best_snap(
-            [left, left + width / 2.0, left + width],
-            &vertical_targets,
+        let moving = SnapRect {
+            x: moving_bounds.0,
+            y: moving_bounds.1,
+            width: moving_bounds.2,
+            height: moving_bounds.3,
+            kind: SmartGuideKind::Layer,
+            priority: 0,
+        };
+        compute_smart_snap(
+            moving,
+            &snap_rects,
             if snapped.0 { release } else { capture },
-        );
-        let best_y = best_snap(
-            [top, top + height / 2.0, top + height],
-            &horizontal_targets,
             if snapped.1 { release } else { capture },
-        );
-        if best_x.is_none() && best_y.is_none() {
-            return None;
-        }
-        let mut guides = Vec::new();
-        if let Some((_, target)) = best_x {
-            guides.push((true, target));
-        }
-        if let Some((_, target)) = best_y {
-            guides.push((false, target));
-        }
-        Some((
-            best_x.map(|(delta, _)| delta).unwrap_or(0.0),
-            best_y.map(|(delta, _)| delta).unwrap_or(0.0),
-            guides,
-        ))
+        )
     }
 
     /// Commit the previewed transform as one history entry.
@@ -1214,13 +1696,55 @@ impl App {
         )
     }
 
-    /// Arrow-key nudge of the selected layer; one history entry per key.
+    /// Arrow-key nudge of the selected layer(s); one history entry per key.
     pub(crate) fn nudge_selected_layer(
         &mut self,
         dx: f64,
         dy: f64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let selected_ids = self.selected_core_ids(cx);
+        if selected_ids.len() > 1 {
+            let doc_id = self.active_doc_id()?;
+            let content = self
+                .sessions
+                .get(&doc_id)
+                .ok_or_else(|| "active session is missing".to_string())?
+                .loaded_document()
+                .content_snapshot();
+            let transforms: Vec<photrez_core::protocol::TransformLayerEntry> = content
+                .layers
+                .iter()
+                .filter(|layer| {
+                    selected_ids.contains(&layer.id)
+                        && !layer.locked
+                        && !effective_lock_position(layer)
+                })
+                .map(|layer| photrez_core::protocol::TransformLayerEntry {
+                    id: layer.id.clone(),
+                    transform: TransformPatch {
+                        x: layer.transform.x + dx,
+                        y: layer.transform.y + dy,
+                        scale_x: layer.transform.scale_x,
+                        scale_y: layer.transform.scale_y,
+                        rotation: layer.transform.rotation,
+                        flip_h: Some(layer.transform.flip_h),
+                        flip_v: Some(layer.transform.flip_v),
+                    },
+                })
+                .collect();
+            if transforms.is_empty() {
+                return Ok(());
+            }
+            return self.apply_core_command(
+                &doc_id,
+                Command::GroupTransformLayers {
+                    patches: transforms,
+                },
+                true,
+                cx,
+            );
+        }
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         if layer.locked || effective_lock_position(&layer) {
             return Ok(());
@@ -1356,21 +1880,107 @@ mod tests {
 
 #[cfg(test)]
 mod snap_tests {
-    use super::best_snap;
+    use super::{SnapRect, compute_smart_snap};
+    use crate::display::canvas_bridge::SmartGuideKind;
+
+    fn layer_rect(x: f64, y: f64, width: f64, height: f64) -> SnapRect {
+        SnapRect {
+            x,
+            y,
+            width,
+            height,
+            kind: SmartGuideKind::Layer,
+            priority: 1,
+        }
+    }
 
     /// Capture starts at 9.5 screen px; an axis already snapped holds to 14.
     #[test]
     fn snap_uses_a_wider_release_band_than_capture() {
-        let targets = [100.0];
-        assert_eq!(
-            best_snap([91.0, 0.0, 0.0], &targets, 9.5),
-            Some((9.0, 100.0))
+        let targets = [layer_rect(100.0, 0.0, 20.0, 20.0)];
+        // Right edge at 91 -> 9px from target left edge at 100.
+        let near = compute_smart_snap(layer_rect(81.0, 200.0, 10.0, 10.0), &targets, 9.5, 9.5)
+            .expect("within capture band");
+        assert!((near.dx - 9.0).abs() < 1e-6);
+
+        // Right edge at 88 -> 12px from target left edge: outside 9.5 capture, inside 14 release.
+        assert!(
+            compute_smart_snap(layer_rect(78.0, 200.0, 10.0, 10.0), &targets, 9.5, 9.5).is_none()
         );
-        assert_eq!(best_snap([88.0, 0.0, 0.0], &targets, 9.5), None);
-        assert_eq!(
-            best_snap([88.0, 0.0, 0.0], &targets, 14.0),
-            Some((12.0, 100.0))
+        let held = compute_smart_snap(layer_rect(78.0, 200.0, 10.0, 10.0), &targets, 14.0, 14.0)
+            .expect("within release band");
+        assert!((held.dx - 12.0).abs() < 1e-6);
+
+        // Right edge at 85 -> 15px: outside 14 release.
+        assert!(
+            compute_smart_snap(layer_rect(75.0, 200.0, 10.0, 10.0), &targets, 14.0, 14.0).is_none()
         );
-        assert_eq!(best_snap([85.0, 0.0, 0.0], &targets, 14.0), None);
+    }
+
+    #[test]
+    fn horizontal_equal_spacing_snaps_all_three_placements() {
+        // Static layers A=[0..40], B=[100..140] => gap = 60px
+        let targets = [
+            layer_rect(0.0, 100.0, 40.0, 40.0),
+            layer_rect(100.0, 100.0, 40.0, 40.0),
+        ];
+
+        // Placement 1: A -> B -> M (ideal x = 140 + 60 = 200)
+        let right = compute_smart_snap(layer_rect(197.0, 200.0, 40.0, 40.0), &targets, 8.0, 8.0)
+            .expect("A->B->M snaps");
+        assert!((right.dx - 3.0).abs() < 1e-6, "dx={}", right.dx);
+        assert_eq!(right.x_guides.len(), 2);
+        assert!(right.x_guides.iter().all(|g| g.kind == SmartGuideKind::Gap));
+        assert_eq!(right.x_guides[0].label.as_deref(), Some("60px"));
+
+        // Placement 2: M -> A -> B (ideal x = 0 - 40 - 60 = -100)
+        let left = compute_smart_snap(layer_rect(-96.0, 200.0, 40.0, 40.0), &targets, 8.0, 8.0)
+            .expect("M->A->B snaps");
+        assert!((left.dx + 4.0).abs() < 1e-6, "dx={}", left.dx);
+        assert_eq!(left.x_guides.len(), 2);
+        assert_eq!(left.x_guides[0].label.as_deref(), Some("60px"));
+
+        // Placement 3: A -> M -> B (moving width = 20, gap = 60 > 24, mid_gap = 20, ideal x = 40 + 20 = 60)
+        let mid = compute_smart_snap(layer_rect(63.0, 200.0, 20.0, 40.0), &targets, 8.0, 8.0)
+            .expect("A->M->B snaps");
+        assert!((mid.dx + 3.0).abs() < 1e-6, "dx={}", mid.dx);
+        assert_eq!(mid.x_guides.len(), 2);
+        assert_eq!(mid.x_guides[0].label.as_deref(), Some("20px"));
+    }
+
+    #[test]
+    fn vertical_equal_spacing_snaps_all_three_placements() {
+        // Static layers A=[0..40], B=[100..140] on Y => gap = 60px
+        let targets = [
+            layer_rect(100.0, 0.0, 40.0, 40.0),
+            layer_rect(100.0, 100.0, 40.0, 40.0),
+        ];
+
+        // Placement 1: A -> B -> M (ideal y = 200)
+        let bottom = compute_smart_snap(layer_rect(250.0, 196.0, 40.0, 40.0), &targets, 8.0, 8.0)
+            .expect("A->B->M vertical snaps");
+        assert!((bottom.dy - 4.0).abs() < 1e-6, "dy={}", bottom.dy);
+        assert_eq!(bottom.y_guides.len(), 2);
+        assert!(
+            bottom
+                .y_guides
+                .iter()
+                .all(|g| g.kind == SmartGuideKind::Gap)
+        );
+        assert_eq!(bottom.y_guides[0].label.as_deref(), Some("60px"));
+
+        // Placement 2: M -> A -> B (ideal y = -100)
+        let top = compute_smart_snap(layer_rect(250.0, -97.0, 40.0, 40.0), &targets, 8.0, 8.0)
+            .expect("M->A->B vertical snaps");
+        assert!((top.dy + 3.0).abs() < 1e-6, "dy={}", top.dy);
+        assert_eq!(top.y_guides.len(), 2);
+        assert_eq!(top.y_guides[0].label.as_deref(), Some("60px"));
+
+        // Placement 3: A -> M -> B (moving height = 20, mid_gap = 20, ideal y = 60)
+        let mid = compute_smart_snap(layer_rect(250.0, 57.0, 40.0, 20.0), &targets, 8.0, 8.0)
+            .expect("A->M->B vertical snaps");
+        assert!((mid.dy - 3.0).abs() < 1e-6, "dy={}", mid.dy);
+        assert_eq!(mid.y_guides.len(), 2);
+        assert_eq!(mid.y_guides[0].label.as_deref(), Some("20px"));
     }
 }

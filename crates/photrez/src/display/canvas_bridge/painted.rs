@@ -1,5 +1,131 @@
 use super::*;
 
+pub(super) fn painted_smart_guides(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    bounds: Bounds<Pixels>,
+    page: (f32, f32, f32, f32),
+    doc: (f32, f32),
+    guides: &[SmartGuide],
+) {
+    if guides.is_empty() {
+        return;
+    }
+    let (page_x, page_y, page_w, page_h) = page;
+    let (doc_w, doc_h) = doc;
+    let mut guide_mask = window.content_mask();
+    guide_mask.bounds = bounds;
+    window.with_content_mask(Some(guide_mask), |window| {
+        for guide in guides {
+            let color = match guide.kind {
+                SmartGuideKind::Canvas => gpui_kit::rgba(0x00C3_FFE6).into(),
+                SmartGuideKind::Layer => gpui_kit::rgba(0xE031_83E6).into(),
+                SmartGuideKind::Gap => gpui_kit::rgba(0xF59E_0BE6).into(),
+            };
+            let Some(from) = doc_point_to_window(
+                page_x,
+                page_y,
+                page_w,
+                page_h,
+                doc_w,
+                doc_h,
+                [guide.x1, guide.y1],
+            ) else {
+                continue;
+            };
+            let Some(to) = doc_point_to_window(
+                page_x,
+                page_y,
+                page_w,
+                page_h,
+                doc_w,
+                doc_h,
+                [guide.x2, guide.y2],
+            ) else {
+                continue;
+            };
+            let start = (f32::from(from.x), f32::from(from.y));
+            let end = (f32::from(to.x), f32::from(to.y));
+            if guide.is_dashed {
+                painted_dashed_line(window, start, end, 1.5, 4.0, 2.0, bounds, color);
+            } else if let Some(clipped) =
+                clip_line_to_rect(start, end, expanded_clip_rect(bounds, 2.0))
+            {
+                let mut path = PathBuilder::stroke(px(1.5));
+                path.move_to(point(px(clipped.from.0), px(clipped.from.1)));
+                path.line_to(point(px(clipped.to.0), px(clipped.to.1)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            if guide.kind == SmartGuideKind::Gap {
+                let mut caps = PathBuilder::stroke(px(1.5));
+                if guide.is_horizontal() {
+                    caps.move_to(point(px(start.0), px(start.1 - 4.0)));
+                    caps.line_to(point(px(start.0), px(start.1 + 4.0)));
+                    caps.move_to(point(px(end.0), px(end.1 - 4.0)));
+                    caps.line_to(point(px(end.0), px(end.1 + 4.0)));
+                } else if guide.is_vertical() {
+                    caps.move_to(point(px(start.0 - 4.0), px(start.1)));
+                    caps.line_to(point(px(start.0 + 4.0), px(start.1)));
+                    caps.move_to(point(px(end.0 - 4.0), px(end.1)));
+                    caps.line_to(point(px(end.0 + 4.0), px(end.1)));
+                }
+                if let Ok(path) = caps.build() {
+                    window.paint_path(path, color);
+                }
+                if let Some(label) = &guide.label {
+                    let mid_x = (start.0 + end.0) * 0.5;
+                    let mid_y = (start.1 + end.1) * 0.5;
+                    let badge_w = (label.len() as f32 * 7.0 + 10.0).max(32.0);
+                    let badge_h = 16.0;
+                    let badge_bounds = Bounds {
+                        origin: point(px(mid_x - badge_w * 0.5), px(mid_y - badge_h * 0.5)),
+                        size: size(px(badge_w), px(badge_h)),
+                    };
+                    window.paint_quad(gpui_kit::quad(
+                        badge_bounds,
+                        Corners::all(px(3.0)),
+                        gpui_kit::rgba(0x1B1D_22FF),
+                        gpui_kit::Edges::all(px(1.0)),
+                        color,
+                        BorderStyle::Solid,
+                    ));
+                    let font = gpui_kit::Font {
+                        weight: gpui_kit::FontWeight::BOLD,
+                        ..window.text_style().font()
+                    };
+                    let run = gpui_kit::TextRun {
+                        len: label.len(),
+                        font,
+                        color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        label.clone().into(),
+                        px(10.0),
+                        &[run],
+                        None,
+                    );
+                    let text_w = f32::from(shaped.width);
+                    let line_h = px(13.0);
+                    let text_origin = point(px(mid_x - text_w * 0.5), px(mid_y - 6.5));
+                    let _ = shaped.paint(
+                        text_origin,
+                        line_h,
+                        gpui_kit::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn painted_circle(
     window: &mut gpui_kit::Window,
     center: (f32, f32),

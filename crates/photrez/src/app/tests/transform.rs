@@ -1806,3 +1806,185 @@ fn resizing_a_text_corner_scales_the_font_in_one_entry(cx: &mut gpui_kit::TestAp
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn group_drag_snaps_to_target_and_alt_bypasses(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(200, 200, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            app.add_empty_layer(cx);
+            let rows = app.state_for_test().read(cx).layers.clone();
+            let a_id = rows[0].core_id.clone().expect("layer A");
+            let b_id = rows[1].core_id.clone().expect("layer B");
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            let patch = |x: f64, y: f64| photrez_core::protocol::TransformPatch {
+                x,
+                y,
+                scale_x: 0.25,
+                scale_y: 0.25,
+                rotation: 0.0,
+                flip_h: Some(false),
+                flip_v: Some(false),
+            };
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::GroupTransformLayers {
+                    patches: vec![
+                        photrez_core::protocol::TransformLayerEntry {
+                            id: a_id.clone(),
+                            transform: patch(20.0, 20.0),
+                        },
+                        photrez_core::protocol::TransformLayerEntry {
+                            id: b_id.clone(),
+                            transform: patch(40.0, 40.0),
+                        },
+                    ],
+                },
+                true,
+                cx,
+            )
+            .expect("position A and B");
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = vec![rows[0].id, rows[1].id];
+                state.selected_layer = rows[0].id;
+                state.snap_enabled = true;
+                state.snap_to_canvas = true;
+                state.snap_to_layers = true;
+            });
+            // Drag group center (55, 55) left 17px so group left (x=3) snaps to x=0.
+            assert!(app.begin_transform_drag((55.0, 55.0), 1.0, cx));
+            assert!(app.update_transform_drag((38.0, 55.0), (38.0, 55.0), false, false, false, cx));
+            assert!(
+                !app.smart_guides_for_test().is_empty(),
+                "group drag publishes smart guides on snap"
+            );
+            assert!(
+                app.state_for_test()
+                    .read(cx)
+                    .hud
+                    .as_ref()
+                    .is_some_and(|hud| hud.snap),
+                "HUD reports snap active"
+            );
+            let drag = app.group_transform_drag.as_ref().expect("group drag");
+            let a_snapped = drag
+                .previews
+                .iter()
+                .find(|(id, _)| id == &a_id)
+                .unwrap()
+                .1
+                .x;
+            let b_snapped = drag
+                .previews
+                .iter()
+                .find(|(id, _)| id == &b_id)
+                .unwrap()
+                .1
+                .x;
+            assert!(
+                (a_snapped - 0.0).abs() < 1e-6,
+                "A snapped to 0: {a_snapped}"
+            );
+            assert!(
+                (b_snapped - 20.0).abs() < 1e-6,
+                "B moved with group to 20: {b_snapped}"
+            );
+
+            // Alt (bypass_snap = true) disables snapping and clears guides.
+            assert!(app.update_transform_drag((38.0, 55.0), (38.0, 55.0), false, true, true, cx));
+            assert!(
+                app.smart_guides_for_test().is_empty(),
+                "bypass_snap clears smart guides"
+            );
+            let drag = app.group_transform_drag.as_ref().expect("group drag");
+            let a_free = drag
+                .previews
+                .iter()
+                .find(|(id, _)| id == &a_id)
+                .unwrap()
+                .1
+                .x;
+            assert!(
+                (a_free - 3.0).abs() < 1e-6,
+                "A stays at unsnapped 3: {a_free}"
+            );
+            app.cancel_transform_drag(cx);
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn multi_select_arrow_nudge_moves_unlocked_layers_in_one_undo(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            app.add_empty_layer(cx);
+            let rows = app.state_for_test().read(cx).layers.clone();
+            assert!(rows.len() >= 3);
+            let a_id = rows[0].core_id.clone().expect("A");
+            let b_id = rows[1].core_id.clone().expect("B");
+            let bg_id = rows[2].core_id.clone().expect("BG");
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = vec![rows[0].id, rows[1].id, rows[2].id];
+                state.selected_layer = rows[0].id;
+            });
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            let cursor_before = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_cursor();
+            app.nudge_selected_layer(10.0, 5.0, cx)
+                .expect("multi-select nudge succeeds");
+            let snapshot = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            let pos = |id: &str| {
+                let l = snapshot.layers.iter().find(|l| l.id == id).unwrap();
+                (l.transform.x, l.transform.y)
+            };
+            assert_eq!(pos(&a_id), (10.0, 5.0));
+            assert_eq!(pos(&b_id), (10.0, 5.0));
+            assert_eq!(
+                pos(&bg_id),
+                (0.0, 0.0),
+                "position-locked background stays put"
+            );
+            let cursor_after = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_cursor();
+            assert_eq!(cursor_after, cursor_before + 1, "one atomic history entry");
+
+            app.history_shortcut(false, cx);
+            let undone = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            for id in [&a_id, &b_id] {
+                let l = undone.layers.iter().find(|l| &l.id == id).unwrap();
+                assert_eq!((l.transform.x, l.transform.y), (0.0, 0.0));
+            }
+        });
+    })
+    .expect("test window remains open");
+}
