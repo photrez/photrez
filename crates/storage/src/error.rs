@@ -14,6 +14,7 @@ pub enum ServiceError {
     /// pathname can no longer be confirmed to name them (for example the
     /// destination directory moved during the save).
     PublishedUnconfirmed(String),
+    Cancelled(String),
     Internal(String),
 }
 
@@ -27,6 +28,7 @@ impl ServiceError {
             Self::Io(_) => "E_IO",
             Self::Published(_) => "E_PUBLISHED",
             Self::PublishedUnconfirmed(_) => "E_PUBLISHED_UNCONFIRMED",
+            Self::Cancelled(_) => "E_CANCELLED",
             Self::Internal(_) => "E_INTERNAL",
         }
     }
@@ -46,6 +48,7 @@ impl fmt::Display for ServiceError {
                     "Published file (location unconfirmed): {message}"
                 )
             }
+            Self::Cancelled(message) => write!(formatter, "Cancelled: {message}"),
             Self::Internal(message) => write!(formatter, "Internal service error: {message}"),
         }
     }

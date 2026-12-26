@@ -74,7 +74,7 @@ impl App {
                         .await;
                     let result = this.update(cx, |app, cx| match prepared {
                         Ok(loaded) => {
-                            app.install_prepared_import(loaded, cx)?;
+                            app.install_prepared_import(loaded, saveable_import_source(&path), cx)?;
                             if super::recents::is_recent_image_path(&path) {
                                 app.record_recent_file(&path, cx);
                             }
@@ -157,7 +157,7 @@ impl App {
                     .await;
                 let result = this.update(cx, |app, cx| match prepared {
                     Ok(loaded) => {
-                        app.install_prepared_import(loaded, cx)?;
+                        app.install_prepared_import(loaded, saveable_import_source(&path), cx)?;
                         if super::recents::is_recent_image_path(&path) {
                             app.record_recent_file(&path, cx);
                         }
@@ -266,6 +266,19 @@ fn is_project_path(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("ptz"))
+}
+
+pub(crate) fn saveable_import_source(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension().and_then(OsStr::to_str)?;
+    if ext.eq_ignore_ascii_case("png")
+        || ext.eq_ignore_ascii_case("jpg")
+        || ext.eq_ignore_ascii_case("jpeg")
+        || ext.eq_ignore_ascii_case("webp")
+    {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

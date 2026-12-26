@@ -10,7 +10,8 @@ use gpui_kit::{AppContext as _, Context, PathPromptOptions, Window};
 
 use super::{
     App, CloseDocument, ExportDocument, NewDocumentAction, OpenDocument, PrintDocument,
-    SaveDocument, SaveDocumentAs, ToggleSidePanelsAction, ensure_ptz_path,
+    SaveDocument, SaveDocumentAs, SaveTargetFormat, ToggleSidePanelsAction, resolve_save_path,
+    save_format_for_source,
 };
 use crate::display::canvas_bridge::CanvasImage;
 use crate::services::document::LoadedDocument;
@@ -159,15 +160,6 @@ impl App {
         }
     }
 
-    fn save_active_document(&mut self) -> Result<(), ServiceError> {
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| ServiceError::Conflict("no active document to save".into()))?;
-        self.save_document(&doc_id)
-    }
-
     fn save_document(&mut self, doc_id: &str) -> Result<(), ServiceError> {
         let file_io = self
             .file_io
@@ -247,6 +239,17 @@ impl App {
 
     /// File > New: open the New Document dialog and close any open menu first.
     pub(crate) fn new_document_action(&mut self, _: &NewDocumentAction, cx: &mut Context<Self>) {
+        if self.document_tabs.len() >= super::cross_doc::MAX_DOCUMENTS {
+            self.show_toast(
+                format!(
+                    "Workspace full: close a document first (max {})",
+                    super::cross_doc::MAX_DOCUMENTS
+                ),
+                crate::state::ToastSeverity::Error,
+                cx,
+            );
+            return;
+        }
         self.open_new_document(cx);
     }
 
@@ -286,6 +289,9 @@ impl App {
     pub(crate) fn close_document_action(&mut self, _: &CloseDocument, cx: &mut Context<Self>) {
         // The startup Recovery prompt owns the window until the user chooses.
         if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
+        if !self.commit_text_before_io("Close", cx) {
             return;
         }
         self.pending_close = None;
@@ -424,12 +430,33 @@ impl App {
                 doc_id: doc_id.clone(),
             });
         }
-        let has_source = self
+        let source_path = self
             .sessions
             .get(&doc_id)
             .and_then(|session| session.source_path())
-            .is_some();
-        if !has_source {
+            .map(Path::to_path_buf);
+        let layer_count = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().content_snapshot().layers.len())
+            .unwrap_or(0);
+        let Some(source_path) = source_path else {
+            if self
+                .active_document
+                .as_ref()
+                .is_none_or(|document| document.doc_id != doc_id)
+                && let Err(error) = self.activate_document(&doc_id, cx)
+            {
+                self.pending_close = None;
+                self.maybe_show_pending_bridge_consent(cx);
+                self.set_status_error(Some(format!("Save As failed: {error}")), cx);
+                return;
+            }
+            self.prompt_save_as(cx);
+            return;
+        };
+        let format = save_format_for_source(&source_path);
+        if matches!(format, Some(SaveTargetFormat::Flat(_))) && layer_count > 1 {
             if self
                 .active_document
                 .as_ref()
@@ -444,47 +471,218 @@ impl App {
             self.prompt_save_as(cx);
             return;
         }
-        match self.save_document(&doc_id) {
-            Ok(()) => self.finish_pending_close(cx),
-            Err(error) => {
-                self.pending_close = None;
-                self.maybe_show_pending_bridge_consent(cx);
-                let status = format!("Save failed ({}): {error}", error.code());
-                self.set_status_error(Some(status), cx);
+        match format {
+            Some(SaveTargetFormat::Ptz) => match self.save_document(&doc_id) {
+                Ok(()) => self.finish_pending_close(cx),
+                Err(error) => {
+                    self.pending_close = None;
+                    self.maybe_show_pending_bridge_consent(cx);
+                    let status = format!("Save failed ({}): {error}", error.code());
+                    self.set_status_error(Some(status), cx);
+                }
+            },
+            Some(SaveTargetFormat::Flat(flat_format)) => {
+                let close_intent = self.pending_close.clone();
+                self.save_flat_direct(&doc_id, source_path, flat_format, false, close_intent, cx);
+            }
+            None => {
+                self.prompt_save_as(cx);
             }
         }
+    }
+
+    fn save_quality_key(format: crate::state::ExportFormat) -> &'static str {
+        match format {
+            crate::state::ExportFormat::Jpeg => "photrez.save_quality.jpeg",
+            crate::state::ExportFormat::WebP => "photrez.save_quality.webp",
+            crate::state::ExportFormat::Png => "photrez.save_quality.png",
+        }
+    }
+
+    fn saved_quality_for(&self, format: crate::state::ExportFormat) -> Option<u8> {
+        use crate::services::settings::SettingsStore as _;
+        let settings = self.settings.as_ref()?;
+        let raw = settings.read(Self::save_quality_key(format))?;
+        raw.trim()
+            .parse::<u8>()
+            .ok()
+            .map(|value| value.clamp(1, 100))
+    }
+
+    fn persist_saved_quality(&self, format: crate::state::ExportFormat, quality: u8) {
+        use crate::services::settings::SettingsStore as _;
+        if let Some(settings) = &self.settings {
+            settings.write(
+                Self::save_quality_key(format),
+                &quality.clamp(1, 100).to_string(),
+            );
+        }
+    }
+
+    fn begin_save_progress(
+        &mut self,
+        phase: crate::state::SaveProgressPhase,
+        label: String,
+        cancel: Option<crate::state::CancelSlot>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let generation = self.state.update(cx, |state, _| {
+            state.save_generation = state.save_generation.wrapping_add(1);
+            state.save_progress = crate::state::SaveProgressState {
+                phase,
+                label,
+                cancellable: cancel.is_some(),
+            };
+            state.save_cancel = cancel;
+            state.save_generation
+        });
+        cx.notify();
+        generation
+    }
+
+    fn finish_save_progress(
+        &mut self,
+        generation: u64,
+        phase: crate::state::SaveProgressPhase,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        let updated = self.state.update(cx, |state, _| {
+            if state.save_generation != generation {
+                return false;
+            }
+            state.save_progress = crate::state::SaveProgressState {
+                phase,
+                label,
+                cancellable: false,
+            };
+            state.save_cancel = None;
+            true
+        });
+        if !updated {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2500))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.state.update(cx, |state, _| {
+                    if state.save_generation == generation {
+                        state.save_progress = crate::state::SaveProgressState::default();
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel_active_save(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            if let Some(cancel) = state.save_cancel.as_ref() {
+                cancel.cancel();
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn save_document_action(&mut self, _: &SaveDocument, cx: &mut Context<Self>) {
         if !self.commit_text_before_io("Save", cx) {
             return;
         }
-        let has_source = self
+        self.cancel_in_flight_autosave(cx);
+        let Some(doc_id) = self
             .active_document
             .as_ref()
-            .and_then(|document| self.sessions.get(&document.doc_id))
-            .and_then(|session| session.source_path())
-            .is_some();
-        if !has_source {
+            .map(|document| document.doc_id.clone())
+        else {
+            self.set_status_error(Some("Save failed: no active document".into()), cx);
+            return;
+        };
+        let (source_path, layer_count) = match self.sessions.get(&doc_id) {
+            Some(session) => (
+                session.source_path().map(Path::to_path_buf),
+                session.loaded_document().content_snapshot().layers.len(),
+            ),
+            None => {
+                self.set_status_error(Some("Save failed: no active document".into()), cx);
+                return;
+            }
+        };
+        let Some(source_path) = source_path else {
             self.prompt_save_as(cx);
             return;
+        };
+        match save_format_for_source(&source_path) {
+            Some(SaveTargetFormat::Ptz) => {
+                self.start_async_ptz_save(&doc_id, source_path, false, None, cx);
+            }
+            Some(SaveTargetFormat::Flat(_)) if layer_count > 1 => {
+                self.prompt_save_as(cx);
+            }
+            Some(SaveTargetFormat::Flat(flat_format)) => {
+                self.save_flat_direct(&doc_id, source_path, flat_format, false, None, cx);
+            }
+            None => {
+                self.prompt_save_as(cx);
+            }
         }
-        let result = self.save_active_document();
-        let error = result
-            .as_ref()
-            .err()
-            .map(|error| format!("Save failed ({}): {error}", error.code()));
-        self.set_status_error(error, cx);
-        if result.is_ok() {
-            self.project_tabs(cx);
+    }
+
+    fn save_flat_direct(
+        &mut self,
+        doc_id: &str,
+        path: PathBuf,
+        format: crate::state::ExportFormat,
+        adopt_as_save_as: bool,
+        close_intent: Option<super::CloseIntent>,
+        cx: &mut Context<Self>,
+    ) {
+        if format == crate::state::ExportFormat::Jpeg {
+            if !adopt_as_save_as && let Some(quality) = self.saved_quality_for(format) {
+                self.start_async_flat_save(
+                    doc_id,
+                    path,
+                    format,
+                    quality,
+                    adopt_as_save_as,
+                    close_intent,
+                    cx,
+                );
+                return;
+            }
+            let default_quality = self.saved_quality_for(format).unwrap_or(92);
+            self.state.update(cx, |state, _| {
+                state.save_quality = Some(crate::state::SaveQualityState {
+                    doc_id: doc_id.to_owned(),
+                    path,
+                    format,
+                    quality: default_quality,
+                    adopt_as_save_as,
+                });
+                state.open_dialog(DialogId::SaveQuality);
+            });
             cx.notify();
+            return;
         }
+        self.start_async_flat_save(
+            doc_id,
+            path,
+            format,
+            100,
+            adopt_as_save_as,
+            close_intent,
+            cx,
+        );
     }
 
     pub(crate) fn save_document_as_action(&mut self, _: &SaveDocumentAs, cx: &mut Context<Self>) {
         if !self.commit_text_before_io("Save As", cx) {
             return;
         }
+        self.cancel_in_flight_autosave(cx);
         self.prompt_save_as(cx);
     }
 
@@ -560,37 +758,467 @@ impl App {
         close_intent: Option<&super::CloseIntent>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let result = (|| {
-            let path = ensure_ptz_path(path)?;
-            let file_io = self.ensure_file_io()?;
-            file_io
-                .approve_path(&path)
-                .map_err(|error| format!("Save As failed ({}): {error}", error.code()))?;
-            self.sessions
-                .save(doc_id, file_io.as_ref(), &path, &SaveStream)
-                .map_err(|error| format!("Save As failed ({}): {error}", error.code()))?;
-            Ok(path)
-        })();
-        let path = match result {
-            Ok(path) => path,
+        let (path, format) = match resolve_save_path(path) {
+            Ok(resolved) => resolved,
             Err(error) => {
                 self.clear_close_intent(close_intent, cx);
                 return Err(error);
             }
         };
-        self.state.update(cx, |state, _| state.status_error = None);
-        self.record_recent_file(&path, cx);
-        self.project_tabs(cx);
-        cx.notify();
-        if let Some(intent) = close_intent
-            && self.pending_close.as_ref() == Some(intent)
-        {
-            self.pending_close = None;
-            self.finish_close_intent(intent.clone(), cx);
-        } else if close_intent.is_some() {
-            self.maybe_show_pending_bridge_consent(cx);
+        match format {
+            SaveTargetFormat::Ptz => {
+                self.start_async_ptz_save(doc_id, path, true, close_intent.cloned(), cx);
+                Ok(())
+            }
+            SaveTargetFormat::Flat(flat_format) => {
+                let layer_count = self
+                    .sessions
+                    .get(doc_id)
+                    .map(|session| session.loaded_document().content_snapshot().layers.len())
+                    .unwrap_or(0);
+                if layer_count > 1 {
+                    self.state.update(cx, |state, _| {
+                        state.save_flatten = Some(crate::state::SaveFlattenConfirmState {
+                            doc_id: doc_id.to_owned(),
+                            path,
+                            format: flat_format,
+                            layer_count,
+                            save_ptz_backup: true,
+                        });
+                        state.open_dialog(DialogId::SaveFlattenConfirm);
+                    });
+                    cx.notify();
+                    return Ok(());
+                }
+                self.save_flat_direct(doc_id, path, flat_format, true, close_intent.cloned(), cx);
+                Ok(())
+            }
         }
-        Ok(())
+    }
+
+    pub(crate) fn toggle_save_flatten_backup(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            if let Some(flatten) = state.save_flatten.as_mut() {
+                flatten.save_ptz_backup = !flatten.save_ptz_backup;
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_save_flatten(&mut self, cx: &mut Context<Self>) {
+        let close_intent = self.pending_close.clone();
+        self.state.update(cx, |state, _| {
+            state.save_flatten = None;
+            state.active_dialog = None;
+            state.clear_dialog_transient_selectors();
+        });
+        self.clear_close_intent(close_intent.as_ref(), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_save_flatten(&mut self, cx: &mut Context<Self>) {
+        let Some(flatten) = self.state.update(cx, |state, _| {
+            state.active_dialog = None;
+            state.clear_dialog_transient_selectors();
+            state.save_flatten.take()
+        }) else {
+            return;
+        };
+        let close_intent = self
+            .pending_close
+            .clone()
+            .filter(|intent| intent.doc_id() == flatten.doc_id);
+        if flatten.save_ptz_backup {
+            let backup_path = flatten.path.with_extension("ptz");
+            let backup_result = (|| -> Result<(), String> {
+                let file_io = self.ensure_file_io()?;
+                file_io
+                    .approve_path(&backup_path)
+                    .map_err(|error| format!("Backup save failed ({}): {error}", error.code()))?;
+                let snapshot = self
+                    .sessions
+                    .get(&flatten.doc_id)
+                    .ok_or_else(|| "Backup save failed: document session is not open".to_owned())?
+                    .loaded_document()
+                    .save_snapshot()
+                    .map_err(|error| format!("Backup save failed ({}): {error}", error.code()))?;
+                snapshot
+                    .write_to(
+                        file_io.as_ref(),
+                        &backup_path,
+                        &SaveStream,
+                        crate::services::save_stream::PublishMode::Replace,
+                    )
+                    .map_err(|error| format!("Backup save failed ({}): {error}", error.code()))?;
+                Ok(())
+            })();
+            if let Err(error) = backup_result {
+                self.clear_close_intent(close_intent.as_ref(), cx);
+                self.set_status_error(Some(error), cx);
+                return;
+            }
+            self.record_recent_file(&backup_path, cx);
+        }
+        self.save_flat_direct(
+            &flatten.doc_id,
+            flatten.path,
+            flatten.format,
+            true,
+            close_intent,
+            cx,
+        );
+    }
+
+    pub(crate) fn set_save_quality(&mut self, quality: u8, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            if let Some(save_quality) = state.save_quality.as_mut() {
+                save_quality.quality = quality.clamp(1, 100);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_save_quality(&mut self, cx: &mut Context<Self>) {
+        let close_intent = self.pending_close.clone();
+        self.state.update(cx, |state, _| {
+            state.save_quality = None;
+            state.active_dialog = None;
+            state.clear_dialog_transient_selectors();
+        });
+        self.clear_close_intent(close_intent.as_ref(), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_save_quality(&mut self, cx: &mut Context<Self>) {
+        let Some(quality_state) = self.state.update(cx, |state, _| {
+            state.active_dialog = None;
+            state.clear_dialog_transient_selectors();
+            state.save_quality.take()
+        }) else {
+            return;
+        };
+        self.persist_saved_quality(quality_state.format, quality_state.quality);
+        let close_intent = self
+            .pending_close
+            .clone()
+            .filter(|intent| intent.doc_id() == quality_state.doc_id);
+        self.start_async_flat_save(
+            &quality_state.doc_id,
+            quality_state.path,
+            quality_state.format,
+            quality_state.quality,
+            quality_state.adopt_as_save_as,
+            close_intent,
+            cx,
+        );
+    }
+
+    fn start_async_ptz_save(
+        &mut self,
+        doc_id: &str,
+        path: PathBuf,
+        adopt_as_save_as: bool,
+        close_intent: Option<super::CloseIntent>,
+        cx: &mut Context<Self>,
+    ) {
+        let prefix = if adopt_as_save_as { "Save As" } else { "Save" };
+        let setup = (|| -> Result<_, String> {
+            let file_io = self.ensure_file_io()?;
+            file_io
+                .approve_path(&path)
+                .map_err(|error| format!("{prefix} failed ({}): {error}", error.code()))?;
+            let session = self
+                .sessions
+                .get(doc_id)
+                .ok_or_else(|| format!("{prefix} failed: document session is not open"))?;
+            let revision = session.revision();
+            let snapshot = session
+                .loaded_document()
+                .save_snapshot()
+                .map_err(|error| format!("{prefix} failed ({}): {error}", error.code()))?;
+            Ok((file_io, revision, snapshot))
+        })();
+        let (file_io, saved_revision, snapshot) = match setup {
+            Ok(values) => values,
+            Err(error) => {
+                self.clear_close_intent(close_intent.as_ref(), cx);
+                self.set_status_error(Some(error), cx);
+                return;
+            }
+        };
+        let cancel_slot = crate::state::CancelSlot::new();
+        let cancel_flag = cancel_slot.flag();
+        let encoded_layers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let total_layers = snapshot.raster_count();
+        let generation = self.begin_save_progress(
+            crate::state::SaveProgressPhase::Encoding,
+            "Saving project...".to_string(),
+            Some(cancel_slot),
+            cx,
+        );
+        let doc_id = doc_id.to_owned();
+        let progress_counter = Arc::clone(&encoded_layers);
+        cx.spawn(async move |this, cx| {
+            let write_path = path.clone();
+            let outcome = cx
+                .background_spawn(async move {
+                    let mut on_progress = |done: usize, _total: usize| {
+                        progress_counter.store(done, Ordering::Relaxed);
+                    };
+                    snapshot.write_to_with_hooks(
+                        file_io.as_ref(),
+                        &write_path,
+                        &SaveStream,
+                        crate::services::save_stream::PublishMode::Replace,
+                        Some(cancel_flag.as_ref()),
+                        Some(&mut on_progress),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(authorized_path) => {
+                    let display_name = adopt_as_save_as
+                        .then(|| {
+                            authorized_path
+                                .file_name()
+                                .and_then(OsStr::to_str)
+                                .filter(|name| !name.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .flatten();
+                    let _ = app.sessions.adopt_saved_file(
+                        &doc_id,
+                        &authorized_path,
+                        saved_revision,
+                        display_name.clone(),
+                    );
+                    if let Some(name) = display_name
+                        && app
+                            .active_document
+                            .as_ref()
+                            .is_some_and(|doc| doc.doc_id == doc_id)
+                    {
+                        app.state.update(cx, |state, _| state.document_name = name);
+                    }
+                    app.state.update(cx, |state, _| state.status_error = None);
+                    app.record_recent_file(&authorized_path, cx);
+                    app.project_tabs(cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Done,
+                        "Saved".to_string(),
+                        cx,
+                    );
+                    if let Some(ref intent) = close_intent
+                        && app.pending_close.as_ref() == Some(intent)
+                    {
+                        app.pending_close = None;
+                        app.finish_close_intent(intent.clone(), cx);
+                    } else if close_intent.is_some() {
+                        app.maybe_show_pending_bridge_consent(cx);
+                    }
+                }
+                Err(ServiceError::Cancelled(_)) => {
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Cancelled,
+                        "Cancelled".to_string(),
+                        cx,
+                    );
+                }
+                Err(ServiceError::Published(message)) => {
+                    let _ = app.sessions.mark_unconfirmed_save(&doc_id, Some(&path));
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Error,
+                        "Save failed".to_string(),
+                        cx,
+                    );
+                    app.set_status_error(
+                        Some(format!("{prefix} failed (E_PUBLISHED): {message}")),
+                        cx,
+                    );
+                }
+                Err(ServiceError::PublishedUnconfirmed(message)) => {
+                    let _ = app.sessions.mark_unconfirmed_save(&doc_id, None);
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Error,
+                        "Save failed".to_string(),
+                        cx,
+                    );
+                    app.set_status_error(
+                        Some(format!(
+                            "{prefix} failed (E_PUBLISHED_UNCONFIRMED): {message}"
+                        )),
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Error,
+                        "Save failed".to_string(),
+                        cx,
+                    );
+                    app.set_status_error(
+                        Some(format!("{prefix} failed ({}): {error}", error.code())),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+        if total_layers > 0 {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let stop = this
+                        .update(cx, |app, cx| {
+                            let state = app.state.read(cx);
+                            if state.save_generation != generation
+                                || !matches!(
+                                    state.save_progress.phase,
+                                    crate::state::SaveProgressPhase::Encoding
+                                        | crate::state::SaveProgressPhase::Writing
+                                )
+                            {
+                                return true;
+                            }
+                            let done = encoded_layers.load(Ordering::Relaxed);
+                            let (phase, label) = if done >= total_layers {
+                                (
+                                    crate::state::SaveProgressPhase::Writing,
+                                    "Writing to disk...".to_string(),
+                                )
+                            } else if done > 0 {
+                                (
+                                    crate::state::SaveProgressPhase::Encoding,
+                                    format!("Encoding {done}/{total_layers} layers"),
+                                )
+                            } else {
+                                return false;
+                            };
+                            app.state.update(cx, |state, _| {
+                                state.save_progress.phase = phase;
+                                state.save_progress.label = label;
+                            });
+                            cx.notify();
+                            false
+                        })
+                        .unwrap_or(true);
+                    if stop {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_async_flat_save(
+        &mut self,
+        doc_id: &str,
+        path: PathBuf,
+        format: crate::state::ExportFormat,
+        quality: u8,
+        adopt_as_save_as: bool,
+        close_intent: Option<super::CloseIntent>,
+        cx: &mut Context<Self>,
+    ) {
+        let setup = (|| -> Result<_, String> {
+            let (content, input, image_format) = self.prepare_export_snapshot(doc_id, &path)?;
+            let revision = self
+                .sessions
+                .get(doc_id)
+                .ok_or_else(|| "Save failed: document session is not open".to_owned())?
+                .revision();
+            Ok((content, input, image_format, revision))
+        })();
+        let (content, input, image_format, saved_revision) = match setup {
+            Ok(values) => values,
+            Err(error) => {
+                self.clear_close_intent(close_intent.as_ref(), cx);
+                self.set_status_error(Some(error), cx);
+                return;
+            }
+        };
+        let generation = self.begin_save_progress(
+            crate::state::SaveProgressPhase::Encoding,
+            format!("Saving {}...", format.label()),
+            None,
+            cx,
+        );
+        let doc_id = doc_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let write_path = path.clone();
+            let outcome = cx
+                .background_spawn(async move {
+                    Self::run_export_job(content, input, image_format, quality, &write_path)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(()) => {
+                    let display_name = adopt_as_save_as
+                        .then(|| {
+                            path.file_name()
+                                .and_then(OsStr::to_str)
+                                .filter(|name| !name.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .flatten();
+                    let _ = app.sessions.adopt_saved_file(
+                        &doc_id,
+                        &path,
+                        saved_revision,
+                        display_name.clone(),
+                    );
+                    if let Some(name) = display_name
+                        && app
+                            .active_document
+                            .as_ref()
+                            .is_some_and(|doc| doc.doc_id == doc_id)
+                    {
+                        app.state.update(cx, |state, _| state.document_name = name);
+                    }
+                    app.state.update(cx, |state, _| state.status_error = None);
+                    app.record_recent_file(&path, cx);
+                    app.project_tabs(cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Done,
+                        "Saved".to_string(),
+                        cx,
+                    );
+                    if let Some(ref intent) = close_intent
+                        && app.pending_close.as_ref() == Some(intent)
+                    {
+                        app.pending_close = None;
+                        app.finish_close_intent(intent.clone(), cx);
+                    } else if close_intent.is_some() {
+                        app.maybe_show_pending_bridge_consent(cx);
+                    }
+                }
+                Err(error) => {
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    app.finish_save_progress(
+                        generation,
+                        crate::state::SaveProgressPhase::Error,
+                        "Save failed".to_string(),
+                        cx,
+                    );
+                    app.set_status_error(Some(error), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_document_action(&mut self, _: &OpenDocument, cx: &mut Context<Self>) {
@@ -661,7 +1289,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let loaded = super::open::prepare_import(decoded, path)?;
-        self.install_prepared_import(loaded, cx)?;
+        self.install_prepared_import(loaded, super::open::saveable_import_source(path), cx)?;
         if super::recents::is_recent_image_path(path) {
             self.record_recent_file(path, cx);
         }
@@ -672,12 +1300,13 @@ impl App {
     pub(crate) fn install_prepared_import(
         &mut self,
         mut loaded: LoadedDocument,
+        source_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let rgba = std::mem::take(&mut loaded.display_rgba);
         let canvas = CanvasImage::from_rgba(loaded.display_width, loaded.display_height, rgba)
             .map_err(|error| format!("image presentation failed: {error:?}"))?;
-        self.install_document(loaded, canvas, None, cx)
+        self.install_document(loaded, canvas, source_path, cx)
     }
 
     pub(crate) fn export_document_action(&mut self, _: &ExportDocument, cx: &mut Context<Self>) {
@@ -707,40 +1336,26 @@ impl App {
             if let Some(format) = format {
                 state.export_format = format;
             }
+            state.export_in_progress = false;
+            state.export_done_name = None;
+            state.export_error = None;
             state.open_dialog(DialogId::Export);
         });
         cx.notify();
     }
 
-    /// Complete the suffix, refusing a name the dialog did not confirm.
-    fn checked_export_path(
-        path: &Path,
+    /// Quick Export: open the save picker directly and toast on completion.
+    pub(crate) fn quick_export(
+        &mut self,
         format: crate::state::ExportFormat,
-    ) -> Result<std::path::PathBuf, String> {
-        let mut completed = path.to_path_buf();
-        if completed.extension().is_none() {
-            completed.set_extension(format.extension());
-        }
-        if completed != path && completed.exists() {
-            return Err(format!(
-                "Export failed: {} already exists; pick another name",
-                completed.display()
-            ));
-        }
-        Ok(completed)
-    }
-
-    /// The dialog's Export button: pick a path and encode with the chosen format and quality.
-    pub(crate) fn export_now(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| {
-            state.active_dialog = None;
-            state.clear_dialog_transient_selectors();
-        });
-        self.maybe_show_pending_bridge_consent(cx);
-        let Some((directory, suggested)) = self.export_prompt(cx) else {
-            self.set_status_error(Some("Export failed: no active document".into()), cx);
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
             return;
-        };
+        }
+        if !self.commit_text_before_io("Export", cx) {
+            return;
+        }
         let Some(doc_id) = self
             .active_document
             .as_ref()
@@ -749,8 +1364,9 @@ impl App {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
         };
+        let directory = self.suggested_directory();
+        let suggested = format!("{}.{}", self.suggested_stem(), format.extension());
         let quality = self.state.read(cx).export_quality;
-        let format = self.state.read(cx).export_format;
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn(async move |this, cx| {
             let selected = match receiver.await {
@@ -778,7 +1394,7 @@ impl App {
             };
             let snapshot =
                 this.update(cx, |app, _| app.prepare_export_snapshot(&doc_id, &selected));
-            let (content, input, format) = match snapshot {
+            let (content, input, image_format) = match snapshot {
                 Ok(Ok(snapshot)) => snapshot,
                 Ok(Err(error)) => {
                     this.update(cx, |app, cx| app.set_status_error(Some(error), cx))
@@ -789,12 +1405,170 @@ impl App {
             };
             let outcome = cx
                 .background_spawn(async move {
-                    Self::run_export_job(content, input, format, quality, &selected)
+                    Self::run_export_job(content, input, image_format, quality, &selected)
+                        .map(|()| selected)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match outcome {
-                Ok(()) => app.set_status_error(None, cx),
+                Ok(path) => {
+                    app.set_status_error(None, cx);
+                    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("image");
+                    app.show_toast(
+                        crate::i18n::t_args("dialogs.export.saved", &[("name", name)]),
+                        crate::state::ToastSeverity::Info,
+                        cx,
+                    );
+                }
                 Err(error) => app.set_status_error(Some(error), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Complete the suffix, refusing a name the dialog did not confirm.
+    fn checked_export_path(
+        path: &Path,
+        format: crate::state::ExportFormat,
+    ) -> Result<std::path::PathBuf, String> {
+        let mut completed = path.to_path_buf();
+        if completed.extension().is_none() {
+            completed.set_extension(format.extension());
+        }
+        if completed != path && completed.exists() {
+            return Err(format!(
+                "Export failed: {} already exists; pick another name",
+                completed.display()
+            ));
+        }
+        Ok(completed)
+    }
+
+    /// The dialog's Export button: pick a path and encode with the chosen format and quality.
+    pub(crate) fn export_now(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).export_in_progress {
+            return;
+        }
+        let Some((directory, suggested)) = self.export_prompt(cx) else {
+            self.set_status_error(Some("Export failed: no active document".into()), cx);
+            return;
+        };
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+        else {
+            self.set_status_error(Some("Export failed: no active document".into()), cx);
+            return;
+        };
+        let quality = self.state.read(cx).export_quality;
+        let format = self.state.read(cx).export_format;
+        self.state.update(cx, |state, _| {
+            state.clear_dialog_transient_selectors();
+            state.export_in_progress = true;
+            state.export_done_name = None;
+            state.export_error = None;
+        });
+        cx.notify();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(Some(path))) => match Self::checked_export_path(&path, format) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        this.update(cx, |app, cx| {
+                            app.state.update(cx, |state, _| {
+                                state.export_in_progress = false;
+                                state.export_error = Some(error.clone());
+                            });
+                            app.set_status_error(Some(error), cx);
+                        })
+                        .ok();
+                        return;
+                    }
+                },
+                Ok(Ok(None)) => {
+                    this.update(cx, |app, cx| {
+                        app.state
+                            .update(cx, |state, _| state.export_in_progress = false);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Ok(Err(error)) => {
+                    let status = format!("Export failed: {error:?}");
+                    this.update(cx, |app, cx| {
+                        app.state.update(cx, |state, _| {
+                            state.export_in_progress = false;
+                            state.export_error = Some(status.clone());
+                        });
+                        app.set_status_error(Some(status), cx);
+                    })
+                    .ok();
+                    return;
+                }
+                Err(error) => {
+                    let status = format!("Export dialog failed: {error:?}");
+                    this.update(cx, |app, cx| {
+                        app.state.update(cx, |state, _| {
+                            state.export_in_progress = false;
+                            state.export_error = Some(status.clone());
+                        });
+                        app.set_status_error(Some(status), cx);
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let snapshot =
+                this.update(cx, |app, _| app.prepare_export_snapshot(&doc_id, &selected));
+            let (content, input, format) = match snapshot {
+                Ok(Ok(snapshot)) => snapshot,
+                Ok(Err(error)) => {
+                    this.update(cx, |app, cx| {
+                        app.state.update(cx, |state, _| {
+                            state.export_in_progress = false;
+                            state.export_error = Some(error.clone());
+                        });
+                        app.set_status_error(Some(error), cx);
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let outcome = cx
+                .background_spawn(async move {
+                    Self::run_export_job(content, input, format, quality, &selected)
+                        .map(|()| selected)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("image")
+                        .to_owned();
+                    app.state.update(cx, |state, _| {
+                        state.export_in_progress = false;
+                        state.export_done_name = Some(name.clone());
+                        state.export_error = None;
+                    });
+                    app.set_status_error(None, cx);
+                    app.show_toast(
+                        crate::i18n::t_args("dialogs.export.saved", &[("name", name.as_str())]),
+                        crate::state::ToastSeverity::Info,
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    app.state.update(cx, |state, _| {
+                        state.export_in_progress = false;
+                        state.export_error = Some(error.clone());
+                    });
+                    app.set_status_error(Some(error), cx);
+                }
             });
         })
         .detach();
@@ -1270,11 +2044,20 @@ impl App {
 
     /// Clear the active dialog ID; each caller owns any session cleanup.
     pub(crate) fn close_active_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).active_dialog == Some(DialogId::Export)
+            && self.state.read(cx).export_in_progress
+        {
+            return;
+        }
         self.commit_num_field(cx);
         self.state.update(cx, |state, _| {
             if state.active_dialog == Some(DialogId::Recovery) {
                 state.recovery_entries.clear();
             }
+            state.export_done_name = None;
+            state.export_error = None;
+            state.save_flatten = None;
+            state.save_quality = None;
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
@@ -1286,6 +2069,17 @@ impl App {
     /// here. Alert prompts (dirty close) keep their explicit decision buttons.
     pub(crate) fn dismiss_chrome_dialog(&mut self, cx: &mut Context<Self>) {
         let dialog = self.state.read(cx).active_dialog;
+        if dialog == Some(DialogId::Export) && self.state.read(cx).export_in_progress {
+            return;
+        }
+        if dialog == Some(DialogId::SaveFlattenConfirm) {
+            self.cancel_save_flatten(cx);
+            return;
+        }
+        if dialog == Some(DialogId::SaveQuality) {
+            self.cancel_save_quality(cx);
+            return;
+        }
         let dropdown_open = {
             let state = self.state.read(cx);
             state.export_format_open
@@ -1645,6 +2439,9 @@ mod tests {
                     .expect("second tab is active")
                     .doc_id
                     .clone();
+                app.sessions
+                    .mark_dirty(&second)
+                    .expect("the second tab is dirty");
                 app.create_document(8, 8, cx).expect("third tab");
                 let third = app
                     .active_document
@@ -1652,6 +2449,9 @@ mod tests {
                     .expect("third tab is active")
                     .doc_id
                     .clone();
+                app.sessions
+                    .mark_dirty(&third)
+                    .expect("the third tab is dirty");
                 app.activate_document(&clean, cx)
                     .expect("the clean tab becomes active");
 
@@ -1715,6 +2515,15 @@ mod tests {
                     .doc_id
                     .clone();
                 app.create_document(8, 8, cx).expect("second tab");
+                let second = app
+                    .active_document
+                    .as_ref()
+                    .expect("second tab is active")
+                    .doc_id
+                    .clone();
+                app.sessions
+                    .mark_dirty(&second)
+                    .expect("the second tab is dirty");
                 app.sessions
                     .mark_dirty(&first)
                     .expect("the first tab is dirty");
@@ -1844,6 +2653,9 @@ mod tests {
 
                 app.export_document_action(&ExportDocument, cx);
                 app.export_now(cx);
+                app.state
+                    .update(cx, |state, _| state.export_in_progress = false);
+                app.close_active_dialog(cx);
                 let restored_on_confirm =
                     app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
 

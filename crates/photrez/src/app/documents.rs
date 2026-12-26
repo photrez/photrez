@@ -225,6 +225,14 @@ impl App {
     /// Close one tab. A dirty tab opens the same save/discard prompt as a
     /// dirty document close; the prompt's discard/save actions close this tab.
     pub(crate) fn close_document_tab(&mut self, doc_id: &str, cx: &mut Context<Self>) -> bool {
+        if self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.doc_id == doc_id)
+            && !self.commit_text_before_io("Close", cx)
+        {
+            return false;
+        }
         let Some(session) = self.sessions.get(doc_id) else {
             return false;
         };
@@ -405,6 +413,12 @@ impl App {
         if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
             return Err("document dimensions must be 1..=16384".to_string());
         }
+        if self.document_tabs.len() >= super::cross_doc::MAX_DOCUMENTS {
+            return Err(format!(
+                "Workspace full: close a document first (max {})",
+                super::cross_doc::MAX_DOCUMENTS
+            ));
+        }
         let id = format!("native-doc-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let fill = match background {
             crate::state::NewDocBackground::White => 255u8,
@@ -417,9 +431,6 @@ impl App {
         let canvas =
             CanvasImage::from_rgba(width, height, rgba).map_err(|error| format!("{error:?}"))?;
         self.install_document(loaded, canvas, None, cx)?;
-        self.sessions
-            .mark_dirty(&id)
-            .map_err(|error| format!("dirty state failed: {error:?}"))?;
         self.project_tabs(cx);
         self.state.update(cx, |state, _| state.active_dialog = None);
         cx.notify();

@@ -28,6 +28,7 @@ pub(super) fn map_error(
         ServiceError::Io(_) => io_code,
         ServiceError::Published(_) => "published",
         ServiceError::PublishedUnconfirmed(_) => "published_unconfirmed",
+        ServiceError::Cancelled(_) => "cancelled",
         ServiceError::Internal(_) => "internal",
     };
     OperationError {
@@ -60,10 +61,6 @@ mod tests {
 
     #[test]
     fn active_save_conflict_is_not_reported_as_an_existing_output() {
-        // RED before fix: every Conflict mapped to output_exists, so a caller
-        // blocked by a live save was told to choose another output path.
-        // GREEN: the active save gets its own retry guidance, while an
-        // occupied destination keeps output_exists.
         let active = map_error(
             &ServiceError::Conflict("A save session already uses this target".into()),
             "save",
@@ -83,11 +80,6 @@ mod tests {
 
     #[test]
     fn a_post_publication_failure_names_the_published_output() {
-        // RED before fix: the directory-sync failure surfaced as `internal`
-        // with no path, so a caller could retry and meet its own published
-        // file as an occupied destination.
-        // GREEN: the failure keeps its own code and names the visible output;
-        // pre-publication failures keep the ordinary message.
         let published = map_error_with_output(
             &ServiceError::Published("directory sync failed".into()),
             "render_document",

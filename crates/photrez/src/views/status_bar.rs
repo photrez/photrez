@@ -159,6 +159,7 @@ pub fn render(
         .child(ui::pin(right_group(
             status_error,
             autosave,
+            &state.read(cx).save_progress,
             history_open,
             cx,
         )))
@@ -378,15 +379,58 @@ fn autosave_cell(autosave: crate::state::AutosaveStatus) -> Option<gpui_kit::Any
     )
 }
 
+fn save_progress_cell(
+    progress: &crate::state::SaveProgressState,
+    cx: &Context<crate::app::App>,
+) -> Option<gpui_kit::AnyElement> {
+    use crate::state::SaveProgressPhase;
+    let (dot, text) = match progress.phase {
+        SaveProgressPhase::Idle => return None,
+        SaveProgressPhase::Encoding | SaveProgressPhase::Writing => {
+            (color::YELLOW_400, color::TEXT_DIM)
+        }
+        SaveProgressPhase::Done => (color::GREEN_400, color::TEXT_DIM),
+        SaveProgressPhase::Cancelled | SaveProgressPhase::Error => (color::RED_400, color::RED_400),
+    };
+    let mut row = h_flex()
+        .id("save-progress")
+        .test_support()
+        .items_center()
+        .gap(px(4.0))
+        .child(div().size(px(8.0)).rounded_full().bg(dot))
+        .child(div().text_color(text).child(progress.label.clone()));
+    if progress.cancellable {
+        row = row.child(
+            div()
+                .id("save-cancel")
+                .test_support()
+                .px(px(4.0))
+                .cursor_pointer()
+                .text_color(color::TEXT_DIM)
+                .hover(|s| s.text_color(color::TEXT))
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.cancel_active_save(cx);
+                }))
+                .child("Cancel"),
+        );
+    }
+    Some(row.into_any_element())
+}
+
 fn right_group(
     status_error: Option<&str>,
     autosave: crate::state::AutosaveStatus,
+    save_progress: &crate::state::SaveProgressState,
     history_open: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     h_flex()
         .flex_shrink_0()
         .gap(px(RIGHT_GAP))
+        .when_some(save_progress_cell(save_progress, cx), |row, cell| {
+            row.child(cell)
+        })
         .when_some(autosave_cell(autosave), |row, cell| row.child(cell))
         .when_some(status_error, |row, message| {
             row.child(

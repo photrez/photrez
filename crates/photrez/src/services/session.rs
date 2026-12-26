@@ -227,6 +227,36 @@ impl DocumentSession {
         Ok(())
     }
 
+    fn adopt_saved_file(
+        &mut self,
+        path: &Path,
+        saved_revision: u64,
+        display_name: Option<String>,
+    ) -> Result<(), ServiceError> {
+        self.ensure_open()?;
+        self.source_path = Some(path.to_path_buf());
+        if let Some(name) = display_name {
+            self.display_name = name;
+        }
+        self.save_count = self.save_count.saturating_add(1);
+        if self.revision == saved_revision {
+            self.saved_revision = saved_revision;
+            self.saved_marker = self.current_marker();
+            self.dirty_override = false;
+        }
+        Ok(())
+    }
+
+    fn mark_unconfirmed_save(&mut self, adopt_path: Option<&Path>) -> Result<(), ServiceError> {
+        self.ensure_open()?;
+        if let Some(path) = adopt_path {
+            self.source_path = Some(path.to_path_buf());
+        }
+        self.dirty_override = true;
+        self.save_count = self.save_count.saturating_add(1);
+        Ok(())
+    }
+
     fn discard(&mut self) -> Result<(), ServiceError> {
         self.ensure_open()?;
         self.closed = true;
@@ -353,6 +383,30 @@ impl SessionRegistry {
             .get_mut(doc_id)
             .ok_or_else(|| ServiceError::Conflict("Document session is not open".into()))?
             .save(files, path, save_stream)
+    }
+
+    pub(crate) fn adopt_saved_file(
+        &mut self,
+        doc_id: &str,
+        path: &Path,
+        saved_revision: u64,
+        display_name: Option<String>,
+    ) -> Result<(), ServiceError> {
+        self.sessions
+            .get_mut(doc_id)
+            .ok_or_else(|| ServiceError::Conflict("Document session is not open".into()))?
+            .adopt_saved_file(path, saved_revision, display_name)
+    }
+
+    pub(crate) fn mark_unconfirmed_save(
+        &mut self,
+        doc_id: &str,
+        adopt_path: Option<&Path>,
+    ) -> Result<(), ServiceError> {
+        self.sessions
+            .get_mut(doc_id)
+            .ok_or_else(|| ServiceError::Conflict("Document session is not open".into()))?
+            .mark_unconfirmed_save(adopt_path)
     }
 
     pub(crate) fn discard(&mut self, doc_id: &str) -> Result<(), ServiceError> {

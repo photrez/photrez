@@ -95,10 +95,79 @@ pub enum DialogId {
     DirtyClose,
     Recovery,
     Export,
+    SaveFlattenConfirm,
+    SaveQuality,
     Print,
     ResizeCanvas,
     #[cfg(feature = "agent-bridge")]
     AgentConsent,
+}
+
+#[derive(Clone, Debug)]
+pub struct CancelSlot(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl CancelSlot {
+    pub fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.0)
+    }
+}
+
+impl Default for CancelSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for CancelSlot {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SaveProgressPhase {
+    #[default]
+    Idle,
+    Encoding,
+    Writing,
+    Done,
+    Cancelled,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SaveProgressState {
+    pub phase: SaveProgressPhase,
+    pub label: String,
+    pub cancellable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveFlattenConfirmState {
+    pub doc_id: String,
+    pub path: std::path::PathBuf,
+    pub format: ExportFormat,
+    pub layer_count: usize,
+    pub save_ptz_backup: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveQualityState {
+    pub doc_id: String,
+    pub path: std::path::PathBuf,
+    pub format: ExportFormat,
+    pub quality: u8,
+    pub adopt_as_save_as: bool,
 }
 
 /// Export formats the dialog offers (`ImageFormat::from_export_path`).
@@ -660,6 +729,15 @@ pub struct AppState {
     pub export_quality: u8,
     /// The Export dialog's format list is open.
     pub export_format_open: bool,
+    pub export_in_progress: bool,
+    pub export_done_name: Option<String>,
+    pub export_error: Option<String>,
+    pub save_progress: SaveProgressState,
+    pub save_generation: u64,
+    pub save_cancel: Option<CancelSlot>,
+    pub autosave_cancel: Option<CancelSlot>,
+    pub save_flatten: Option<SaveFlattenConfirmState>,
+    pub save_quality: Option<SaveQualityState>,
     pub print: PrintState,
     /// Foreground paint colour (RGBA), defaulting to the brand amber.
     pub fg_color: [u8; 4],

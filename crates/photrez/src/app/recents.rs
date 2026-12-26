@@ -82,7 +82,37 @@ impl App {
         cx.notify();
     }
 
+    pub(crate) fn remove_recent_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let before = self.recent_files.len();
+        self.recent_files.retain(|existing| existing != path);
+        if self.recent_files.len() == before {
+            return;
+        }
+        if let Some(settings) = &self.settings {
+            let values: Vec<String> = self
+                .recent_files
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            if let Ok(raw) = serde_json::to_string(&values) {
+                settings.write(RECENT_KEY, &raw);
+            }
+        }
+        self.project_recent_files(cx);
+        cx.notify();
+    }
+
     pub(crate) fn open_recent_path(&mut self, raw: &str, cx: &mut Context<Self>) {
-        self.open_path_async(PathBuf::from(raw), cx);
+        let path = PathBuf::from(raw);
+        if !path.is_file() {
+            self.remove_recent_file(&path, cx);
+            let name = path.file_name().and_then(OsStr::to_str).unwrap_or(raw);
+            self.set_status_error(
+                Some(format!("Recent file not found: {name} (removed from list)")),
+                cx,
+            );
+            return;
+        }
+        self.open_path_async(path, cx);
     }
 }

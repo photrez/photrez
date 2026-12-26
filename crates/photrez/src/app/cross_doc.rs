@@ -375,6 +375,22 @@ impl App {
             }
             added += 1;
         }
+        if added >= 2 {
+            let label = format!("Import {added} images");
+            if let Some(session) = self.sessions.get_mut(doc_id) {
+                session
+                    .loaded_document_mut()
+                    .document
+                    .coalesce_native_entries(added, &label);
+            }
+            if self
+                .active_document
+                .as_ref()
+                .is_some_and(|document| document.doc_id == doc_id)
+            {
+                self.project_history(cx);
+            }
+        }
         Ok(added)
     }
 

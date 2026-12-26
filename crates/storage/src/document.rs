@@ -349,29 +349,51 @@ impl DocumentSaveSnapshot {
         save_stream: &SaveStream,
         mode: PublishMode,
     ) -> Result<PathBuf, ServiceError> {
+        self.write_to_with_hooks(files, path, save_stream, mode, None, None)
+    }
+
+    pub fn raster_count(&self) -> usize {
+        self.rasters.len()
+    }
+
+    pub fn write_to_with_hooks(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+        mode: PublishMode,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        mut on_progress: Option<&mut dyn FnMut(usize, usize)>,
+    ) -> Result<PathBuf, ServiceError> {
+        let is_cancelled =
+            || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if is_cancelled() {
+            return Err(ServiceError::Cancelled("save cancelled".into()));
+        }
         let target = files.authorize_save_target(path)?;
-        // The caller's relative path can be Unicode while the authorized
-        // absolute path is not, for example when the working directory has a
-        // non-Unicode name. The agent reply must name the file it wrote, so
-        // refuse before publishing.
         if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
             return Err(ServiceError::Validation(
                 "output path must be valid Unicode so the reply can name the saved file".into(),
             ));
         }
-        // The authorizer normalizes `..` segments; the caller must receive the
-        // path its file actually landed at, not the raw spelling.
         let authorized_path = target.as_path().to_path_buf();
         let handle = match mode {
             PublishMode::Replace => save_stream.begin(target, &self.document_json)?,
             PublishMode::NoReplace => save_stream.begin_no_replace(target, &self.document_json)?,
         };
-        for raster in &self.rasters {
+        let total = self.rasters.len();
+        for (index, raster) in self.rasters.iter().enumerate() {
+            if is_cancelled() {
+                return Err(cleanup_failed_save(
+                    save_stream,
+                    handle,
+                    ServiceError::Cancelled("save cancelled".into()),
+                ));
+            }
             let expected_size =
                 ptz_limits::decoded_rgba_bytes(u64::from(raster.width), u64::from(raster.height))?;
             let expected_size = usize::try_from(expected_size)
                 .map_err(|_| resource_limit("canonical raster size does not fit in memory"))?;
-            // Cold I/O path: materialize this grid once for the encoder.
             let row_major = raster.state.to_row_major();
             if row_major.len() != expected_size {
                 return Err(cleanup_failed_save(
@@ -396,6 +418,16 @@ impl DocumentSaveSnapshot {
             if let Err(error) = write {
                 return Err(cleanup_failed_save(save_stream, handle, error));
             }
+            if let Some(callback) = on_progress.as_deref_mut() {
+                callback(index + 1, total);
+            }
+        }
+        if is_cancelled() {
+            return Err(cleanup_failed_save(
+                save_stream,
+                handle,
+                ServiceError::Cancelled("save cancelled".into()),
+            ));
         }
         if let Err(error) = save_stream.end(handle) {
             return Err(cleanup_failed_save(save_stream, handle, error));

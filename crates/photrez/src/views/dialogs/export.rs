@@ -12,13 +12,15 @@ pub(super) fn export_body(
     use crate::state::{ExportFormat, SliderTarget};
     use crate::views::option_bar::slider_surface::BarSliderSurface;
 
-    let (format, quality, open, name) = {
+    let (format, quality, open, name, done_name, export_error) = {
         let s = state.read(cx);
         (
             s.export_format,
             s.export_quality,
             s.export_format_open,
             s.document_name.clone(),
+            s.export_done_name.clone(),
+            s.export_error.clone(),
         )
     };
     let size = document_size;
@@ -154,7 +156,45 @@ pub(super) fn export_body(
             .child(description),
     );
 
-    let mut body = v_flex().gap(px(16.0)).w_full().child(card);
+    let mut body = v_flex().gap(px(16.0)).w_full();
+    if let Some(done_name) = done_name {
+        body = body.child(
+            div()
+                .id("export-done-banner")
+                .test_support()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(color::GREEN_400)
+                .bg(gpui_kit::rgba(0x4ade801a))
+                .text_size(px(11.0))
+                .text_color(color::GREEN_400)
+                .child(crate::i18n::t_args(
+                    "dialogs.export.saved",
+                    &[("name", done_name.as_str())],
+                )),
+        );
+    }
+    if let Some(err) = export_error {
+        body = body.child(
+            div()
+                .id("export-error-banner")
+                .test_support()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(color::RED_400)
+                .bg(gpui_kit::rgba(0xf871711a))
+                .text_size(px(11.0))
+                .text_color(color::RED_400)
+                .child(err),
+        );
+    }
+    body = body.child(card);
     body = body.child(format_section);
 
     if format == ExportFormat::Jpeg {
@@ -243,4 +283,183 @@ pub(super) fn export_body(
     }
 
     body
+}
+
+pub(super) fn save_flatten_body(
+    state: &Entity<AppState>,
+    cx: &gpui_kit::Context<crate::app::App>,
+) -> Div {
+    let (layer_count, save_backup) = state
+        .read(cx)
+        .save_flatten
+        .as_ref()
+        .map(|flatten| (flatten.layer_count, flatten.save_ptz_backup))
+        .unwrap_or((1, true));
+    let message = format!(
+        "This will flatten {layer_count} layers into a single image. Individual layers cannot be recovered after closing this document."
+    );
+    v_flex()
+        .gap(px(12.0))
+        .w_full()
+        .child(
+            div()
+                .font_family(ui::FONT_UI)
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(color::TEXT)
+                .child(message),
+        )
+        .child(
+            h_flex()
+                .id("save-flatten-backup")
+                .test_support()
+                .items_center()
+                .gap(px(8.0))
+                .min_h(px(24.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.toggle_save_flatten_backup(cx);
+                }))
+                .child(ui::desktop_checkbox_box(save_backup))
+                .child(
+                    div()
+                        .font_family(ui::FONT_UI)
+                        .text_size(px(12.0))
+                        .text_color(color::TEXT)
+                        .child("Also save a project backup (.ptz) to preserve layers"),
+                ),
+        )
+}
+
+pub(super) fn save_quality_body(
+    state: &Entity<AppState>,
+    cx: &gpui_kit::Context<crate::app::App>,
+) -> Div {
+    let quality = state
+        .read(cx)
+        .save_quality
+        .as_ref()
+        .map(|q| q.quality)
+        .unwrap_or(92);
+    let quality_text = match quality {
+        90..=100 => String::from(t!("dialogs.export.qualities.veryHigh")),
+        70..=89 => String::from(t!("dialogs.export.qualities.high")),
+        _ => String::from(t!("dialogs.export.qualities.medium")),
+    };
+    let presets = [70u8, 80, 90, 92, 100];
+    let mut preset_row = h_flex().gap(px(6.0)).items_center();
+    for preset in presets {
+        let active = quality == preset;
+        preset_row = preset_row.child(
+            div()
+                .id(("save-quality-preset", usize::from(preset)))
+                .test_support()
+                .h(px(26.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if active {
+                    color::ACCENT
+                } else {
+                    color::FIELD_BORDER
+                })
+                .bg(if active { color::ACCENT } else { color::FIELD })
+                .text_size(px(11.0))
+                .font_weight(FontWeight(600.0))
+                .text_color(if active { color::WHITE } else { color::TEXT })
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.set_save_quality(preset, cx);
+                    }),
+                )
+                .child(format!("{preset}%")),
+        );
+    }
+    let step_down = div()
+        .id("save-quality-down")
+        .test_support()
+        .h(px(26.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::FIELD)
+        .text_size(px(12.0))
+        .text_color(color::TEXT)
+        .cursor_pointer()
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                app.set_save_quality(quality.saturating_sub(5).max(1), cx);
+            }),
+        )
+        .child("-5");
+    let step_up = div()
+        .id("save-quality-up")
+        .test_support()
+        .h(px(26.0))
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::FIELD)
+        .text_size(px(12.0))
+        .text_color(color::TEXT)
+        .cursor_pointer()
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                app.set_save_quality(quality.saturating_add(5).min(100), cx);
+            }),
+        )
+        .child("+5");
+    v_flex()
+        .gap(px(12.0))
+        .w_full()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight(700.0))
+                        .text_color(color::TEXT_DIM)
+                        .child(String::from(t!("dialogs.export.quality")).to_uppercase()),
+                )
+                .child(
+                    div()
+                        .id("save-quality-value")
+                        .test_support()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(700.0))
+                        .text_color(color::TEXT)
+                        .child(format!("{quality}%")),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.0))
+                .items_center()
+                .child(step_down)
+                .child(preset_row)
+                .child(step_up),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(color::TEXT_DIM)
+                .child(quality_text),
+        )
 }

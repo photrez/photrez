@@ -48,4 +48,58 @@ impl Document {
         self.history.trim_to_byte_budget(budget);
         self.gc_unreachable_layers();
     }
+
+    pub fn coalesce_native_entries(&mut self, count: usize, label: &str) -> bool {
+        use crate::engine::history::{EntryPayload, HistoryEntry};
+        if count < 2
+            || self.history.cursor < count
+            || self.history.entries.len() != self.history.cursor
+        {
+            return false;
+        }
+        let start = self.history.cursor - count;
+        let all_native = self.history.entries[start..self.history.cursor].iter().all(|entry| {
+            matches!(&entry.payload, EntryPayload::Native { pixel_deltas, .. } if pixel_deltas.is_empty())
+        });
+        if !all_native {
+            return false;
+        }
+        let mut drained = self.history.entries.drain(start..self.history.cursor);
+        let Some(first) = drained.next() else {
+            return false;
+        };
+        let Some(last) = drained.next_back() else {
+            return false;
+        };
+        drop(drained);
+        let (
+            EntryPayload::Native {
+                before,
+                doc_size_before,
+                ..
+            },
+            EntryPayload::Native {
+                after,
+                doc_size_after,
+                ..
+            },
+        ) = (first.payload, last.payload)
+        else {
+            return false;
+        };
+        self.history.entries.push(HistoryEntry {
+            seq: last.seq,
+            label: label.to_owned(),
+            memory_cost_bytes: 0,
+            payload: EntryPayload::Native {
+                before,
+                after,
+                doc_size_before,
+                doc_size_after,
+                pixel_deltas: Vec::new(),
+            },
+        });
+        self.history.cursor = start + 1;
+        true
+    }
 }

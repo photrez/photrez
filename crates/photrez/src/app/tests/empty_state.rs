@@ -133,6 +133,10 @@ fn closing_the_last_document_clears_the_document_projection(cx: &mut gpui_kit::T
         window.render_frame(cx);
         window.click("empty-preset-0", cx);
         window.render_frame(cx);
+        content.update(cx, |app, _| {
+            app.mark_active_document_dirty_for_test()
+                .expect("preset document accepts an edit");
+        });
 
         window.press("ctrl-w", cx);
         window.render_frame(cx);

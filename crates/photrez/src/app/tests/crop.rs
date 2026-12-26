@@ -4904,6 +4904,7 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         window.render_frame(cx);
     })
     .expect("test window remains open");
+    cx.run_until_parked();
 
     let file_io = crate::services::file_io::LocalFileIo::new(
         directory.path(),
