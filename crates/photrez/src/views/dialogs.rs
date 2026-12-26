@@ -727,7 +727,7 @@ mod consent_button_tests {
 
 mod export;
 mod new_document;
-mod print;
+pub(crate) mod print;
 mod recovery;
 mod resize;
 mod settings;

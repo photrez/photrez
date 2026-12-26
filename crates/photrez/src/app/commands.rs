@@ -190,7 +190,12 @@ impl App {
 
     /// Called by the platform close request. `false` keeps the window open.
     pub(crate) fn should_close_window(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.document_job.is_some() {
+        if self.document_job.is_some()
+            || matches!(
+                self.state.read(cx).print.job_status,
+                crate::state::PrintJobStatus::Preparing
+            )
+        {
             self.show_toast(
                 "Wait for the running operation to finish".to_string(),
                 crate::state::ToastSeverity::Warn,
@@ -1677,42 +1682,120 @@ impl App {
         })
     }
 
-    /// Print the active document's validated canonical raster snapshot with the dialog's settings.
-    fn print_active_document(&self, settings: &PrintSettings) -> Result<(), PrintError> {
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| {
-                PrintError::Service(ServiceError::Conflict("no active document to print".into()))
-            })?;
-        let session = self.sessions.get(&doc_id).ok_or_else(|| {
+    /// Capture an O(1) owned compositor snapshot for off-thread print or preview.
+    fn prepare_print_snapshot(
+        &self,
+        doc_id: &str,
+    ) -> Result<
+        (
+            photrez_core::document::content::PtzDocumentContent,
+            super::canvas_refresh::ProjectionInput,
+            String,
+        ),
+        PrintError,
+    > {
+        let session = self.sessions.get(doc_id).ok_or_else(|| {
             PrintError::Service(ServiceError::Conflict(
                 "document session is not open".into(),
             ))
         })?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot();
-        let rendered = photrez_core::render::compositor::composite_view_with_font_data(
-            content,
-            &loaded.document,
-            Some(crate::INTER),
-        )
-        .map_err(|error| {
-            PrintError::Service(ServiceError::Validation(format!(
-                "document render failed: {error}"
-            )))
-        })?;
-        let request = PrintRequest {
-            pixels: &rendered.pixels,
-            width: rendered.width,
-            height: rendered.height,
-            settings,
-            document_name: session.display_name(),
-            output_path: None,
+        let content = loaded.content_snapshot().to_ptz_content();
+        let ids: Vec<String> = content
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_type == LayerType::Raster)
+            .map(|layer| layer.id.clone())
+            .collect();
+        let input = Self::owned_composite_input(&loaded.document, &ids);
+        Ok((content, input, session.display_name().to_owned()))
+    }
+
+    fn refresh_print_preview(&mut self, cx: &mut Context<Self>) {
+        crate::views::dialogs::print::set_preview_image(None);
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+        else {
+            return;
         };
-        self.print_backend
-            .print(&request, &PrintCancellation::default())
+        let Ok((content, input, _name)) = self.prepare_print_snapshot(&doc_id) else {
+            return;
+        };
+        let generation = self.state.update(cx, |state, _| {
+            state.print.preview_generation = state.print.preview_generation.wrapping_add(1);
+            state.print.preview_loading = true;
+            state.print.preview_generation
+        });
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_spawn(async move {
+                    let composite =
+                        photrez_core::render::compositor::composite_layers_with_font_data(
+                            &content,
+                            &input,
+                            Some(crate::INTER),
+                        )
+                        .ok()?;
+                    crate::display::canvas_bridge::render_image_from_rgba(
+                        composite.width,
+                        composite.height,
+                        &composite.pixels,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let is_current = {
+                    let state = app.state.read(cx);
+                    state.active_dialog == Some(DialogId::Print)
+                        && state.print.preview_generation == generation
+                };
+                if is_current {
+                    crate::views::dialogs::print::set_preview_image(rendered);
+                    app.state.update(cx, |state, _| {
+                        state.print.preview_loading = false;
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_printer_properties(&mut self, cx: &mut Context<Self>) {
+        let printer = {
+            let print = &self.state.read(cx).print;
+            print.printers.get(print.printer).cloned()
+        };
+        let Some(printer) = printer else {
+            self.show_toast(
+                "No printer selected".to_string(),
+                crate::state::ToastSeverity::Info,
+                cx,
+            );
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::services::print::PrintService::default()
+                        .open_printer_properties(&printer)
+                })
+                .await;
+            if let Err(error) = result {
+                let message = match error {
+                    PrintError::UnsupportedPlatform => {
+                        "Printer properties are managed by the system".to_string()
+                    }
+                    other => format!("Printer properties: {other}"),
+                };
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast(message, crate::state::ToastSeverity::Info, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn print_document_action(&mut self, _: &PrintDocument, cx: &mut Context<Self>) {
@@ -1741,15 +1824,19 @@ impl App {
     ) {
         #[cfg(feature = "agent-bridge")]
         self.record_displaced_consent(cx);
+        crate::views::dialogs::print::clear_preview_drag();
         let (printers, print_error) = printer_list_result(printers);
         self.state.update(cx, |state, _| {
             state.clear_dialog_transient_selectors();
             state.print.printers = printers;
             state.print.error = print_error;
             state.print.printer = 0;
+            state.print.job_generation = state.print.job_generation.wrapping_add(1);
+            state.print.job_status = crate::state::PrintJobStatus::Idle;
             state.open_dialog(DialogId::Print);
         });
         self.refresh_print_papers(cx);
+        self.refresh_print_preview(cx);
     }
 
     /// Re-list the platform printers for the Print dialog's refresh control.
@@ -1804,19 +1891,43 @@ impl App {
         cx.notify();
     }
 
-    /// The Print dialog's Print button.
+    /// The Print dialog's Print button: composite and spool asynchronously.
     pub(crate) fn print_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.state.read(cx).print.job_status,
+            crate::state::PrintJobStatus::Preparing | crate::state::PrintJobStatus::Sent
+        ) {
+            return;
+        }
         self.commit_num_field(cx);
-        self.state.update(cx, |state, _| {
-            state.active_dialog = None;
-            state.clear_dialog_transient_selectors();
-        });
-        self.maybe_show_pending_bridge_consent(cx);
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+        else {
+            let msg = "Print failed (E_CONFLICT): no active document".to_string();
+            self.state.update(cx, |state, _| {
+                state.print.job_status = crate::state::PrintJobStatus::Error(msg.clone());
+            });
+            self.set_status_error(Some(msg), cx);
+            return;
+        };
+        let (content, input, document_name) = match self.prepare_print_snapshot(&doc_id) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let msg = format!("Print failed ({}): {error}", error.code());
+                self.state.update(cx, |state, _| {
+                    state.print.job_status = crate::state::PrintJobStatus::Error(msg.clone());
+                });
+                self.set_status_error(Some(msg), cx);
+                return;
+            }
+        };
         let settings = {
             let state = self.state.read(cx);
             let paper = selected_print_paper(&state.print);
             let mut settings = PrintSettings::default();
-            settings.set_copies(state.print.copies.max(1));
+            settings.set_copies(state.print.copies.clamp(1, 999));
             settings.set_orientation(if state.print.landscape {
                 crate::services::print::Orientation::Landscape
             } else {
@@ -1830,14 +1941,96 @@ impl App {
                 state.print.scale_to_fit,
                 state.print.scale_percent,
             );
+            settings.set_offsets(state.print.left_offset_mm, state.print.top_offset_mm);
             settings
         };
-        let result = self.print_active_document(&settings);
-        let error = result
-            .as_ref()
-            .err()
-            .map(|error| format!("Print failed ({}): {error}", error.code()));
-        self.set_status_error(error, cx);
+        let backend = Arc::clone(&self.print_backend);
+        let job_generation = self.state.update(cx, |state, _| {
+            state.clear_dialog_transient_selectors();
+            state.print.job_generation = state.print.job_generation.wrapping_add(1);
+            state.print.job_status = crate::state::PrintJobStatus::Preparing;
+            state.print.job_generation
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let rendered =
+                        photrez_core::render::compositor::composite_layers_with_font_data(
+                            &content,
+                            &input,
+                            Some(crate::INTER),
+                        )
+                        .map_err(|error| {
+                            PrintError::Service(ServiceError::Validation(format!(
+                                "document render failed: {error}"
+                            )))
+                        })?;
+                    let request = PrintRequest {
+                        pixels: &rendered.pixels,
+                        width: rendered.width,
+                        height: rendered.height,
+                        settings: &settings,
+                        document_name: &document_name,
+                        output_path: None,
+                    };
+                    backend.print(&request, &PrintCancellation::default())
+                })
+                .await;
+            let sent = this
+                .update(cx, |app, cx| match outcome {
+                    Ok(()) => {
+                        app.state.update(cx, |state, _| {
+                            if state.print.job_generation == job_generation {
+                                state.print.job_status = crate::state::PrintJobStatus::Sent;
+                            }
+                        });
+                        app.set_status_error(None, cx);
+                        cx.notify();
+                        true
+                    }
+                    Err(error) => {
+                        let msg = format!("Print failed ({}): {error}", error.code());
+                        app.state.update(cx, |state, _| {
+                            if state.print.job_generation == job_generation {
+                                state.print.job_status =
+                                    crate::state::PrintJobStatus::Error(msg.clone());
+                            }
+                        });
+                        app.set_status_error(Some(msg), cx);
+                        cx.notify();
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if sent {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(800))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    let should_close = {
+                        let state = app.state.read(cx);
+                        state.active_dialog == Some(DialogId::Print)
+                            && state.print.job_generation == job_generation
+                            && matches!(state.print.job_status, crate::state::PrintJobStatus::Sent)
+                    };
+                    if should_close {
+                        crate::views::dialogs::print::clear_preview_drag();
+                        crate::views::dialogs::print::set_preview_image(None);
+                        app.state.update(cx, |state, _| {
+                            state.print.preview_generation =
+                                state.print.preview_generation.wrapping_add(1);
+                            state.print.job_status = crate::state::PrintJobStatus::Idle;
+                            state.active_dialog = None;
+                            state.clear_dialog_transient_selectors();
+                        });
+                        app.maybe_show_pending_bridge_consent(cx);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     #[cfg(test)]
@@ -2049,15 +2242,33 @@ impl App {
         {
             return;
         }
+        if self.state.read(cx).active_dialog == Some(DialogId::Print)
+            && matches!(
+                self.state.read(cx).print.job_status,
+                crate::state::PrintJobStatus::Preparing
+            )
+        {
+            return;
+        }
+        if self.state.read(cx).active_dialog == Some(DialogId::Print) {
+            crate::views::dialogs::print::clear_preview_drag();
+            crate::views::dialogs::print::set_preview_image(None);
+        }
         self.commit_num_field(cx);
         self.state.update(cx, |state, _| {
             if state.active_dialog == Some(DialogId::Recovery) {
                 state.recovery_entries.clear();
             }
+            if state.active_dialog == Some(DialogId::Print) {
+                state.print.preview_generation = state.print.preview_generation.wrapping_add(1);
+                state.print.job_generation = state.print.job_generation.wrapping_add(1);
+                state.print.preview_loading = false;
+            }
             state.export_done_name = None;
             state.export_error = None;
             state.save_flatten = None;
             state.save_quality = None;
+            state.print.job_status = crate::state::PrintJobStatus::Idle;
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
@@ -2070,6 +2281,14 @@ impl App {
     pub(crate) fn dismiss_chrome_dialog(&mut self, cx: &mut Context<Self>) {
         let dialog = self.state.read(cx).active_dialog;
         if dialog == Some(DialogId::Export) && self.state.read(cx).export_in_progress {
+            return;
+        }
+        if dialog == Some(DialogId::Print)
+            && matches!(
+                self.state.read(cx).print.job_status,
+                crate::state::PrintJobStatus::Preparing
+            )
+        {
             return;
         }
         if dialog == Some(DialogId::SaveFlattenConfirm) {
@@ -2572,11 +2791,12 @@ mod tests {
                 assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Print));
 
                 app.print_now(cx);
+                app.close_active_dialog(cx);
 
                 assert_eq!(
                     app.state.read(cx).active_dialog,
                     Some(DialogId::AgentConsent),
-                    "print restores the displaced consent prompt"
+                    "closing print restores the displaced consent prompt"
                 );
             });
         })

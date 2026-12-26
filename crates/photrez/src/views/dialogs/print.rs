@@ -14,6 +14,7 @@ mod widgets;
 use geometry::*;
 use position_size::*;
 use preview::*;
+pub(crate) use preview::{clear_preview_drag, set_preview_image};
 use printer_setup::*;
 pub(super) use quality::{effective_ppi, ppi_quality, printer_notice};
 use widgets::*;
@@ -49,15 +50,20 @@ pub(super) fn render(
     let printer = s.print.printer.min(printers.len().saturating_sub(1));
     let margins = s.print.margins_mm;
     let center = s.print.center_on_page;
+    let left_offset_mm = s.print.left_offset_mm;
+    let top_offset_mm = s.print.top_offset_mm;
     let scale_to_fit = s.print.scale_to_fit;
-    let scale = s.print.scale_percent.clamp(10, 400);
+    let scale = s.print.scale_percent.clamp(1, 1000);
     let unit = s.print.unit.clone();
     let unit_open = s.print.unit_open;
     let paper_open = s.print.paper_open;
     let printer_open = s.print.printer_open;
     let show_paper_white = s.print.show_paper_white;
+    let printer_setup_open = s.print.printer_setup_open;
     let position_open = s.print.position_open;
     let color_open = s.print.color_open;
+    let preview_loading = s.print.preview_loading;
+    let job_status = s.print.job_status.clone();
     let scale_bounds = s.bounds.print_scale_slider.clone();
     let capture = s.bounds.slider_capture.clone();
     let scale_focus = s.slider_focus_for(SliderTarget::PrintScale);
@@ -73,18 +79,23 @@ pub(super) fn render(
         (doc_w, doc_h),
         margins,
         center,
+        left_offset_mm,
+        top_offset_mm,
         scale_to_fit,
         scale,
     );
 
     let document_name = s.document_name.clone();
     let left = preview_column(
+        state,
         preview,
         doc_w,
         doc_h,
         &document_name,
         paper_name,
         show_paper_white,
+        preview_loading,
+        cx,
     );
 
     // ── Inspector ───────────────────────────────────────────────────────────
@@ -101,6 +112,7 @@ pub(super) fn render(
     let mut inspector = printer_setup(
         inspector,
         state,
+        printer_setup_open,
         printers,
         print_error,
         printer,
@@ -180,6 +192,10 @@ pub(super) fn render(
         cx,
     );
 
+    let is_busy = matches!(
+        job_status,
+        crate::state::PrintJobStatus::Preparing | crate::state::PrintJobStatus::Sent
+    );
     let cancel = dialog_action_button(
         &String::from(t!("common.cancel")),
         false,
@@ -191,16 +207,44 @@ pub(super) fn render(
         }),
     )
     .into_any_element();
+    let confirm_label = match &job_status {
+        crate::state::PrintJobStatus::Preparing => "Preparing...".to_string(),
+        crate::state::PrintJobStatus::Sent => "Sent to printer".to_string(),
+        _ => String::from(t!("dialogs.print.printBtn")),
+    };
     let confirm = dialog_action_button(
-        &String::from(t!("dialogs.print.printBtn")),
+        &confirm_label,
         true,
         "print-confirm",
-        cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+        cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
-            app.print_now(cx);
+            if !is_busy {
+                app.print_now(cx);
+            }
         }),
     )
     .into_any_element();
+    let status_pill: Option<AnyElement> = match &job_status {
+        crate::state::PrintJobStatus::Sent => Some(
+            div()
+                .id("print-sent-banner")
+                .test_support()
+                .text_size(px(11.0))
+                .text_color(color::GREEN_400)
+                .child("Sent to printer")
+                .into_any_element(),
+        ),
+        crate::state::PrintJobStatus::Error(message) => Some(
+            div()
+                .id("print-job-error")
+                .test_support()
+                .text_size(px(11.0))
+                .text_color(color::ROSE_400)
+                .child(message.clone())
+                .into_any_element(),
+        ),
+        _ => None,
+    };
     let paper_white_state = state.clone();
     let footer = h_flex()
         .h(px(FOOTER_H))
@@ -229,6 +273,7 @@ pub(super) fn render(
             h_flex()
                 .items_center()
                 .gap(px(8.0))
+                .when_some(status_pill, |row, pill| row.child(pill))
                 .child(cancel)
                 .child(confirm),
         );

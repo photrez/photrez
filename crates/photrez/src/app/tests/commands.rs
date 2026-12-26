@@ -571,7 +571,11 @@ fn ctrl_p_sends_the_active_document_to_the_print_backend(cx: &mut gpui_kit::Test
         window.render_frame(cx);
         window.click("print-confirm", cx);
         window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
 
+    cx.update_window(window.into(), |_, _, cx| {
         content.update(cx, |app, cx| {
             assert!(
                 app.state_for_test().read(cx).status_error.is_none(),
@@ -786,6 +790,7 @@ fn ctrl_p_prints_the_composited_multi_layer_document(cx: &mut gpui_kit::TestAppC
         window.render_frame(cx);
     })
     .expect("test window remains open");
+    cx.run_until_parked();
 
     let calls = backend.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -1173,6 +1178,11 @@ fn ctrl_p_failure_reports_and_recovers(cx: &mut gpui_kit::TestAppContext) {
         window.press("ctrl-p", cx);
         window.render_frame(cx);
         window.click("print-confirm", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.find("status-error").visible(),
@@ -1203,9 +1213,12 @@ fn ctrl_p_failure_reports_and_recovers(cx: &mut gpui_kit::TestAppContext) {
         backend
             .fail
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        window.press("ctrl-p", cx);
-        window.render_frame(cx);
         window.click("print-confirm", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.try_find("status-error").is_none(),

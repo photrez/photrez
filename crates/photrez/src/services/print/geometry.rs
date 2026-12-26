@@ -73,6 +73,7 @@ pub(super) fn printable_rect(
     })
 }
 
+#[cfg(test)]
 pub(super) fn fit_dimensions(
     source_width: u32,
     source_height: u32,
@@ -103,38 +104,88 @@ pub(super) fn fit_dimensions(
     Ok((width, height))
 }
 
-/// The document rect: fitted, optionally scaled, then centered or anchored.
-pub(super) fn placement(
-    source_width: u32,
-    source_height: u32,
-    area: PrintRect,
-    center_on_page: bool,
-    scale_to_fit: bool,
-    scale_percent: u32,
-) -> Result<PrintRect, PrintError> {
-    let (fit_width, fit_height) =
-        fit_dimensions(source_width, source_height, area.width, area.height)?;
-    let factor = if scale_to_fit {
-        1.0
+pub(crate) const TARGET_PRINT_DPI: f64 = 300.0;
+
+pub(super) struct PlacementInput {
+    pub(super) source_width: u32,
+    pub(super) source_height: u32,
+    pub(super) area: PrintRect,
+    pub(super) dpi_x: f64,
+    pub(super) dpi_y: f64,
+    pub(super) hardware_offset_x: i32,
+    pub(super) hardware_offset_y: i32,
+    pub(super) center_on_page: bool,
+    pub(super) left_offset_mm: f64,
+    pub(super) top_offset_mm: f64,
+    pub(super) scale_to_fit: bool,
+    pub(super) scale_percent: u32,
+}
+
+/// The document rect: fitted or scaled at 300 PPI physical size, then centered or offset.
+pub(super) fn placement(input: &PlacementInput) -> Result<PrintRect, PrintError> {
+    if input.source_width == 0
+        || input.source_height == 0
+        || input.area.width <= 0
+        || input.area.height <= 0
+        || !input.dpi_x.is_finite()
+        || !input.dpi_y.is_finite()
+        || input.dpi_x <= 0.0
+        || input.dpi_y <= 0.0
+    {
+        return Err(PrintError::validation(
+            "Print image dimensions or printer DPI must be positive",
+        ));
+    }
+    let (width, height) = if input.scale_to_fit {
+        let area_w_mm = f64::from(input.area.width) / input.dpi_x * MM_PER_INCH;
+        let area_h_mm = f64::from(input.area.height) / input.dpi_y * MM_PER_INCH;
+        let mm_per_px = (area_w_mm / f64::from(input.source_width))
+            .min(area_h_mm / f64::from(input.source_height));
+        let w = mm_to_pixels(f64::from(input.source_width) * mm_per_px, input.dpi_x)?.max(1);
+        let h = mm_to_pixels(f64::from(input.source_height) * mm_per_px, input.dpi_y)?.max(1);
+        (w, h)
     } else {
-        f64::from(scale_percent.clamp(10, 400)) / 100.0
+        let factor = f64::from(input.scale_percent.clamp(1, 1000)) / 100.0;
+        let ref_w_mm = f64::from(input.source_width) / TARGET_PRINT_DPI * MM_PER_INCH;
+        let ref_h_mm = f64::from(input.source_height) / TARGET_PRINT_DPI * MM_PER_INCH;
+        let w = mm_to_pixels(ref_w_mm * factor, input.dpi_x)?.max(1);
+        let h = mm_to_pixels(ref_h_mm * factor, input.dpi_y)?.max(1);
+        (w, h)
     };
-    let width = ((f64::from(fit_width) * factor) as i32).max(1);
-    let height = ((f64::from(fit_height) * factor) as i32).max(1);
-    let (x, y) = if center_on_page {
+    let (x, y) = if input.center_on_page {
         (
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
+            input.area.x + (input.area.width - width) / 2,
+            input.area.y + (input.area.height - height) / 2,
         )
     } else {
-        (area.x, area.y)
+        let left_px = signed_mm_to_pixels(input.left_offset_mm, input.dpi_x)?;
+        let top_px = signed_mm_to_pixels(input.top_offset_mm, input.dpi_y)?;
+        (
+            left_px.saturating_sub(input.hardware_offset_x),
+            top_px.saturating_sub(input.hardware_offset_y),
+        )
     };
     Ok(PrintRect {
-        x: x.max(0),
-        y: y.max(0),
+        x,
+        y,
         width,
         height,
     })
+}
+
+fn signed_mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
+    if !mm.is_finite() || !dpi.is_finite() || dpi <= 0.0 {
+        return Err(PrintError::validation(
+            "Invalid print offset or printer DPI",
+        ));
+    }
+    let pixels = (mm / MM_PER_INCH * dpi).round();
+    if pixels < f64::from(i32::MIN) || pixels > f64::from(i32::MAX) {
+        return Err(PrintError::resource_limit(
+            "Print offset exceeds GDI limits",
+        ));
+    }
+    Ok(pixels as i32)
 }
 
 fn mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
@@ -154,7 +205,10 @@ fn mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PrintRect, fit_dimensions, mm_to_unit, placement, printable_rect, unit_to_mm};
+    use super::{
+        PlacementInput, PrintRect, fit_dimensions, mm_to_unit, placement, printable_rect,
+        unit_to_mm,
+    };
 
     #[test]
     fn physical_units_round_trip() {
@@ -205,35 +259,91 @@ mod tests {
     }
 
     #[test]
-    fn placement_centers_or_anchors_at_the_top_left_margin() {
+    fn placement_centers_or_uses_explicit_offsets() {
         let area = PrintRect {
             x: 10,
             y: 20,
             width: 400,
             height: 300,
         };
-        let centered = placement(100, 50, area, true, true, 100).expect("centered");
+        let centered = placement(&PlacementInput {
+            source_width: 100,
+            source_height: 50,
+            area,
+            dpi_x: 300.0,
+            dpi_y: 300.0,
+            hardware_offset_x: 0,
+            hardware_offset_y: 0,
+            center_on_page: true,
+            left_offset_mm: 5.0,
+            top_offset_mm: 5.0,
+            scale_to_fit: true,
+            scale_percent: 100,
+        })
+        .expect("centered");
         assert_eq!((centered.width, centered.height), (400, 200));
         assert_eq!((centered.x, centered.y), (10, 70));
 
-        let anchored = placement(100, 50, area, false, true, 100).expect("anchored");
-        assert_eq!((anchored.x, anchored.y), (10, 20));
-        assert_eq!((anchored.width, anchored.height), (400, 200));
+        let offset = placement(&PlacementInput {
+            source_width: 100,
+            source_height: 50,
+            area,
+            dpi_x: 300.0,
+            dpi_y: 300.0,
+            hardware_offset_x: 0,
+            hardware_offset_y: 0,
+            center_on_page: false,
+            left_offset_mm: 25.4,
+            top_offset_mm: 12.7,
+            scale_to_fit: true,
+            scale_percent: 100,
+        })
+        .expect("offset");
+        assert_eq!((offset.x, offset.y), (300, 150));
+        assert_eq!((offset.width, offset.height), (400, 200));
     }
 
     #[test]
-    fn placement_honors_a_scale_percentage_only_when_not_fitting() {
+    fn placement_scales_from_physical_300_ppi_size_when_not_fitting() {
         let area = PrintRect {
             x: 0,
             y: 0,
             width: 400,
             height: 300,
         };
-        let full = placement(100, 50, area, true, true, 50).expect("fit");
+        let full = placement(&PlacementInput {
+            source_width: 100,
+            source_height: 50,
+            area,
+            dpi_x: 300.0,
+            dpi_y: 300.0,
+            hardware_offset_x: 0,
+            hardware_offset_y: 0,
+            center_on_page: true,
+            left_offset_mm: 0.0,
+            top_offset_mm: 0.0,
+            scale_to_fit: true,
+            scale_percent: 50,
+        })
+        .expect("fit");
         assert_eq!((full.width, full.height), (400, 200));
-        let half = placement(100, 50, area, true, false, 50).expect("half");
-        assert_eq!((half.width, half.height), (200, 100));
-        assert_eq!((half.x, half.y), (100, 100));
+        let physical = placement(&PlacementInput {
+            source_width: 100,
+            source_height: 50,
+            area,
+            dpi_x: 300.0,
+            dpi_y: 300.0,
+            hardware_offset_x: 0,
+            hardware_offset_y: 0,
+            center_on_page: true,
+            left_offset_mm: 0.0,
+            top_offset_mm: 0.0,
+            scale_to_fit: false,
+            scale_percent: 100,
+        })
+        .expect("100% physical @ 300 DPI");
+        assert_eq!((physical.width, physical.height), (100, 50));
+        assert_eq!((physical.x, physical.y), (150, 125));
     }
 
     #[test]

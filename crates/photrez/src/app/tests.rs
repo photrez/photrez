@@ -321,6 +321,7 @@ mod documents;
 mod open_loading;
 
 mod print;
+mod print_parity;
 
 mod export;
 

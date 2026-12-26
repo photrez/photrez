@@ -532,14 +532,26 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
             "each axis seeds its own size, got {width_seed} and {height_seed}"
         );
 
-        // Type the Height axis's own size into the Width field. The percentage
-        // that follows is that size over the Width basis, so the two axes cannot
-        // be sharing one seed.
-        let expected = (height_seed / width_seed * 100.0)
-            .round()
-            .clamp(10.0, 400.0) as u32;
+        let basis_w = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .print
+            .size_basis
+            .map(|(w, _)| w);
         window.click("print-width", cx);
         window.render_frame(cx);
+        let basis_w = basis_w.unwrap_or_else(|| {
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .print
+                .size_basis
+                .expect("size basis recorded")
+                .0
+        });
+        let expected = (height_seed / basis_w * 100.0).round().clamp(10.0, 400.0) as u32;
         for key in height_seed.to_string().chars() {
             window.press(&key.to_string(), cx);
         }
@@ -972,10 +984,11 @@ fn print_margins_field_edits_and_reverts(cx: &mut gpui_kit::TestAppContext) {
 
         window.click("print-confirm", cx);
         window.render_frame(cx);
-        let recorded = recorder.0.lock().unwrap();
-        assert_eq!(recorded.as_slice(), &[[12.34; 4]]);
     })
     .expect("test window remains open");
+    cx.run_until_parked();
+    let recorded = recorder.0.lock().unwrap();
+    assert_eq!(recorded.as_slice(), &[[12.34; 4]]);
 }
 
 #[gpui_kit::test]
@@ -1045,10 +1058,11 @@ fn selecting_driver_paper_updates_print_settings(cx: &mut gpui_kit::TestAppConte
         );
         window.click("print-confirm", cx);
         window.render_frame(cx);
-        let recorded = recorder.0.lock().unwrap();
-        assert_eq!(recorded.as_slice(), &[(256, (120.0, 300.0))]);
     })
     .expect("test window remains open");
+    cx.run_until_parked();
+    let recorded = recorder.0.lock().unwrap();
+    assert_eq!(recorded.as_slice(), &[(256, (120.0, 300.0))]);
 }
 
 #[gpui_kit::test]

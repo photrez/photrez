@@ -459,6 +459,16 @@ impl Default for CropState {
     }
 }
 
+/// Async status of a print job while the Print dialog stays open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PrintJobStatus {
+    #[default]
+    Idle,
+    Preparing,
+    Sent,
+    Error(String),
+}
+
 /// The Print dialog's options, driver data and layout controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintState {
@@ -474,15 +484,23 @@ pub struct PrintState {
     /// Print layout options driven by the PrintInspector.
     pub margins_mm: f64,
     pub center_on_page: bool,
+    pub left_offset_mm: f64,
+    pub top_offset_mm: f64,
     pub scale_to_fit: bool,
     pub scale_percent: u32,
+    pub pre_fit_scale: u32,
     pub unit: String,
     pub show_paper_white: bool,
+    pub printer_setup_open: bool,
     pub color_open: bool,
     pub position_open: bool,
     pub paper_open: bool,
     pub unit_open: bool,
     pub printer_open: bool,
+    pub preview_loading: bool,
+    pub preview_generation: u64,
+    pub job_status: PrintJobStatus,
+    pub job_generation: u64,
     /// Driver-reported paper sizes; `None` means no enumeration has run.
     pub papers: Option<Vec<crate::services::print::PaperSize>>,
     /// Why the driver refused to list its paper sizes. The dialog prints the
@@ -505,15 +523,23 @@ impl Default for PrintState {
             printer: 0,
             margins_mm: 5.0,
             center_on_page: true,
+            left_offset_mm: 5.0,
+            top_offset_mm: 5.0,
             scale_to_fit: true,
             scale_percent: 100,
+            pre_fit_scale: 100,
             unit: "mm".to_string(),
             show_paper_white: true,
+            printer_setup_open: true,
             color_open: false,
             position_open: true,
             paper_open: false,
             unit_open: false,
             printer_open: false,
+            preview_loading: false,
+            preview_generation: 0,
+            job_status: PrintJobStatus::Idle,
+            job_generation: 0,
             papers: None,
             papers_error: None,
             size_basis: None,
