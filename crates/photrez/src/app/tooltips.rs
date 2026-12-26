@@ -16,29 +16,52 @@ use gpui_kit::Context;
 use super::App;
 
 /// How long a control must stay hovered before its tooltip appears.
-pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(650);
+
+/// Post-click suppression window before hover can reopen a tooltip.
+pub(crate) const TOOLTIP_CLICK_COOLDOWN: Duration = Duration::from_millis(400);
 
 impl App {
     pub(crate) fn set_tooltip(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        let changed = {
+        let now = cx.background_executor().now();
+        let (changed, cooldown_remaining) = {
             let state = self.state.read(cx);
-            state.tooltip != id
+            let remaining = state
+                .tooltip_cooldown_until
+                .and_then(|until| until.checked_duration_since(now))
+                .unwrap_or(Duration::ZERO);
+            (state.tooltip != id, remaining)
         };
         if !changed {
             return;
         }
-        let now = cx.background_executor().now();
         self.state.update(cx, |state, _| {
             state.tooltip = id.clone();
             state.tooltip_since = id.as_ref().map(|_| now);
         });
         cx.notify();
         if id.is_some() {
+            let wait = TOOLTIP_DELAY.max(cooldown_remaining);
             cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(TOOLTIP_DELAY).await;
+                cx.background_executor().timer(wait).await;
                 let _ = weak.update(cx, |_, cx| cx.notify());
             })
             .detach();
+        }
+    }
+
+    /// Hide any active tooltip immediately on click/mouse-down and start the cooldown.
+    pub(crate) fn dismiss_tooltip_on_click(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let had_tooltip = self.state.update(cx, |state, _| {
+            let had = state.tooltip.is_some();
+            state.tooltip = None;
+            state.tooltip_since = None;
+            state.tooltip_cooldown_until = Some(now + TOOLTIP_CLICK_COOLDOWN);
+            had
+        });
+        if had_tooltip {
+            cx.notify();
         }
     }
 
@@ -52,11 +75,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::TOOLTIP_DELAY;
+    use super::{TOOLTIP_CLICK_COOLDOWN, TOOLTIP_DELAY};
 
-    /// Pins the recorded hover delay.
     #[test]
     fn tooltip_delay_matches_the_recorded_hover_timer() {
-        assert_eq!(TOOLTIP_DELAY.as_millis(), 400);
+        assert_eq!(TOOLTIP_DELAY.as_millis(), 650);
+        assert_eq!(TOOLTIP_CLICK_COOLDOWN.as_millis(), 400);
     }
 }

@@ -164,6 +164,23 @@ fn recent_files_row(
             ),
         ));
     }
+    let state_for_clear = state.clone();
+    column = column
+        .child(ui::menu_separator())
+        .child(ui::menu_row_action(
+            &t("menus.items.clearRecent"),
+            None,
+            "menu-clear-recent",
+            cx.listener(
+                move |app, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
+                    state_for_clear.update(cx, |state, _| {
+                        state.open_menu = None;
+                        state.context_menu = None;
+                    });
+                    app.clear_recent_files(cx);
+                },
+            ),
+        ));
     column.into_any_element()
 }
 

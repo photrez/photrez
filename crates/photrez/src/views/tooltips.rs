@@ -195,14 +195,14 @@ pub(crate) fn render_live(
     window: &gpui_kit::Window,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let (hovered, since, selection_shape) = {
+    let (hovered, ready, selection_shape) = {
         let s = state.read(cx);
-        (s.tooltip.clone(), s.tooltip_since, s.selection_shape)
+        (s.tooltip.clone(), tooltip_ready(s, cx), s.selection_shape)
     };
     let Some(id) = hovered.filter(|id| id.starts_with(RAIL_TOOLTIP_PREFIX)) else {
         return div().into_any_element();
     };
-    if !tooltip_delay_elapsed(since, cx) {
+    if !ready {
         return div().into_any_element();
     }
     let viewport_height = f32::from(window.viewport_size().height);
@@ -227,11 +227,18 @@ pub(crate) fn render_live(
 /// executor's clock so tests advance it with the fake timer and production
 /// reads real time. The one-shot notify task repaints an idle shell; this
 /// check keeps an earlier repaint from showing the tooltip too soon.
-fn tooltip_delay_elapsed(since: Option<std::time::Instant>, cx: &Context<crate::app::App>) -> bool {
-    let Some(since) = since else {
+pub(crate) fn tooltip_ready(state: &AppState, cx: &Context<crate::app::App>) -> bool {
+    let Some(since) = state.tooltip_since else {
         return false;
     };
-    cx.background_executor().now().duration_since(since) >= crate::app::TOOLTIP_DELAY
+    let now = cx.background_executor().now();
+    if state
+        .tooltip_cooldown_until
+        .is_some_and(|until| now < until)
+    {
+        return false;
+    }
+    now.duration_since(since) >= crate::app::TOOLTIP_DELAY
 }
 
 /// The label run — 11px sans in the text colour, carrying the content

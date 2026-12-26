@@ -832,6 +832,7 @@ pub struct AppState {
     /// When the hovered control's hover began, on the executor's clock, so
     /// the overlay and the tests read one time source.
     pub tooltip_since: Option<std::time::Instant>,
+    pub tooltip_cooldown_until: Option<std::time::Instant>,
     /// Tool-rail button under the pointer, if any. The rail resolves its icon
     /// tint from this because `Icon` reads its own colour field at build time.
     pub hovered_tool: Option<ToolId>,

@@ -148,8 +148,8 @@ pub fn render(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl I
         )
         .child(divider())
         .child(swatch_stack(
-            crate::palette::hsla(fg_color),
-            crate::palette::hsla(bg_color),
+            swatch_fill(crate::palette::hsla(fg_color), has_document),
+            swatch_fill(crate::palette::hsla(bg_color), has_document),
             has_document,
             cx,
         ));
@@ -157,6 +157,14 @@ pub fn render(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl I
         rail = rail.opacity(0.5);
     }
     rail
+}
+
+fn swatch_fill(fill: Hsla, has_document: bool) -> Hsla {
+    if has_document {
+        fill
+    } else {
+        Hsla { s: 0.0, ..fill }
+    }
 }
 
 fn tool_icon_tint(active: bool, hovered: bool) -> Hsla {
@@ -228,6 +236,10 @@ fn tool_button(
         .items_center()
         .justify_center()
         .rounded(px(dim::TOOL_BTN_RADIUS))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(on_hover);
     if enabled {
         button = button.on_click(on_click).when(tool.has_variants, |el| {
@@ -404,6 +416,10 @@ fn background_corner(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoE
         .bottom(px(0.))
         .right(px(0.))
         .size(px(10.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
             app.set_tooltip(hovered.then(|| "rail-tooltip-bg".to_string()), cx);
         }));
@@ -456,6 +472,10 @@ fn foreground_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -
         .border_color(color::BORDER)
         .bg(fill)
         .shadow(shadows)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
             app.set_tooltip(hovered.then(|| "rail-tooltip-fg".to_string()), cx);
         }));
@@ -490,6 +510,10 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         .opacity(0.)
         .group_hover("swatch", |s| s.opacity(1.))
         .hover(|s| s.text_color(color::TEXT))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
             app.set_tooltip(hovered.then(|| "rail-tooltip-swap".to_string()), cx);
         }));
@@ -511,6 +535,16 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
 mod tests {
     use super::*;
     use crate::state::ToolId::*;
+
+    #[test]
+    fn swatch_fill_desaturates_without_document() {
+        let vivid = hsla(0.1, 0.85, 0.55, 1.0);
+        assert_eq!(swatch_fill(vivid, true), vivid);
+        let empty = swatch_fill(vivid, false);
+        assert_eq!(empty.s, 0.0);
+        assert_eq!(empty.l, vivid.l);
+        assert_eq!(empty.a, vivid.a);
+    }
 
     #[test]
     fn tool_icon_tint_lifts_only_for_hovered_or_active() {

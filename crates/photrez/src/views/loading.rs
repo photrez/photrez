@@ -9,7 +9,7 @@
 
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, FontWeight, Hsla, TestSupportExt, div, px};
+use gpui_kit::{FontWeight, Hsla, TestSupportExt, div, px};
 
 use crate::components::ui;
 use crate::tokens::color;
@@ -24,7 +24,7 @@ const SCRIM: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
     l: 0.0,
-    a: 0.4,
+    a: 0.5,
 };
 
 /// The compact frame: a 280px track under a one-line caption.
@@ -42,56 +42,62 @@ const INDETERMINATE_FRACTION: f32 = 0.35;
 pub fn render(progress: Option<f32>, left_inset: f32, right_inset: f32) -> impl IntoElement {
     let fill_width = BAR_W * progress_fraction(progress);
     div()
+        .id("loading-shield")
+        .test_support()
         .absolute()
         .top(px(OVERLAY_Y))
         .left(px(0.0))
         .right(px(0.0))
         .bottom(px(0.0))
         .occlude()
-        .bg(SCRIM)
-        .child(centred_progress(fill_width, left_inset, right_inset))
-}
-
-fn centred_progress(fill_width: f32, left_inset: f32, right_inset: f32) -> Div {
-    v_flex()
-        .size_full()
-        .pl(px(left_inset))
-        .pr(px(right_inset))
-        .items_center()
-        .justify_center()
         .child(
             v_flex()
-                .id("loading-card")
+                .id("loading-scrim")
                 .test_support()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(left_inset))
+                .right(px(right_inset))
+                .bg(SCRIM)
                 .items_center()
-                .gap(px(CAPTION_GAP))
-                .p(px(CARD_PAD))
-                .rounded(px(CARD_R))
-                .border_1()
-                .border_color(color::FIELD_BORDER)
-                .bg(color::PANEL)
-                .shadow(ui::shadow_dialog())
+                .justify_center()
+                .child(loading_card(fill_width)),
+        )
+}
+
+fn loading_card(fill_width: f32) -> impl IntoElement {
+    v_flex()
+        .id("loading-card")
+        .test_support()
+        .items_center()
+        .gap(px(CAPTION_GAP))
+        .p(px(CARD_PAD))
+        .rounded(px(CARD_R))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .shadow(ui::shadow_dialog())
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_family(ui::FONT_UI)
+                .font_weight(FontWeight(500.))
+                .text_color(color::TEXT)
+                .child(crate::i18n::t("common.loading")),
+        )
+        .child(
+            div()
+                .w(px(BAR_W))
+                .h(px(BAR_H))
+                .rounded_full()
+                .bg(color::BORDER)
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .font_family(ui::FONT_UI)
-                        .font_weight(FontWeight(500.))
-                        .text_color(color::TEXT)
-                        .child(crate::i18n::t("common.loading")),
-                )
-                .child(
-                    div()
-                        .w(px(BAR_W))
-                        .h(px(BAR_H))
+                        .w(px(fill_width))
+                        .h_full()
                         .rounded_full()
-                        .bg(color::BORDER)
-                        .child(
-                            div()
-                                .w(px(fill_width))
-                                .h_full()
-                                .rounded_full()
-                                .bg(color::ACCENT),
-                        ),
+                        .bg(color::ACCENT),
                 ),
         )
 }

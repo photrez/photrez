@@ -153,3 +153,75 @@ fn rail_hover_shows_the_tool_tooltip(cx: &mut gpui_kit::TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+fn clicking_rail_tool_hides_tooltip_and_enforces_cooldown(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, _content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("move", cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+
+    settle_tooltip(cx, window, |window, cx| {
+        assert!(window.try_find("rail-tooltip-move").is_some());
+        let position = window.find("move").bounds().center();
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-tooltip-move").is_none(),
+            "mouse-down hides the tooltip immediately"
+        );
+
+        // Hovering another button during the 400ms cooldown does not arm a tooltip.
+        window.hover("crop", cx);
+        window.render_frame(cx);
+    });
+
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rail-tooltip-crop").is_none(),
+            "tooltip stays suppressed during post-click cooldown"
+        );
+    })
+    .expect("test window remains open");
+
+    // Once the cooldown expires, a fresh hover shows after TOOLTIP_DELAY.
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hover("canvas-hitbox", cx);
+        window.hover("crop", cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+
+    settle_tooltip(cx, window, |window, _cx| {
+        assert!(
+            window.try_find("rail-tooltip-crop").is_some(),
+            "hovering after cooldown expires shows the tooltip"
+        );
+    });
+}
