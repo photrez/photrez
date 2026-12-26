@@ -202,6 +202,7 @@ impl App {
         self.clear_brush_axis();
         self.clear_shape_preview();
         self.alt_sampling = false;
+        self.picker_canvas_sampling = false;
         self.brush_adjust = None;
         self.cancel_move_marquee(cx);
         self.state.update(cx, |state, _| state.hud = None);
@@ -598,6 +599,9 @@ impl App {
         }
         if self.space_pressed {
             return CursorPolicy::OpenHand;
+        }
+        if self.state.read(cx).color_picker.is_some() {
+            return CursorPolicy::Crosshair;
         }
         let transform_mode = self
             .transform_drag

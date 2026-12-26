@@ -671,9 +671,9 @@ fn text_swatch_paints_the_foreground_in_draw_mode(cx: &mut gpui_kit::TestAppCont
     .expect("test window remains open");
 }
 
-/// A click outside the panel dismisses the picker and reverts, like Cancel.
+/// A click outside the panel keeps the non-modal picker open; Cancel reverts and closes it.
 #[gpui_kit::test]
-fn outside_click_dismisses_and_reverts(cx: &mut gpui_kit::TestAppContext) {
+fn outside_click_keeps_picker_open_until_explicit_close(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
 
@@ -681,6 +681,7 @@ fn outside_click_dismisses_and_reverts(cx: &mut gpui_kit::TestAppContext) {
         window.click("fg-swatch", cx);
         window.render_frame(cx);
         click_sv_and_check(cx, window, &content);
+        let picked = content.update(cx, |app, cx| read_colors(app, cx).0);
 
         window.click_at(
             "color-picker-layer",
@@ -692,16 +693,25 @@ fn outside_click_dismisses_and_reverts(cx: &mut gpui_kit::TestAppContext) {
         );
         window.render_frame(cx);
         assert!(
+            window.find("color-picker").visible(),
+            "a click outside the panel keeps the non-modal picker open"
+        );
+        content.update(cx, |app, cx| {
+            let (fg, _, open) = read_colors(app, cx);
+            assert!(open);
+            assert_eq!(fg, picked, "outside click does not revert the live pick");
+        });
+
+        window.click("color-picker-cancel", cx);
+        window.render_frame(cx);
+        assert!(
             window.try_find("color-picker").is_none(),
-            "a click outside the panel dismisses the picker"
+            "Cancel closes the picker"
         );
         content.update(cx, |app, cx| {
             let (fg, _, open) = read_colors(app, cx);
             assert!(!open);
-            assert_eq!(
-                fg, OPENING_FG,
-                "an outside click restores the opening colour"
-            );
+            assert_eq!(fg, OPENING_FG, "Cancel restores the opening colour");
         });
     })
     .expect("test window remains open");
@@ -869,9 +879,7 @@ fn swatch_edits_rewrite_the_channels_and_typed_hex_only_moves_the_hex_field(
     .expect("test window remains open");
 }
 
-/// Eyedropper sampling while the colour picker is open: the canvas click
-/// dismisses the picker (reverting the picker's own edit) and the same click
-/// still samples the composite, so the sampled colour is the one that stays.
+/// Canvas sampling while the Color Picker is open updates the session live and lets Cancel revert.
 #[gpui_kit::test]
 fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -882,7 +890,7 @@ fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppCo
     );
 
     cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Eyedropper, 1.0);
+        set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
         window.click("fg-swatch", cx);
         window.render_frame(cx);
@@ -893,23 +901,125 @@ fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppCo
         content.update(cx, |app, cx| {
             let (fg, _, _) = read_colors(app, cx);
             assert_eq!(fg, [0, 0, 0, 255], "the picker opens on the black fg");
+            assert_eq!(
+                app.canvas_cursor_policy(cx),
+                crate::input_policy::CursorPolicy::Crosshair,
+                "open color picker overrides canvas cursor to Eyedropper/Crosshair"
+            );
         });
 
-        // Pixel (0,0) of the two-layer fixture is blue on the composite, and
-        // the sample point sits left of the picker panel.
+        // Pixel (0,0) of the two-layer fixture is blue on the composite.
         drag_doc(window, (2, 1), (0.5, 0.5), (0.5, 0.5), cx);
         assert!(
-            window.try_find("color-picker").is_none(),
-            "a canvas click dismisses the picker"
+            window.find("color-picker").visible(),
+            "a canvas sample keeps the non-modal picker open"
         );
+        content.update(cx, |app, cx| {
+            let state = app.state_for_test().read(cx);
+            let session = state.color_picker.as_ref().expect("picker stays open");
+            assert_eq!(state.fg_color, [0, 0, 255, 255]);
+            assert_eq!(session.hex.as_str(), "#0000FF");
+            assert_eq!(session.channels[5].as_str(), "255");
+        });
+
+        // Cancel still reverts to session.original.
+        window.click("color-picker-cancel", cx);
+        window.render_frame(cx);
         content.update(cx, |app, cx| {
             let (fg, _, open) = read_colors(app, cx);
             assert!(!open);
-            assert_eq!(
-                fg,
-                [0, 0, 255, 255],
-                "the same click still samples the composite over the reverted colour"
-            );
+            assert_eq!(fg, [0, 0, 0, 255], "Cancel reverts to session.original");
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn color_picker_editable_hsb_rgb_channels_clamp_step_tab_and_sync(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+
+        // Starting fg is #E15A17 ([225, 90, 23, 255]). Click R field and type 300 -> clamped to 255.
+        window.click("color-picker-r", cx);
+        window.render_frame(cx);
+        for key in ["3", "0", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let state = app.state_for_test().read(cx);
+            let session = state.color_picker.as_ref().expect("picker open");
+            assert_eq!(session.channels[3].as_str(), "255", "R clamps to 255");
+            assert_eq!(session.hex.as_str(), "#FF5A17", "Hex syncs from R");
+            assert_eq!(state.fg_color, [255, 90, 23, 255], "live preview updates");
+        });
+
+        // Shift+Down steps R by -10 (255 -> 245), Down steps by -1 (245 -> 244).
+        window.press("shift-down", cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let session = app
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .expect("picker open");
+            assert_eq!(session.channels[3].as_str(), "244");
+            assert_eq!(session.hex.as_str(), "#F45A17");
+        });
+
+        // Tab moves from R -> G; typing 128 updates G and Hex.
+        window.press("tab", cx);
+        window.render_frame(cx);
+        for key in ["1", "2", "8"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let session = app
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .expect("picker open");
+            assert_eq!(session.active_field, crate::state::ColorPickerField::G);
+            assert_eq!(session.channels[4].as_str(), "128");
+            assert_eq!(session.hex.as_str(), "#F48017");
+        });
+
+        // Click H field and type 120 -> hue 120 updates RGB (green becomes dominant) and Hex.
+        window.click("color-picker-h", cx);
+        window.render_frame(cx);
+        for key in ["1", "2", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let session = app
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .expect("picker open");
+            assert_eq!(session.channels[0].as_str(), "120");
+            assert_eq!(session.channels[4].as_str(), "244");
+        });
+
+        // Enter commits the edited colour.
+        window.press("enter", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let (fg, _, open) = read_colors(app, cx);
+            assert!(!open);
+            assert_eq!(fg[1], 244);
+            assert_eq!(fg[0], fg[2]);
         });
     })
     .expect("test window remains open");

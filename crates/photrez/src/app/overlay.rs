@@ -70,6 +70,7 @@ impl App {
         if state.active_tool == crate::state::ToolId::Selection
             && !crate::app::cursor::native_rotate_available()
             && !state.overlay_owns_canvas()
+            && state.color_picker.is_none()
         {
             let mut sprite_point = None;
             if self.selection_rotation_drag.is_some() {
@@ -150,6 +151,7 @@ impl App {
             && !self.space_pressed
             && !crate::app::cursor::native_rotate_available()
             && !state.overlay_owns_canvas()
+            && state.color_picker.is_none()
             && let (Some(position), Some(doc_size)) = (
                 self.hover_pos,
                 self.active_document
@@ -207,6 +209,7 @@ impl App {
             && !self.space_pressed
             && !crate::app::cursor::native_rotate_available()
             && !state.overlay_owns_canvas()
+            && state.color_picker.is_none()
             && let (Some(position), Some(doc_size), Some(rect)) = (
                 self.hover_pos,
                 self.active_document
@@ -403,6 +406,7 @@ impl App {
         // A non-active layer under the Move pointer gets a 1 px accent outline.
         if state.active_tool == crate::state::ToolId::Move
             && state.move_auto_select
+            && state.color_picker.is_none()
             && self.pending_gesture.is_none()
             && self.transform_drag.is_none()
             && self.move_marquee.is_none()
@@ -463,12 +467,17 @@ impl App {
         if !crate::app::cursor::native_tool_cursor_available() {
             let state = self.state.read(cx);
             let policy = self.canvas_cursor_policy(cx);
+            let effective_tool = if state.color_picker.is_some() {
+                crate::state::ToolId::Eyedropper
+            } else {
+                state.active_tool
+            };
             if self.hover_pos.is_some()
                 && !state.overlay_owns_canvas()
                 && self.pan.is_none()
                 && !self.space_pressed
                 && let (Some(tool_index), Some(position)) = (
-                    crate::app::cursor::tool_cursor_index(state.active_tool, policy)
+                    crate::app::cursor::tool_cursor_index(effective_tool, policy)
                         .filter(|&index| crate::app::cursor::is_bitmap_tool_cursor(index)),
                     self.hover_pos,
                 )
@@ -511,7 +520,7 @@ impl App {
         }
         let (is_eraser, size, hardness) = {
             let state = self.state.read(cx);
-            if state.overlay_owns_canvas() {
+            if state.overlay_owns_canvas() || state.color_picker.is_some() {
                 return None;
             }
             match state.active_tool {

@@ -1,11 +1,12 @@
 //! The shared font picker: search, keyboard navigation, hover preview with
 //! zero history, and persisted Recent/Favorites lists.
 
-use gpui_kit::{Context, KeyDownEvent};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent};
 
 use photrez_core::document::layer_params::TextData;
 
 use crate::services::settings::SettingsStore;
+use crate::text_edit::{InputFilter, TextEditOutcome};
 
 use super::App;
 
@@ -339,59 +340,77 @@ impl App {
         let key = event.keystroke.key.as_str();
         let control =
             crate::input_policy::secondary(&event.keystroke.modifiers, cfg!(target_os = "macos"));
-        // A control chord must never reach the live text editor behind the picker.
-        if control && key != "backspace" {
-            return true;
-        }
         match key {
             "escape" => {
                 self.reset_font_preview(cx);
                 self.close_select(cx);
+                cx.notify();
+                return true;
             }
             "enter" => {
                 let rows = self.current_font_rows(cx);
                 if let Some(family) = font_cursor_family(&rows, self.state.read(cx).font_cursor) {
                     self.commit_font_family(family, cx);
                 }
+                cx.notify();
+                return true;
             }
-            "up" => self.move_font_cursor(-1, cx),
-            "down" => self.move_font_cursor(1, cx),
-            "backspace" => {
-                let mut search = self.state.read(cx).font_search.clone();
-                search.pop();
-                self.state.update(cx, |state, _| {
-                    state.font_search = search;
-                    state.font_cursor = 0;
-                });
+            "up" if !control => {
+                self.move_font_cursor(-1, cx);
+                cx.notify();
+                return true;
+            }
+            "down" if !control => {
+                self.move_font_cursor(1, cx);
+                cx.notify();
+                return true;
+            }
+            _ => {}
+        }
+        let outcome = self.state.update(cx, |state, _| {
+            let outcome = state
+                .font_search
+                .handle_key(event, InputFilter::SingleLineText);
+            if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_)) {
+                state.font_cursor = 0;
+            }
+            outcome
+        });
+        match outcome {
+            TextEditOutcome::Ignored => {
+                // Control chords must never reach the live text editor behind the picker.
+                return control;
+            }
+            TextEditOutcome::Moved => {}
+            TextEditOutcome::Changed => {
                 self.reset_font_preview(cx);
             }
-            "space" if !control => self.push_font_search(' ', cx),
-            _ => {
-                let typed = event.keystroke.key_char.clone();
-                match typed {
-                    Some(text)
-                        if !control
-                            && !event.keystroke.modifiers.alt
-                            && !text.chars().any(char::is_control) =>
-                    {
-                        for character in text.chars() {
-                            self.push_font_search(character, cx);
+            TextEditOutcome::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            TextEditOutcome::Cut(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.reset_font_preview(cx);
+            }
+            TextEditOutcome::Paste => {
+                if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let changed = self.state.update(cx, |state, _| {
+                        let inserted = state
+                            .font_search
+                            .insert_filtered(&pasted, InputFilter::SingleLineText);
+                        if inserted {
+                            state.font_cursor = 0;
                         }
+                        inserted
+                    });
+                    if changed {
+                        self.reset_font_preview(cx);
                     }
-                    _ => return false,
                 }
             }
         }
         cx.notify();
         true
-    }
-
-    fn push_font_search(&mut self, character: char, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| {
-            state.font_search.push(character);
-            state.font_cursor = 0;
-        });
-        self.reset_font_preview(cx);
     }
 
     /// Clear the search query from the picker's × button.

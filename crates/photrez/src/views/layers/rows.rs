@@ -373,6 +373,7 @@ fn layer_row(
                     let _ = app.commit_text_edit(cx);
                 }
             }
+            app.cancel_layer_backed_color_picker(cx);
             app.clear_brush_anchor();
             state_for_click.update(cx, |s, _| {
                 if toggle {

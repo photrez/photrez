@@ -19,7 +19,7 @@
 
 use super::{Readout, channel_readouts};
 use crate::palette::{Hsv, hsv_to_rgb, rgb_to_hsv, to_hex};
-use crate::state::{ColorPickerSession, ColorTarget};
+use crate::state::{ColorPickerField, ColorPickerSession, ColorTarget};
 
 /// The channel column exactly as the picker renders it for a live colour. The
 /// original colour and the hex buffer deliberately name different colours from the
@@ -31,6 +31,8 @@ fn fields(hsv: Hsv) -> [Readout; 6] {
         hsv,
         original: [9, 9, 9, 255],
         hex: crate::text_edit::TextEditBuffer::new_selected("#123456"),
+        channels: ColorPickerSession::channel_buffers_for_hsv(hsv),
+        active_field: ColorPickerField::Hex,
         preview: None,
         last_committed: None,
     })

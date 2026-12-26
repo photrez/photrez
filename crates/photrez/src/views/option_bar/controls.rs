@@ -881,7 +881,7 @@ pub(crate) fn font_picker_control(
 
 /// The list state the font picker panel renders.
 struct FontPickerView<'a> {
-    search: &'a str,
+    search: &'a crate::text_edit::TextEditBuffer,
     cursor: usize,
     favorites: &'a [String],
     favorites_only: bool,
@@ -933,18 +933,39 @@ fn font_picker_panel(
         .text_size(px(TEXT_SM))
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .items_center()
                 .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .when(search.is_empty(), |el| el.text_color(color::TEXT_DIM))
-                .when(!search.is_empty(), |el| el.text_color(color::TEXT))
-                .child(if search.is_empty() {
-                    String::from(t!("tools.options.searchFonts"))
-                } else {
-                    format!("{search}|")
-                }),
+                .when(search.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(color::TEXT_DIM)
+                            .child(String::from(t!("tools.options.searchFonts"))),
+                    )
+                })
+                .child(crate::text_edit::inline_text_view(
+                    crate::text_edit::ActiveTextTarget::FontPickerSearch,
+                    search,
+                    crate::text_edit::InlineTextStyle {
+                        font_family: ui::FONT_UI,
+                        font_size: TEXT_SM,
+                        font_weight: FontWeight(400.),
+                        text_color: color::TEXT,
+                        centered: false,
+                    },
+                    cx,
+                )),
         )
         .when(!search.is_empty(), |el| {
             el.child(

@@ -88,10 +88,6 @@ impl App {
         if overlay_owns_canvas {
             return;
         }
-        // The picker dismisses on this press: block paint, but keep eyedropper sampling.
-        let picker_was_open = self
-            .panels_at_press
-            .is_some_and(|panels| panels.picker_was_open());
         // An inline rename dismisses on this press and the press paints nothing.
         if self
             .panels_at_press
@@ -100,13 +96,17 @@ impl App {
             self.commit_rename_layer_reporting(cx);
             return;
         }
-        if picker_was_open
-            && !event.modifiers.alt
-            && matches!(
-                self.state.read(cx).active_tool,
-                ToolId::Brush | ToolId::Eraser | ToolId::PaintBucket | ToolId::Gradient
-            )
-        {
+        if self.state.read(cx).color_picker.is_some() {
+            if self.begin_pan(event, cx) {
+                return;
+            }
+            if event.button == gpui_kit::MouseButton::Left
+                && let Some((x, y)) =
+                    canvas_doc_coords(event.position, bounds, doc_size, self.active_camera())
+            {
+                self.picker_canvas_sampling = true;
+                self.sample_color_picker_at(x, y, cx);
+            }
             return;
         }
         let (ratio_open, unit_open) = {
@@ -777,6 +777,15 @@ impl App {
             cx.notify();
             return;
         }
+        if self.picker_canvas_sampling {
+            if self.state.read(cx).color_picker.is_some() {
+                let camera = self.active_camera();
+                if let Some((x, y)) = canvas_doc_coords(event.position, bounds, doc_size, camera) {
+                    self.sample_color_picker_at(x, y, cx);
+                }
+            }
+            return;
+        }
         if self.alt_sampling {
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords(event.position, bounds, doc_size, camera) {
@@ -1005,28 +1014,33 @@ impl App {
         self.pointer_modify = event.modifiers.shift
             || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         let tool = self.state.read(cx).active_tool;
+        let effective_tool = if self.state.read(cx).color_picker.is_some() {
+            ToolId::Eyedropper
+        } else {
+            tool
+        };
         let policy = self.canvas_cursor_policy(cx);
-        let tool_index = crate::app::cursor::tool_cursor_index(tool, policy);
+        let tool_index = crate::app::cursor::tool_cursor_index(effective_tool, policy);
         crate::app::cursor::set_tool_cursor(tool_index);
         if crate::app::cursor::needs_painted_bitmap_cursor(tool_index) {
             cx.notify();
         }
         self.refresh_brush_ring(cx);
-        let shape_rotates = tool == ToolId::Shape
+        let shape_rotates = effective_tool == ToolId::Shape
             && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
                 matches!(
                     layer.layer_type,
                     photrez_core::document::content::LayerType::Shape
                 )
             });
-        let selection_rotates = tool == ToolId::Selection
+        let selection_rotates = effective_tool == ToolId::Selection
             && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some());
-        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
-            || tool == ToolId::Move
-            || tool == ToolId::Selection
+        if (effective_tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
+            || effective_tool == ToolId::Move
+            || effective_tool == ToolId::Selection
             || shape_rotates
         {
-            let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+            let rotate = (matches!(effective_tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
                 && policy == CursorPolicy::Rotate)
                 || selection_rotates;
             let direction = if rotate {
@@ -1042,7 +1056,7 @@ impl App {
                 cx.notify();
             }
         }
-        self.sync_photrez_system_pointer(cx, tool, policy);
+        self.sync_photrez_system_pointer(cx, effective_tool, policy);
     }
 
     /// Shift/Alt changed without a move: refresh the hover gate and live previews.
@@ -1150,12 +1164,17 @@ impl App {
             || self.crop_drag.is_some()
             || self.brush_adjust.is_some()
             || self.text_edit_drag_anchor.is_some()
+            || self.picker_canvas_sampling
             || self.pan.is_some()
     }
 
     /// The pointer left the canvas: no hover cursor or sprite may outlive it.
     pub(crate) fn canvas_hover_end(&mut self, cx: &mut Context<Self>) {
-        let tool = self.state.read(cx).active_tool;
+        let tool = if self.state.read(cx).color_picker.is_some() {
+            ToolId::Eyedropper
+        } else {
+            self.state.read(cx).active_tool
+        };
         let hover_policy = self.canvas_cursor_policy(cx);
         let had_painted_sprite = crate::app::cursor::needs_painted_bitmap_cursor(
             crate::app::cursor::tool_cursor_index(tool, hover_policy),
@@ -1190,7 +1209,11 @@ impl App {
     pub(crate) fn sync_hover_cursor(&mut self, cx: &mut Context<Self>) {
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
-        let tool = self.state.read(cx).active_tool;
+        let tool = if self.state.read(cx).color_picker.is_some() {
+            ToolId::Eyedropper
+        } else {
+            self.state.read(cx).active_tool
+        };
         let policy = self.canvas_cursor_policy(cx);
         let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
             && policy == CursorPolicy::Rotate)
@@ -1310,6 +1333,10 @@ impl App {
                 self.selection_rotate_update((x, y), event.modifiers.shift, cx);
             }
             self.selection_rotate_finish(cx);
+            return;
+        }
+        if self.picker_canvas_sampling {
+            self.picker_canvas_sampling = false;
             return;
         }
         if self.alt_sampling {

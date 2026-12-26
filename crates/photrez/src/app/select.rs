@@ -16,7 +16,6 @@ pub(crate) struct OpenPanelsAtPress {
     text_stroke: bool,
     crop_ratio: bool,
     crop_unit: bool,
-    color_picker: bool,
     rename: bool,
     layers_opacity: bool,
 }
@@ -31,15 +30,9 @@ impl OpenPanelsAtPress {
             text_stroke: state.text_stroke_popover_open,
             crop_ratio: state.crop.ratio_open,
             crop_unit: state.crop.unit_open,
-            color_picker: state.color_picker.is_some(),
             rename: state.rename_layer.is_some(),
             layers_opacity: state.layers_opacity_open,
         }
-    }
-
-    /// Whether the Color Picker was open when this press began.
-    pub(crate) fn picker_was_open(&self) -> bool {
-        self.color_picker
     }
 
     /// Whether an inline layer rename was open when this press began.

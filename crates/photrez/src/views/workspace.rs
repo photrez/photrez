@@ -201,7 +201,9 @@ pub(crate) fn render(
             s.color_picker.is_some(),
             s.autosave_status,
             s.text_edit.clone(),
-            s.text_edit.is_some(),
+            s.text_edit.is_some()
+                || s.open_select
+                    .is_some_and(crate::app::font_picker::is_font_picker),
             s.hud,
             s.gradient_badge,
         )
@@ -293,8 +295,37 @@ pub(crate) fn render(
         // dismisses the menu. Canvas presses stay on the bubble path so the
         // canvas can consume the dismissing click without painting.
         .capture_any_mouse_down(cx.listener(
-            move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+            move |app, event: &gpui_kit::MouseDownEvent, window, cx| {
                 app.note_floating_panels_at_press(cx);
+                // Commit an inline numeric or crop edit on a press outside its field bounds.
+                if let Some(id) = app.state.read(cx).num_field.as_ref().map(|field| field.id) {
+                    let inside = cx
+                        .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                        .0
+                        .borrow()
+                        .contains_target(
+                            crate::text_edit::ActiveTextTarget::NumField(id),
+                            event.position,
+                        );
+                    if !inside {
+                        app.commit_num_field(cx);
+                        app.release_field_focus(window, cx);
+                    }
+                }
+                if app.state.read(cx).crop.edit.is_some() {
+                    let inside = cx
+                        .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                        .0
+                        .borrow()
+                        .contains_target(
+                            crate::text_edit::ActiveTextTarget::CropEdit,
+                            event.position,
+                        );
+                    if !inside {
+                        app.crop_commit_edit(cx);
+                        app.release_field_focus(window, cx);
+                    }
+                }
                 // Commit an inline rename on a press outside its field; the canvas consumes its own.
                 if app.state.read(cx).rename_layer.is_some() {
                     let inside = app
