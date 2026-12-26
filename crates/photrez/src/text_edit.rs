@@ -23,7 +23,9 @@ pub(crate) enum ActiveTextTarget {
     NewDocument(crate::state::NewDocField),
     Resize(u8),
     ColorPickerHex,
+    ColorPickerChannel(usize),
     CropEdit,
+    FontPickerSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +122,12 @@ impl TextEditBuffer {
 
     pub fn set_text_end(&mut self, text: impl Into<String>) {
         *self = Self::new_end(text);
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.caret = 0;
+        self.selection_anchor = None;
     }
 
     pub fn as_str(&self) -> &str {
@@ -561,6 +569,7 @@ pub(crate) struct InlineTextStyle {
 pub struct InlineTextLayout {
     pub(crate) target: Option<ActiveTextTarget>,
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) viewport_bounds: Bounds<Pixels>,
     pub(crate) scroll_x: f32,
     pub(crate) shaped: Option<ShapedLine>,
     pub(crate) text_len: usize,
@@ -582,6 +591,14 @@ impl std::fmt::Debug for InlineTextLayout {
 }
 
 impl InlineTextLayout {
+    pub(crate) fn contains_target(
+        &self,
+        target: ActiveTextTarget,
+        position: gpui_kit::Point<Pixels>,
+    ) -> bool {
+        self.target == Some(target) && self.viewport_bounds.contains(&position)
+    }
+
     pub(crate) fn index_for_x(&self, window_x: Pixels) -> usize {
         let Some(shaped) = self.shaped.as_ref() else {
             return self.text_len;
@@ -749,6 +766,7 @@ impl Element for InlineTextElement {
             -scroll_x
         };
         cell.target = Some(self.target);
+        cell.viewport_bounds = bounds;
         cell.bounds = Bounds {
             origin: point(bounds.left() + px(text_origin_x + scroll_x), bounds.top()),
             size: bounds.size,

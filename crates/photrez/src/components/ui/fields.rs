@@ -76,8 +76,19 @@ pub fn num_field(
         None => h_flex().flex_1().min_w(px(0.0)),
     };
 
-    let mut inner = h_flex().w_full();
-    inner = field_chrome(PAD_X)(inner);
+    let mut inner = h_flex()
+        .w_full()
+        .h(px(FIELD_H))
+        .items_center()
+        .gap(px(INNER_GAP))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::DIVIDER)
+        .bg(color::FIELD.opacity(0.45))
+        .px(px(PAD_X))
+        .cursor(gpui_kit::CursorStyle::Arrow)
+        .min_w(px(0.0))
+        .overflow_hidden();
 
     if let Some(l) = label {
         inner = inner.child(caption(l));
@@ -87,7 +98,7 @@ pub fn num_field(
             .flex_1()
             .min_w(px(0.0))
             .overflow_hidden()
-            .child(value_mono(value)),
+            .child(value_mono(value).text_color(color::TEXT_DIM)),
     );
     if let Some(s) = suffix {
         inner = inner.child(caption(s));
@@ -134,7 +145,9 @@ pub fn live_num_field(
         );
 
     let mut inner = h_flex().w_full();
-    inner = field_chrome(PAD_X)(inner);
+    inner = field_chrome(PAD_X)(inner)
+        .cursor(gpui_kit::CursorStyle::IBeam)
+        .hover(|style| style.border_color(color::TEXT_DIM));
     // The band lives on the box that paints the fill, so inset stays visible.
     inner = inner.shadow(super::ring_cue(editing.is_some()));
     if let Some(handle) = focus.as_ref() {

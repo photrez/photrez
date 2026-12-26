@@ -410,3 +410,160 @@ fn move_bar_widens_rotation_and_folds_inline_actions_at_1536px(cx: &mut gpui_kit
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn click_outside_commits_num_field_and_restores_canvas_shortcuts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+                state.fg_color = [10, 20, 30, 255];
+                state.bg_color = [40, 50, 60, 255];
+            });
+        });
+        window.render_frame(cx);
+
+        window.click("prop-x", cx);
+        window.render_frame(cx);
+        for key in ["2", "5"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(opened_row(&content, cx), Some(("prop-x", "25".to_string())));
+
+        // Clicking outside the field commits it and releases focus to the canvas.
+        let outside = gpui_kit::point(gpui_kit::px(20.0), gpui_kit::px(20.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            session(&content, cx).is_none(),
+            "click outside commits and closes num_field"
+        );
+        let readout = content
+            .read(cx)
+            .transform_readout(cx)
+            .expect("transform readout");
+        assert_eq!(readout.x, 25.0);
+
+        // Canvas shortcut `x` swaps colors immediately after focus release.
+        window.press("x", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).fg_color,
+            [40, 50, 60, 255],
+            "canvas shortcuts work immediately after click-outside commit"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn click_outside_commits_crop_edit_field(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        crate::app::tests::canvas_input::set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        crate::app::tests::canvas_input::tab_to_canvas(window, cx);
+        content.update(cx, |app, cx| {
+            app.crop_choose_custom(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .crop
+                .edit
+                .is_some()
+        );
+        window.press("4", cx);
+        window.render_frame(cx);
+
+        let outside = gpui_kit::point(gpui_kit::px(20.0), gpui_kit::px(20.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(state.crop.edit.is_none(), "click outside commits crop.edit");
+        assert_eq!(state.crop.aspect, Some((4, 1)));
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn num_field_up_down_stepping_applies_live_with_shift_and_fine_fields(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+
+        window.click("prop-x", cx);
+        window.render_frame(cx);
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert_eq!(opened_row(&content, cx), Some(("prop-x", "1".to_string())));
+        assert_eq!(
+            content.read(cx).transform_readout(cx).expect("readout").x,
+            1.0
+        );
+        window.press("shift-up", cx);
+        window.render_frame(cx);
+        assert_eq!(opened_row(&content, cx), Some(("prop-x", "11".to_string())));
+        assert_eq!(
+            content.read(cx).transform_readout(cx).expect("readout").x,
+            11.0
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(opened_row(&content, cx), Some(("prop-x", "10".to_string())));
+
+        // Fine field opt-crop-angle uses ±0.1 / Shift ±1.0 and clamps at -45..=45.
+        crate::app::tests::canvas_input::set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.begin_num_field("opt-crop-angle", 44.5, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            opened_row(&content, cx),
+            Some(("opt-crop-angle", "44.6".to_string()))
+        );
+        assert!((content.read(cx).state_for_test().read(cx).crop.rotation - 44.6).abs() < 1e-6);
+        window.press("shift-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            opened_row(&content, cx),
+            Some(("opt-crop-angle", "45".to_string()))
+        );
+        assert!((content.read(cx).state_for_test().read(cx).crop.rotation - 45.0).abs() < 1e-6);
+    })
+    .expect("test window remains open");
+}

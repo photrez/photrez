@@ -110,6 +110,16 @@ impl App {
             .is_some_and(|field| field.id == id)
     }
 
+    pub(crate) fn release_field_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if state.active_dialog.is_none()
+            && state.color_picker.is_none()
+            && state.rename_layer.is_none()
+        {
+            window.focus(&self.canvas_focus_handle, cx);
+        }
+    }
+
     /// Ends the open edit keeping what the user typed, the path Enter takes.
     /// An empty buffer restores the value the edit started from.
     pub(crate) fn commit_num_field(&mut self, cx: &mut Context<Self>) {
@@ -161,15 +171,25 @@ impl App {
             cx.stop_propagation();
             return;
         }
+        let is_step = !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform
+            && matches!(event.keystroke.key.as_str(), "up" | "down");
         let is_paste = crate::input_policy::secondary(&event.keystroke.modifiers, is_mac)
             && !event.keystroke.modifiers.alt
             && !event.keystroke.modifiers.shift
             && event.keystroke.key == "v";
-        if !self.num_field_row_is_editing(id, cx) && (numeric_key(event).is_some() || is_paste) {
+        if !self.num_field_row_is_editing(id, cx)
+            && (numeric_key(event).is_some() || is_paste || is_step)
+        {
             self.commit_num_field(cx);
             open(self, window, cx);
         }
+        let was_editing = self.num_field_row_is_editing(id, cx);
         self.num_field_key(event, cx);
+        if was_editing && self.state.read(cx).num_field.is_none() {
+            self.release_field_focus(window, cx);
+        }
     }
 
     pub(crate) fn begin_text_size_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -409,8 +429,7 @@ impl App {
             } else {
                 self.apply_num_field_value(id, &original, cx);
             }
-        } else if id != "opt-crop-angle" && id != "layers-opacity" {
-            // These two apply only on commit, so cancelling has nothing to restore.
+        } else {
             self.apply_num_field_value(id, &original, cx);
         }
         cx.notify();
@@ -437,6 +456,19 @@ impl App {
                 true
             }
             "enter" => false,
+            "up" | "down"
+                if editing
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform =>
+            {
+                self.step_num_field(
+                    event.keystroke.key.as_str() == "up",
+                    event.keystroke.modifiers.shift,
+                    cx,
+                );
+                true
+            }
             _ if !editing => false,
             _ => {
                 let outcome = self.state.update(cx, |state, _| {
@@ -611,7 +643,60 @@ impl App {
                     f(edit);
                 }
             }
+            ActiveTextTarget::FontPickerSearch => {
+                f(&mut state.font_search);
+            }
+            ActiveTextTarget::ColorPickerChannel(index) => {
+                if let Some(session) = state.color_picker.as_mut()
+                    && let Some(buffer) = session.channels.get_mut(index)
+                {
+                    f(buffer);
+                }
+            }
         });
+    }
+
+    fn step_num_field(&mut self, increment: bool, shift: bool, cx: &mut Context<Self>) {
+        let Some((id, current, print_unit)) = ({
+            let state = self.state.read(cx);
+            state.num_field.as_ref().map(|field| {
+                let parsed = field
+                    .edit
+                    .as_str()
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .or_else(|| {
+                        field
+                            .original
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|value| value.is_finite())
+                    })
+                    .unwrap_or(0.0);
+                (field.id, parsed, state.print.unit.clone())
+            })
+        }) else {
+            return;
+        };
+        let fine = matches!(id, "prop-text-line-height" | "opt-crop-angle");
+        let base = if fine { 0.1 } else { 1.0 };
+        let magnitude = if shift { base * 10.0 } else { base };
+        let delta = if increment { magnitude } else { -magnitude };
+        let mut next = clamp_num_field_step(id, current + delta);
+        if fine {
+            next = (next * 10.0).round() / 10.0;
+        }
+        let formatted = format_num_field_seed(id, next, &print_unit);
+        self.state.update(cx, |state, _| {
+            if let Some(field) = state.num_field.as_mut() {
+                field.edit.set_text_selected(formatted.clone());
+                field.dirty = true;
+            }
+        });
+        self.apply_num_field_value(id, &formatted, cx);
     }
 
     fn apply_num_field_buffer(&mut self, cx: &mut Context<Self>) {
@@ -719,6 +804,30 @@ impl App {
             }
         }
         cx.notify();
+    }
+}
+
+pub(crate) fn clamp_num_field_step(id: &str, value: f64) -> f64 {
+    match id {
+        "opt-text-size" | "prop-text-size" | "opt-brush-size" => value.clamp(1.0, 2000.0),
+        "prop-text-line-height" => value.clamp(0.1, 10.0),
+        "prop-text-letter-spacing" => value.clamp(-200.0, 200.0),
+        "opt-text-stroke-width" => value.clamp(0.0, 200.0),
+        "opt-tolerance" => value.clamp(0.0, 255.0),
+        "opt-shape-radius"
+        | "opt-brush-hardness"
+        | "opt-brush-opacity"
+        | "opt-brush-flow"
+        | "opt-brush-smoothing"
+        | "layers-opacity" => value.clamp(0.0, 100.0),
+        "opt-stroke-width" => value.clamp(1.0, 200.0),
+        "opt-crop-angle" => value.clamp(-45.0, 45.0),
+        "sel-w" | "sel-h" | "prop-w" | "prop-h" => value.max(1.0),
+        "print-copies" => value.clamp(1.0, 99.0),
+        "print-scale" => value.clamp(10.0, 400.0),
+        "print-margins" => value.max(0.0),
+        "print-width" | "print-height" => value.max(0.1),
+        _ => value,
     }
 }
 
@@ -882,5 +991,21 @@ mod tests {
             "210.26"
         );
         assert_eq!(format_num_field_seed("print-width", 210.256, "px"), "210");
+    }
+
+    #[test]
+    fn num_field_step_clamps_domain_bounds() {
+        use super::clamp_num_field_step;
+
+        assert_eq!(clamp_num_field_step("prop-text-line-height", 0.0), 0.1);
+        assert_eq!(clamp_num_field_step("prop-text-line-height", 15.0), 10.0);
+        assert_eq!(clamp_num_field_step("opt-crop-angle", -60.0), -45.0);
+        assert_eq!(clamp_num_field_step("opt-crop-angle", 60.0), 45.0);
+        assert_eq!(clamp_num_field_step("opt-brush-size", 0.0), 1.0);
+        assert_eq!(clamp_num_field_step("opt-tolerance", 300.0), 255.0);
+        assert_eq!(clamp_num_field_step("layers-opacity", -5.0), 0.0);
+        assert_eq!(clamp_num_field_step("layers-opacity", 105.0), 100.0);
+        assert_eq!(clamp_num_field_step("print-copies", 0.0), 1.0);
+        assert_eq!(clamp_num_field_step("print-copies", 120.0), 99.0);
     }
 }

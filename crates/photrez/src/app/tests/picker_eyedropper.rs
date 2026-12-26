@@ -108,10 +108,10 @@ fn a_sample_after_a_picker_edit_keeps_the_sampled_colour(cx: &mut gpui_kit::Test
         drag_doc(window, DOCUMENT, (0.5, 0.5), (0.5, 0.5), cx);
         content.update(cx, |app, cx| {
             let (fg, bg, open) = slots(app.state_for_test().read(cx));
-            assert!(!open, "the sample dismisses the picker");
+            assert!(open, "the non-modal picker stays open while sampling");
             assert_eq!(
                 fg, SAMPLED_AT_ZERO,
-                "the sample survives the dismissal revert instead of being undone by it"
+                "the sample updates the live foreground colour"
             );
             assert_eq!(bg, bg_before, "sampling leaves the other slot alone");
         });
@@ -129,11 +129,9 @@ fn a_sample_after_a_picker_edit_keeps_the_sampled_colour(cx: &mut gpui_kit::Test
     .expect("test window remains open");
 }
 
-/// The same sample with the background picker open: the background slot keeps
-/// its own colour and the sample still lands in the foreground, because the
-/// sampler has one destination.
+/// Sampling with the background picker open updates the background target and reverts on Cancel.
 #[gpui_kit::test]
-fn a_sample_with_the_background_picker_open_samples_the_foreground(
+fn a_sample_with_the_background_picker_open_samples_the_background_target(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let directory = TestDirectory::new();
@@ -155,8 +153,6 @@ fn a_sample_with_the_background_picker_open_samples_the_foreground(
             "the sampler opens on the black slot"
         );
 
-        // The background swatch sits under the foreground one; its exposed
-        // corner is what a pointer can reach.
         window.click_at(
             "bg-swatch",
             Point {
@@ -196,12 +192,23 @@ fn a_sample_with_the_background_picker_open_samples_the_foreground(
         drag_doc(window, DOCUMENT, (0.5, 0.5), (0.5, 0.5), cx);
         content.update(cx, |app, cx| {
             let (fg, bg, open) = slots(app.state_for_test().read(cx));
-            assert!(!open, "the sample dismisses the background picker");
-            assert_eq!(bg, bg_before, "the background keeps its own colour");
+            assert!(open, "the non-modal background picker stays open");
             assert_eq!(
-                fg, SAMPLED_AT_ZERO,
-                "the sample lands in the foreground slot it always writes"
+                bg, SAMPLED_AT_ZERO,
+                "the sample updates the background session"
             );
+            assert_eq!(fg, fg_before, "the foreground stays untouched");
+        });
+        window.click("color-picker-cancel", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let (fg, bg, open) = slots(app.state_for_test().read(cx));
+            assert!(!open);
+            assert_eq!(
+                bg, bg_before,
+                "Cancel restores the original background colour"
+            );
+            assert_eq!(fg, fg_before);
         });
         assert_eq!(
             composited(&content, cx),
@@ -217,8 +224,7 @@ fn a_sample_with_the_background_picker_open_samples_the_foreground(
     .expect("test window remains open");
 }
 
-/// The brush's held-alternate sample is the other way to take a colour with the
-/// picker open: it dismisses the picker, samples, and starts no stroke.
+/// Sampling on the canvas with Brush active while the picker is open paints nothing.
 #[gpui_kit::test]
 fn an_alternate_sample_with_the_brush_while_the_picker_is_open_paints_nothing(
     cx: &mut gpui_kit::TestAppContext,
@@ -233,8 +239,6 @@ fn an_alternate_sample_with_the_brush_while_the_picker_is_open_paints_nothing(
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
-        // The top layer of that project is one pixel, so this is the layer a
-        // stray stroke would have painted.
         let composite_before = composited(&content, cx);
         let history_before = history_version(&content, cx);
         let (_fg_before, bg_before, _) = live_slots(&content, cx);
@@ -274,22 +278,22 @@ fn an_alternate_sample_with_the_brush_while_the_picker_is_open_paints_nothing(
 
         content.update(cx, |app, cx| {
             let (fg, bg, open) = slots(app.state_for_test().read(cx));
-            assert!(!open, "the sample dismisses the picker");
+            assert!(open, "the non-modal picker stays open");
             assert_eq!(
                 fg, SAMPLED_AT_ZERO,
-                "the alternate sample reaches the foreground slot"
+                "the canvas sample reaches the open picker target"
             );
             assert_eq!(bg, bg_before, "sampling leaves the other slot alone");
         });
         assert_eq!(
             composited(&content, cx),
             composite_before,
-            "an alternate sample starts no stroke"
+            "canvas sampling while picker is open starts no brush stroke"
         );
         assert_eq!(
             history_version(&content, cx),
             history_before,
-            "an alternate sample adds no history entry"
+            "canvas sampling adds no history entry"
         );
     })
     .expect("test window remains open");

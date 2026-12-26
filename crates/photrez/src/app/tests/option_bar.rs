@@ -1556,6 +1556,72 @@ fn font_picker_escape_reverts_the_preview(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+#[gpui_kit::test]
+fn font_picker_search_uses_text_edit_buffer_selection_and_clipboard(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        create_typed_text_layer(window, &content, cx);
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        window.click("opt-font-family", cx);
+        window.render_frame(cx);
+
+        for key in ["i", "n", "t", "e", "r"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(state.font_search.as_str(), "inter");
+            assert_eq!(state.font_search.caret, 5);
+        }
+
+        // Home, Shift+Right selects "i", Ctrl+C copies, Backspace removes it.
+        window.press("home", cx);
+        window.press("shift-right", cx);
+        window.press("ctrl-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("i".to_string())
+        );
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .font_search
+                .as_str(),
+            "nter"
+        );
+
+        // Ctrl+A + Ctrl+V replaces whole search buffer.
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Mono".to_string()));
+        window.press("ctrl-a", cx);
+        window.press("ctrl-v", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .font_search
+                .as_str(),
+            "Mono"
+        );
+
+        // Escape still closes the picker cleanly.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(content.read(cx).state_for_test().read(cx).open_select, None);
+    })
+    .expect("test window remains open");
+}
+
 /// The star pins a family into Favorites; the section caption appears.
 #[gpui_kit::test]
 fn font_picker_star_pins_a_favorite(cx: &mut gpui_kit::TestAppContext) {

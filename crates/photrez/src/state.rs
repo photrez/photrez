@@ -788,7 +788,7 @@ pub struct AppState {
     /// The option-bar dropdown currently open, if any.
     pub open_select: Option<&'static str>,
     /// The font picker's live search query.
-    pub font_search: String,
+    pub font_search: crate::text_edit::TextEditBuffer,
     /// The font picker's keyboard-highlighted row.
     pub font_cursor: usize,
     /// Whether the font picker lists only pinned favorites.
@@ -889,7 +889,6 @@ impl AppState {
             || self.more_open
             || self.context_menu.is_some()
             || self.layer_context_menu.is_some()
-            || self.color_picker.is_some()
             || self.selection_flyout_open
             || self.stroke_popover_open
             || self.fill_popover_open

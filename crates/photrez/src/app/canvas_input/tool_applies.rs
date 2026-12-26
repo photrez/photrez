@@ -735,44 +735,56 @@ impl App {
         }
     }
 
-    pub(super) fn sample_eyedropper(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
-        let result = (|| {
-            let doc_id = self.active_doc_id()?;
-            let (doc_w, doc_h) = self.active_document_size()?;
-            let px = (x.max(0.0) as u32).min((doc_w as u32).saturating_sub(1));
-            let py = (y.max(0.0) as u32).min((doc_h as u32).saturating_sub(1));
-            let composite = {
-                let loaded = self
-                    .sessions
-                    .get(&doc_id)
-                    .ok_or_else(|| "active session is missing".to_string())?
-                    .loaded_document();
-                let content = loaded.content_snapshot();
-                photrez_core::render::compositor::composite_view_in_region_with_font_data(
-                    content,
-                    &loaded.document,
-                    Some(crate::INTER),
-                    photrez_core::render::compositor::CompositeRegion {
-                        x: px,
-                        y: py,
-                        width: 1,
-                        height: 1,
-                    },
-                )
-                .map_err(|error| error.to_string())?
-            };
-            if composite.region.width == 0 || composite.region.height == 0 {
-                return Err("the eyedropper is outside the document".to_string());
+    fn sample_composited_pixel(&self, x: f64, y: f64) -> Result<[u8; 4], String> {
+        let doc_id = self.active_doc_id()?;
+        let (doc_w, doc_h) = self.active_document_size()?;
+        let px = (x.max(0.0) as u32).min((doc_w as u32).saturating_sub(1));
+        let py = (y.max(0.0) as u32).min((doc_h as u32).saturating_sub(1));
+        let composite = {
+            let loaded = self
+                .sessions
+                .get(&doc_id)
+                .ok_or_else(|| "active session is missing".to_string())?
+                .loaded_document();
+            let content = loaded.content_snapshot();
+            photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                content,
+                &loaded.document,
+                Some(crate::INTER),
+                photrez_core::render::compositor::CompositeRegion {
+                    x: px,
+                    y: py,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .map_err(|error| error.to_string())?
+        };
+        if composite.region.width == 0 || composite.region.height == 0 {
+            return Err("the eyedropper is outside the document".to_string());
+        }
+        let rgba = &composite.pixels[0..4];
+        Ok([rgba[0], rgba[1], rgba[2], rgba[3]])
+    }
+
+    pub(super) fn sample_color_picker_at(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
+        match self.sample_composited_pixel(x, y) {
+            Ok(color) => {
+                self.sample_color_picker_pixel(color, cx);
+                self.set_status_error(None, cx);
             }
-            let rgba = &composite.pixels[0..4];
-            let color = [rgba[0], rgba[1], rgba[2], rgba[3]];
+            Err(error) => self.show_action_error(error, cx),
+        }
+    }
+
+    pub(super) fn sample_eyedropper(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
+        let result = self.sample_composited_pixel(x, y).map(|color| {
             let auto_copy = self.state.read(cx).auto_copy_hex;
             self.state.update(cx, |state, _| state.fg_color = color);
             if auto_copy {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(hex_color(color)));
             }
-            Ok(())
-        })();
+        });
         if let Err(error) = result {
             self.show_action_error(error, cx);
         } else {

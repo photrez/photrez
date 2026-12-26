@@ -82,19 +82,114 @@ pub enum PickerArea {
     Hue,
 }
 
-/// One open colour-picker session. `hsv` is the live state the surface paints
-/// from, `original` is what Cancel restores, and `hex` is the field buffer -
-/// typing only reaches the paint colour when the buffer parses.
+/// Which text field in the Color Picker currently owns keyboard input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorPickerField {
+    H,
+    S,
+    B,
+    R,
+    G,
+    Blue,
+    Hex,
+}
+
+impl ColorPickerField {
+    pub const ALL: [Self; 7] = [
+        Self::H,
+        Self::S,
+        Self::B,
+        Self::R,
+        Self::G,
+        Self::Blue,
+        Self::Hex,
+    ];
+
+    pub const fn channel_index(self) -> Option<usize> {
+        match self {
+            Self::H => Some(0),
+            Self::S => Some(1),
+            Self::B => Some(2),
+            Self::R => Some(3),
+            Self::G => Some(4),
+            Self::Blue => Some(5),
+            Self::Hex => None,
+        }
+    }
+
+    pub const fn from_channel_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::H),
+            1 => Some(Self::S),
+            2 => Some(Self::B),
+            3 => Some(Self::R),
+            4 => Some(Self::G),
+            5 => Some(Self::Blue),
+            _ => None,
+        }
+    }
+
+    pub const fn max_value(self) -> u32 {
+        match self {
+            Self::H => 360,
+            Self::S | Self::B => 100,
+            Self::R | Self::G | Self::Blue => 255,
+            Self::Hex => 0,
+        }
+    }
+
+    pub const fn step_tab(self, backward: bool) -> Self {
+        let index = match self {
+            Self::H => 0,
+            Self::S => 1,
+            Self::B => 2,
+            Self::R => 3,
+            Self::G => 4,
+            Self::Blue => 5,
+            Self::Hex => 6,
+        };
+        let next = if backward {
+            (index + 6) % 7
+        } else {
+            (index + 1) % 7
+        };
+        Self::ALL[next]
+    }
+}
+
+/// One open colour-picker session with live HSV, original revert colour, and editable buffers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorPickerSession {
     pub target: ColorTarget,
     pub hsv: crate::palette::Hsv,
     pub original: [u8; 4],
     pub hex: crate::text_edit::TextEditBuffer,
+    pub channels: [crate::text_edit::TextEditBuffer; 6],
+    pub active_field: ColorPickerField,
     /// The uncommitted drag colour: core is written once on release or OK.
     pub preview: Option<[u8; 4]>,
     /// The drag colour already written to core on release, if any.
     pub last_committed: Option<[u8; 4]>,
+}
+
+impl ColorPickerSession {
+    pub fn channel_values_for_hsv(hsv: crate::palette::Hsv) -> [String; 6] {
+        let rgb = crate::palette::hsv_to_rgb(hsv);
+        [
+            format!("{:.0}", hsv.h),
+            format!("{:.0}", hsv.s * 100.0),
+            format!("{:.0}", hsv.v * 100.0),
+            rgb[0].to_string(),
+            rgb[1].to_string(),
+            rgb[2].to_string(),
+        ]
+    }
+
+    pub fn channel_buffers_for_hsv(
+        hsv: crate::palette::Hsv,
+    ) -> [crate::text_edit::TextEditBuffer; 6] {
+        Self::channel_values_for_hsv(hsv).map(crate::text_edit::TextEditBuffer::new_selected)
+    }
 }
 
 /// One in-flight inline numeric edit. Valid keystrokes commit live; Escape

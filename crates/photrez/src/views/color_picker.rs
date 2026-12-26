@@ -30,7 +30,7 @@ use crate::components::ui;
 use crate::i18n::t;
 use crate::icons;
 use crate::palette::{Hsv, hsla, hsv_to_rgb};
-use crate::state::{AppState, ColorPickerSession, PickerArea};
+use crate::state::{AppState, ColorPickerField, ColorPickerSession, PickerArea};
 use crate::tokens::color;
 use crate::views::dialogs::drag;
 
@@ -75,6 +75,17 @@ pub(crate) fn render(
         .absolute()
         .inset(px(0.0))
         .track_focus(focus)
+        .key_context("ColorPicker")
+        .on_action(cx.listener(
+            |app, _: &crate::app::color_picker::ColorPickerTabNext, window, cx| {
+                app.step_color_picker_tab(false, window, cx);
+            },
+        ))
+        .on_action(cx.listener(
+            |app, _: &crate::app::color_picker::ColorPickerTabPrev, window, cx| {
+                app.step_color_picker_tab(true, window, cx);
+            },
+        ))
         .on_key_down(
             cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
                 app.color_picker_key(event, window, cx);
@@ -379,8 +390,8 @@ fn column(
                 .w_full()
                 .items_start()
                 .justify_between()
-                .child(readout_group(&readouts[..3]))
-                .child(readout_group(&readouts[3..])),
+                .child(channel_group(session, &readouts[..3], 0, focused, cx))
+                .child(channel_group(session, &readouts[3..], 3, focused, cx)),
         )
         .child(
             h_flex()
@@ -405,11 +416,14 @@ fn column(
                         .items_center()
                         .rounded(px(4.0))
                         .border_1()
-                        .border_color(if focused {
-                            color::ACCENT
-                        } else {
-                            color::FIELD_BORDER
-                        })
+                        .border_color(
+                            if focused && session.active_field == ColorPickerField::Hex {
+                                color::ACCENT
+                            } else {
+                                color::FIELD_BORDER
+                            },
+                        )
+                        .hover(|style| style.border_color(color::TEXT_DIM))
                         .bg(color::FIELD)
                         .font_family(crate::components::ui::FONT_MONO)
                         .text_size(px(11.0))
@@ -418,32 +432,34 @@ fn column(
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|app, _: &MouseDownEvent, window, cx| {
-                                window.focus(&app.picker_focus, cx);
+                                app.focus_color_picker_field(ColorPickerField::Hex, window, cx);
                             }),
                         )
-                        .child(if focused {
-                            crate::text_edit::inline_text_view(
-                                crate::text_edit::ActiveTextTarget::ColorPickerHex,
-                                &session.hex,
-                                crate::text_edit::InlineTextStyle {
-                                    font_family: crate::components::ui::FONT_MONO,
-                                    font_size: 11.0,
-                                    font_weight: gpui_kit::FontWeight(400.),
-                                    text_color: color::TEXT,
-                                    centered: false,
-                                },
-                                cx,
-                            )
-                            .into_any_element()
-                        } else {
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(session.hex.as_str().to_string())
+                        .child(
+                            if focused && session.active_field == ColorPickerField::Hex {
+                                crate::text_edit::inline_text_view(
+                                    crate::text_edit::ActiveTextTarget::ColorPickerHex,
+                                    &session.hex,
+                                    crate::text_edit::InlineTextStyle {
+                                        font_family: crate::components::ui::FONT_MONO,
+                                        font_size: 11.0,
+                                        font_weight: gpui_kit::FontWeight(400.),
+                                        text_color: color::TEXT,
+                                        centered: false,
+                                    },
+                                    cx,
+                                )
                                 .into_any_element()
-                        }),
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(session.hex.as_str().to_string())
+                                    .into_any_element()
+                            },
+                        ),
                 ),
         )
 }
@@ -456,7 +472,23 @@ fn label(text: String) -> impl IntoElement {
         .child(text)
 }
 
-fn readout(label: &'static str, value: String, suffix: &'static str) -> impl IntoElement {
+const CHANNEL_IDS: [&str; 6] = [
+    "color-picker-h",
+    "color-picker-s",
+    "color-picker-b",
+    "color-picker-r",
+    "color-picker-g",
+    "color-picker-blue",
+];
+
+fn channel_field(
+    index: usize,
+    readout: &Readout,
+    buffer: &crate::text_edit::TextEditBuffer,
+    active: bool,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let field = ColorPickerField::from_channel_index(index).unwrap_or(ColorPickerField::H);
     h_flex()
         .w_full()
         .items_center()
@@ -467,29 +499,68 @@ fn readout(label: &'static str, value: String, suffix: &'static str) -> impl Int
                 .text_size(px(11.0))
                 .text_color(color::TEXT_DIM)
                 .text_right()
-                .child(label),
+                .child(readout.label),
         )
         .child(
-            div()
+            h_flex()
+                .id(CHANNEL_IDS[index])
+                .test_support()
                 .w(px(54.0))
                 .h(px(FIELD_H))
-                .flex()
+                .px(px(6.0))
                 .items_center()
                 .justify_center()
+                .overflow_hidden()
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(color::FIELD_BORDER)
+                .border_color(if active {
+                    color::ACCENT
+                } else {
+                    color::FIELD_BORDER
+                })
+                .hover(|style| style.border_color(color::TEXT_DIM))
                 .bg(color::FIELD)
+                .font_family(crate::components::ui::FONT_MONO)
                 .text_size(px(11.0))
                 .text_color(color::TEXT)
-                .child(value),
+                .cursor(gpui_kit::CursorStyle::IBeam)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _: &MouseDownEvent, window, cx| {
+                        app.focus_color_picker_field(field, window, cx);
+                    }),
+                )
+                .child(if active {
+                    crate::text_edit::inline_text_view(
+                        crate::text_edit::ActiveTextTarget::ColorPickerChannel(index),
+                        buffer,
+                        crate::text_edit::InlineTextStyle {
+                            font_family: crate::components::ui::FONT_MONO,
+                            font_size: 11.0,
+                            font_weight: gpui_kit::FontWeight(400.),
+                            text_color: color::TEXT,
+                            centered: true,
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_center()
+                        .child(readout.value.clone())
+                        .into_any_element()
+                }),
         )
         .child(
             div()
                 .w(px(12.0))
                 .text_size(px(11.0))
                 .text_color(color::TEXT_DIM)
-                .child(suffix),
+                .child(readout.suffix),
         )
 }
 
@@ -544,10 +615,24 @@ pub(crate) fn channel_readouts(session: &ColorPickerSession) -> [Readout; 6] {
     ]
 }
 
-fn readout_group(items: &[Readout]) -> impl IntoElement {
+fn channel_group(
+    session: &ColorPickerSession,
+    items: &[Readout],
+    base_index: usize,
+    focused: bool,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
     let mut group = v_flex().w(px(86.0)).gap(px(6.0));
-    for item in items {
-        group = group.child(readout(item.label, item.value.clone(), item.suffix));
+    for (offset, item) in items.iter().enumerate() {
+        let index = base_index + offset;
+        let active = focused && session.active_field.channel_index() == Some(index);
+        group = group.child(channel_field(
+            index,
+            item,
+            &session.channels[index],
+            active,
+            cx,
+        ));
     }
     group
 }
@@ -682,21 +767,6 @@ impl Element for PickerHitbox {
         cx: &mut App,
     ) {
         let Some(area) = self.area else {
-            let panel_hitbox = hitbox.clone();
-            let close_app = self.app.clone();
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble
-                    || event.button != MouseButton::Left
-                    || panel_hitbox.contains(&event.position)
-                {
-                    return;
-                }
-                if let Some(app) = close_app.upgrade() {
-                    app.update(cx, |app, cx| {
-                        app.close_color_picker(false, window, cx);
-                    });
-                }
-            });
             // Window-level moves keep a header drag tracking outside the panel.
             let drag_app = self.app.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {

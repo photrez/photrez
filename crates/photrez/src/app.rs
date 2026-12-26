@@ -42,7 +42,7 @@ use layer_projection::LayerThumbCache;
 mod apply_adjustment;
 mod autosave;
 pub(crate) mod brush_menu;
-mod color_picker;
+pub(crate) mod color_picker;
 mod commands;
 mod crop;
 pub(crate) mod cross_doc;
@@ -462,6 +462,8 @@ pub struct App {
     /// Alt is held over a brush/eraser drag: sample the foreground colour
     /// instead of painting.
     alt_sampling: bool,
+    /// Left-drag on the canvas while the non-modal Color Picker is open samples pixels live.
+    picker_canvas_sampling: bool,
     /// Alt+Right brush adjustment drag: the size/hardness at pointer-down.
     brush_adjust: Option<canvas_input::BrushAdjust>,
     /// The canvas hitbox that currently owns the captured pointer. Shared with

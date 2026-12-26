@@ -148,7 +148,7 @@ impl Default for AppState {
             focus: FocusHandles::default(),
             bounds: MeasuredBounds::default(),
             open_select: None,
-            font_search: String::new(),
+            font_search: crate::text_edit::TextEditBuffer::default(),
             font_cursor: 0,
             font_favorites_only: false,
             font_preview: None,
