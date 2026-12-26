@@ -198,7 +198,7 @@ impl App {
     }
 
     /// Cut/copy need a selection plus a bitmap layer or multi-selection.
-    fn copy_cut_enabled(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn copy_cut_enabled(&self, cx: &Context<Self>) -> bool {
         if !self.pixel_selection_present() {
             return false;
         }
@@ -466,6 +466,15 @@ impl App {
             || min_x >= doc_w
             || min_y >= doc_h
         {
+            if selection.inverted == Some(true) {
+                return Ok(SelectionMask {
+                    x0: 0,
+                    y0: 0,
+                    x1: width.max(1),
+                    y1: height.max(1),
+                    coverage: SelectionCoverage::new(transform, layer_w, layer_h, selection),
+                });
+            }
             return Err("the selection is empty".to_string());
         }
         let x0 = min_x.floor().clamp(0.0, doc_w - 1.0) as u32;
@@ -559,7 +568,7 @@ impl App {
             .loaded_document()
             .content_snapshot()
             .to_ptz_content();
-        let selected_layers: Vec<photrez_core::document::content::PtzLayer> = content
+        let mut selected_layers: Vec<photrez_core::document::content::PtzLayer> = content
             .layers
             .iter()
             .filter(|layer| selected_ids.contains(&layer.id))
@@ -568,7 +577,50 @@ impl App {
         if selected_layers.is_empty() {
             return Err("no selected layers to copy".to_string());
         }
-        let composite = self.composite_layers(&doc_id, &content, selected_layers)?;
+        let mut comp_content = content;
+        let mut comp_selection = selection;
+        if comp_selection.inverted != Some(true) {
+            let corners = rotated_rect_corners(
+                comp_selection.x,
+                comp_selection.y,
+                comp_selection.width,
+                comp_selection.height,
+                comp_selection.angle,
+            );
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for corner in corners {
+                min_x = min_x.min(corner.x);
+                min_y = min_y.min(corner.y);
+                max_x = max_x.max(corner.x);
+                max_y = max_y.max(corner.y);
+            }
+            if min_x.is_finite()
+                && min_y.is_finite()
+                && max_x.is_finite()
+                && max_y.is_finite()
+                && (min_x < 0.0
+                    || min_y < 0.0
+                    || max_x > comp_content.width
+                    || max_y > comp_content.height)
+            {
+                let offset_x = min_x.floor();
+                let offset_y = min_y.floor();
+                let box_w = (max_x.ceil() - offset_x).clamp(1.0, 16_384.0);
+                let box_h = (max_y.ceil() - offset_y).clamp(1.0, 16_384.0);
+                for layer in &mut selected_layers {
+                    layer.transform.x -= offset_x;
+                    layer.transform.y -= offset_y;
+                }
+                comp_selection.x -= offset_x;
+                comp_selection.y -= offset_y;
+                comp_content.width = box_w;
+                comp_content.height = box_h;
+            }
+        }
+        let composite = self.composite_layers(&doc_id, &comp_content, selected_layers)?;
         let identity = photrez_core::document::content::Transform2D {
             x: 0.0,
             y: 0.0,
@@ -584,7 +636,7 @@ impl App {
             f64::from(composite.height),
             composite.width,
             composite.height,
-            &selection,
+            &comp_selection,
         )?;
         let comp_w = composite.width as usize;
         let comp_h = composite.height as usize;
@@ -795,6 +847,7 @@ impl App {
         }
 
         let mut targets = Vec::new();
+        let mut hidden_count = 0usize;
         let mut locked_count = 0usize;
         let mut transparency_locked_count = 0usize;
         let mut non_raster_count = 0usize;
@@ -812,6 +865,10 @@ impl App {
                 .iter()
                 .filter(|layer| selected_ids.contains(&layer.id))
             {
+                if cut && !layer.visible {
+                    hidden_count += 1;
+                    continue;
+                }
                 if layer.locked {
                     locked_count += 1;
                     continue;
@@ -857,6 +914,14 @@ impl App {
         }
 
         if targets.is_empty() {
+            if hidden_count > 0
+                && locked_count == 0
+                && transparency_locked_count == 0
+                && non_raster_count == 0
+                && non_intersecting_count == 0
+            {
+                return Err("selected layers are hidden".to_string());
+            }
             if locked_count > 0
                 && transparency_locked_count == 0
                 && non_raster_count == 0

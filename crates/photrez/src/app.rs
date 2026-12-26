@@ -1264,7 +1264,7 @@ impl Render for App {
         // leaves the CPU paint list in charge.
         let gpu_present = self.gpu_viewport_present(window, cx);
         let has_pixel_selection = self.pixel_selection_present();
-        let has_copyable_selection = has_pixel_selection && self.active_layer_has_bitmap(cx);
+        let has_copyable_selection = self.copy_cut_enabled(cx);
         let has_selection_clipboard = self.selection_clipboard_present();
         let can_undo = self.can_undo_document(cx);
         let can_redo = self.can_redo_document(cx);

@@ -693,7 +693,7 @@ impl App {
                     screen: (f32::from(event.position.x), f32::from(event.position.y)),
                     shift: modifiers.shift,
                     alt: modifiers.alt,
-                    bypass_snap: modifiers.control,
+                    bypass_snap: modifiers.control || modifiers.alt,
                 },
                 window,
                 cx,
@@ -1331,7 +1331,7 @@ impl App {
                         screen: (f32::from(event.position.x), f32::from(event.position.y)),
                         shift: modifiers.shift,
                         alt: modifiers.alt,
-                        bypass_snap: modifiers.control,
+                        bypass_snap: modifiers.control || modifiers.alt,
                     },
                     cx,
                 );

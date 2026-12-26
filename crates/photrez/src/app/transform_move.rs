@@ -511,8 +511,11 @@ fn resolve_snap_outcome(
 ) -> (f64, f64, Vec<SmartGuide>, bool, bool) {
     if let Some((axis_x, axis_y)) = constrained_axis {
         let mut best: Option<(f64, bool)> = None;
-        for (delta, component, is_x) in [(outcome.dx, axis_x, true), (outcome.dy, axis_y, false)] {
-            if delta != 0.0 && component.abs() > 1e-9 {
+        for (delta, component, is_x, has_guides) in [
+            (outcome.dx, axis_x, true, !outcome.x_guides.is_empty()),
+            (outcome.dy, axis_y, false, !outcome.y_guides.is_empty()),
+        ] {
+            if has_guides && component.abs() > 1e-9 {
                 let step = delta / component;
                 if best.is_none_or(|(best_step, _)| step.abs() < best_step.abs()) {
                     best = Some((step, is_x));
@@ -1311,7 +1314,30 @@ impl App {
                 .iter()
                 .map(|member| member.id.as_str())
                 .collect();
-            let moved_group = (gx + move_dx, gy + move_dy, gw, gh);
+            let movable_bounds = drag
+                .members
+                .iter()
+                .map(|member| {
+                    crate::app::transform_geometry::layer_aabb(
+                        &member.start,
+                        member.width,
+                        member.height,
+                    )
+                })
+                .reduce(|acc, item| {
+                    let min_x = acc.0.min(item.0);
+                    let min_y = acc.1.min(item.1);
+                    let max_x = (acc.0 + acc.2).max(item.0 + item.2);
+                    let max_y = (acc.1 + acc.3).max(item.1 + item.3);
+                    (min_x, min_y, max_x - min_x, max_y - min_y)
+                })
+                .unwrap_or((gx, gy, gw, gh));
+            let moved_group = (
+                movable_bounds.0 + move_dx,
+                movable_bounds.1 + move_dy,
+                movable_bounds.2,
+                movable_bounds.3,
+            );
             if let Some(outcome) = self.snap_bounds_offsets(
                 &excluded_ids,
                 moved_group,
@@ -1550,6 +1576,7 @@ impl App {
         }
         self.state.update(cx, |state, _| state.hud = None);
         if let Some(drag) = self.group_transform_drag.take() {
+            self.snap_guides.clear();
             let Ok(doc_id) = self.active_doc_id() else {
                 return true;
             };
@@ -1797,6 +1824,7 @@ impl App {
         self.invalidate_transform_preview();
         self.state.update(cx, |state, _| state.hud = None);
         if self.group_transform_drag.take().is_some() {
+            self.snap_guides.clear();
             if refresh {
                 let _ = self.refresh_after_edit(cx);
             }

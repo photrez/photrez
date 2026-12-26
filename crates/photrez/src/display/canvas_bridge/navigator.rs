@@ -244,21 +244,22 @@ pub struct SmartGuide {
 
 impl SmartGuide {
     pub fn axis(vertical: bool, position: f64, kind: SmartGuideKind) -> Self {
+        let span = f64::from(super::MAX_CANVAS_DIM) * 4.0;
         if vertical {
             Self {
                 x1: position,
-                y1: -10_000.0,
+                y1: -span,
                 x2: position,
-                y2: 10_000.0,
+                y2: span,
                 kind,
                 is_dashed: true,
                 label: None,
             }
         } else {
             Self {
-                x1: -10_000.0,
+                x1: -span,
                 y1: position,
-                x2: 10_000.0,
+                x2: span,
                 y2: position,
                 kind,
                 is_dashed: true,
