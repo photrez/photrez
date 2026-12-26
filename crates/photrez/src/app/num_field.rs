@@ -92,6 +92,7 @@ impl App {
                 edit: TextEditBuffer::new_selected(seed),
                 original,
                 dirty: false,
+                applied_live: false,
             });
         });
         if let Some(handle) = self.state.read(cx).num_field_focus_for(id) {
@@ -123,12 +124,16 @@ impl App {
     /// Ends the open edit keeping what the user typed, the path Enter takes.
     /// An empty buffer restores the value the edit started from.
     pub(crate) fn commit_num_field(&mut self, cx: &mut Context<Self>) {
-        let Some((id, buffer, dirty)) = self
-            .state
-            .read(cx)
-            .num_field
-            .as_ref()
-            .map(|field| (field.id, field.edit.as_str().to_string(), field.dirty))
+        let Some((id, buffer, original, dirty, applied_live)) =
+            self.state.read(cx).num_field.as_ref().map(|field| {
+                (
+                    field.id,
+                    field.edit.as_str().to_string(),
+                    field.original.clone(),
+                    field.dirty,
+                    field.applied_live,
+                )
+            })
         else {
             return;
         };
@@ -139,7 +144,13 @@ impl App {
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
         self.print_margins_before_edit = None;
-        if dirty && (id == "opt-crop-angle" || id == "layers-opacity") {
+        if dirty && id == "opt-crop-angle" {
+            if applied_live && let Ok(opening) = original.trim().parse::<f64>() {
+                self.state
+                    .update(cx, |state, _| state.crop.rotation = opening);
+            }
+            self.apply_num_field_value(id, &buffer, cx);
+        } else if dirty && id == "layers-opacity" && !applied_live {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -401,12 +412,12 @@ impl App {
     }
 
     pub(crate) fn cancel_num_field(&mut self, cx: &mut Context<Self>) {
-        let Some((id, original)) = self
+        let Some((id, original, applied_live)) = self
             .state
             .read(cx)
             .num_field
             .as_ref()
-            .map(|field| (field.id, field.original.clone()))
+            .map(|field| (field.id, field.original.clone(), field.applied_live))
         else {
             return;
         };
@@ -427,6 +438,15 @@ impl App {
                     state.print.margins_mm = previous_mm.clamp(0.0, max_mm);
                 });
             } else {
+                self.apply_num_field_value(id, &original, cx);
+            }
+        } else if id == "opt-crop-angle" {
+            if applied_live && let Ok(opening) = original.trim().parse::<f64>() {
+                self.state
+                    .update(cx, |state, _| state.crop.rotation = opening);
+            }
+        } else if id == "layers-opacity" {
+            if applied_live {
                 self.apply_num_field_value(id, &original, cx);
             }
         } else {
@@ -685,7 +705,7 @@ impl App {
         let base = if fine { 0.1 } else { 1.0 };
         let magnitude = if shift { base * 10.0 } else { base };
         let delta = if increment { magnitude } else { -magnitude };
-        let mut next = clamp_num_field_step(id, current + delta);
+        let mut next = clamp_num_field_step(id, current + delta, &print_unit);
         if fine {
             next = (next * 10.0).round() / 10.0;
         }
@@ -694,9 +714,17 @@ impl App {
             if let Some(field) = state.num_field.as_mut() {
                 field.edit.set_text_selected(formatted.clone());
                 field.dirty = true;
+                field.applied_live = true;
+            }
+            if id == "opt-crop-angle" {
+                state.crop.rotation = next;
             }
         });
-        self.apply_num_field_value(id, &formatted, cx);
+        if id == "opt-crop-angle" {
+            cx.notify();
+        } else {
+            self.apply_num_field_value(id, &formatted, cx);
+        }
     }
 
     fn apply_num_field_buffer(&mut self, cx: &mut Context<Self>) {
@@ -807,7 +835,7 @@ impl App {
     }
 }
 
-pub(crate) fn clamp_num_field_step(id: &str, value: f64) -> f64 {
+pub(crate) fn clamp_num_field_step(id: &str, value: f64, print_unit: &str) -> f64 {
     match id {
         "opt-text-size" | "prop-text-size" | "opt-brush-size" => value.clamp(1.0, 2000.0),
         "prop-text-line-height" => value.clamp(0.1, 10.0),
@@ -826,7 +854,10 @@ pub(crate) fn clamp_num_field_step(id: &str, value: f64) -> f64 {
         "print-copies" => value.clamp(1.0, 99.0),
         "print-scale" => value.clamp(10.0, 400.0),
         "print-margins" => value.max(0.0),
-        "print-width" | "print-height" => value.max(0.1),
+        "print-width" | "print-height" => {
+            let min = if print_unit == "px" { 1.0 } else { 0.1 };
+            value.max(min)
+        }
         _ => value,
     }
 }
@@ -997,15 +1028,23 @@ mod tests {
     fn num_field_step_clamps_domain_bounds() {
         use super::clamp_num_field_step;
 
-        assert_eq!(clamp_num_field_step("prop-text-line-height", 0.0), 0.1);
-        assert_eq!(clamp_num_field_step("prop-text-line-height", 15.0), 10.0);
-        assert_eq!(clamp_num_field_step("opt-crop-angle", -60.0), -45.0);
-        assert_eq!(clamp_num_field_step("opt-crop-angle", 60.0), 45.0);
-        assert_eq!(clamp_num_field_step("opt-brush-size", 0.0), 1.0);
-        assert_eq!(clamp_num_field_step("opt-tolerance", 300.0), 255.0);
-        assert_eq!(clamp_num_field_step("layers-opacity", -5.0), 0.0);
-        assert_eq!(clamp_num_field_step("layers-opacity", 105.0), 100.0);
-        assert_eq!(clamp_num_field_step("print-copies", 0.0), 1.0);
-        assert_eq!(clamp_num_field_step("print-copies", 120.0), 99.0);
+        assert_eq!(
+            clamp_num_field_step("prop-text-line-height", 0.0, "mm"),
+            0.1
+        );
+        assert_eq!(
+            clamp_num_field_step("prop-text-line-height", 15.0, "mm"),
+            10.0
+        );
+        assert_eq!(clamp_num_field_step("opt-crop-angle", -60.0, "mm"), -45.0);
+        assert_eq!(clamp_num_field_step("opt-crop-angle", 60.0, "mm"), 45.0);
+        assert_eq!(clamp_num_field_step("opt-brush-size", 0.0, "mm"), 1.0);
+        assert_eq!(clamp_num_field_step("opt-tolerance", 300.0, "mm"), 255.0);
+        assert_eq!(clamp_num_field_step("layers-opacity", -5.0, "mm"), 0.0);
+        assert_eq!(clamp_num_field_step("layers-opacity", 105.0, "mm"), 100.0);
+        assert_eq!(clamp_num_field_step("print-copies", 0.0, "mm"), 1.0);
+        assert_eq!(clamp_num_field_step("print-copies", 120.0, "mm"), 99.0);
+        assert_eq!(clamp_num_field_step("print-width", 0.0, "px"), 1.0);
+        assert_eq!(clamp_num_field_step("print-width", 0.0, "mm"), 0.1);
     }
 }

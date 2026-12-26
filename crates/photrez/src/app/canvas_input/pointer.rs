@@ -97,6 +97,9 @@ impl App {
             return;
         }
         if self.state.read(cx).color_picker.is_some() {
+            if self.begin_pan(event, cx) {
+                return;
+            }
             if event.button == gpui_kit::MouseButton::Left
                 && let Some((x, y)) =
                     canvas_doc_coords(event.position, bounds, doc_size, self.active_camera())

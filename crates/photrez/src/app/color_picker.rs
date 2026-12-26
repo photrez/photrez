@@ -71,6 +71,26 @@ impl App {
         }
     }
 
+    pub(crate) fn cancel_layer_backed_color_picker(&mut self, cx: &mut Context<Self>) {
+        let is_layer_backed = self.state.read(cx).color_picker.as_ref().is_some_and(|s| {
+            matches!(
+                s.target,
+                ColorTarget::Text
+                    | ColorTarget::TextStroke
+                    | ColorTarget::ShapeFill
+                    | ColorTarget::ShapeStroke
+            )
+        });
+        if !is_layer_backed {
+            return;
+        }
+        let session = self.state.update(cx, |state, _| state.color_picker.take());
+        if let Some(session) = session {
+            self.revert_color(session, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn open_color_picker(
         &mut self,
         target: ColorTarget,
@@ -78,6 +98,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.release_color_picker_pointer(window);
+        if let Some(existing) = self.state.update(cx, |state, _| state.color_picker.take()) {
+            self.revert_color(existing, cx);
+        }
         if self.color_target_locked(target, cx) {
             self.set_status_error(Some("Color: the selected layer is locked".into()), cx);
             return;
@@ -167,6 +190,7 @@ impl App {
 
     /// Sample a composited canvas pixel directly into the open Color Picker.
     pub(crate) fn sample_color_picker_pixel(&mut self, color: [u8; 4], cx: &mut Context<Self>) {
+        let color = [color[0], color[1], color[2], 255];
         let target = self.state.update(cx, |state, _| {
             let session = state.color_picker.as_mut()?;
             session.hsv = rgb_to_hsv(color);
@@ -193,6 +217,7 @@ impl App {
             if session.active_field != field {
                 if session.active_field == ColorPickerField::Hex
                     && let Some(color) = parse_hex(&session.hex)
+                    && color != hsv_to_rgb(session.hsv)
                 {
                     session.hsv = rgb_to_hsv(color);
                     sync_picker_channels(session, None);
@@ -504,6 +529,7 @@ impl App {
     }
 
     pub(crate) fn swap_colors(&mut self, cx: &mut Context<Self>) {
+        self.cancel_palette_color_picker(cx);
         self.state.update(cx, |state, _| {
             std::mem::swap(&mut state.fg_color, &mut state.bg_color);
         });
@@ -512,11 +538,26 @@ impl App {
 
     /// The standard default pair: black foreground, white background.
     pub(crate) fn reset_colors(&mut self, cx: &mut Context<Self>) {
+        self.cancel_palette_color_picker(cx);
         self.state.update(cx, |state, _| {
             state.fg_color = [0, 0, 0, 255];
             state.bg_color = [255, 255, 255, 255];
         });
         cx.notify();
+    }
+
+    fn cancel_palette_color_picker(&mut self, cx: &mut Context<Self>) {
+        let is_palette =
+            self.state.read(cx).color_picker.as_ref().is_some_and(|s| {
+                matches!(s.target, ColorTarget::Foreground | ColorTarget::Background)
+            });
+        if !is_palette {
+            return;
+        }
+        let session = self.state.update(cx, |state, _| state.color_picker.take());
+        if let Some(session) = session {
+            self.revert_color(session, cx);
+        }
     }
 
     pub(crate) fn swap_colors_action(&mut self, _: &SwapColorsAction, cx: &mut Context<Self>) {

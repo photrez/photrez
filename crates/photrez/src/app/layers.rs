@@ -457,6 +457,7 @@ impl App {
 
     /// Select every layer row (Ctrl+Alt+A / Layer menu).
     pub(crate) fn select_all_layers(&mut self, cx: &mut Context<Self>) {
+        self.cancel_layer_backed_color_picker(cx);
         self.state.update(cx, |state, _| {
             state.selected_layers = state.layers.iter().map(|row| row.id).collect();
             if let Some(first) = state.layers.first() {
@@ -473,6 +474,7 @@ impl App {
 
     /// Clear the row selection from the panel's empty area, keeping the paint target.
     pub(crate) fn deselect_all_layers(&mut self, cx: &mut Context<Self>) {
+        self.cancel_layer_backed_color_picker(cx);
         if self.state.read(cx).selected_layers.is_empty() {
             return;
         }
