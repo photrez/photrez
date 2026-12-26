@@ -54,7 +54,8 @@ pub(crate) enum ShapeError {
 }
 
 pub(crate) fn shape_render_margin(params: &ShapeParams) -> f64 {
-    if !params.stroke.enabled {
+    let implicit_line_arrow = params.kind == ShapeKind::Line && params.arrow_head;
+    if !params.stroke.enabled && !implicit_line_arrow {
         return 0.0;
     }
     let stroke_width = params.stroke.width.max(MIN_STROKE_WIDTH);

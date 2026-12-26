@@ -467,6 +467,7 @@ impl Document {
                 &layer.placement,
                 doc_w,
                 doc_h,
+                layer.basic_adjustment.as_ref(),
             );
             if let Some(px) = self.layers.get_mut(&layer.layer_id) {
                 let grid =

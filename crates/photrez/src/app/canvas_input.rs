@@ -1153,11 +1153,9 @@ pub(crate) fn compute_shape_box(
     width = width.min(MAX_SHAPE_DIM);
     height = height.min(MAX_SHAPE_DIM);
     let (doc_x, doc_y) = if alt {
-        let extent_x = width;
-        let extent_y = height;
-        width = (extent_x * 2.0).min(MAX_SHAPE_DIM);
-        height = (extent_y * 2.0).min(MAX_SHAPE_DIM);
-        (start.0 - extent_x, start.1 - extent_y)
+        width = (width * 2.0).min(MAX_SHAPE_DIM);
+        height = (height * 2.0).min(MAX_SHAPE_DIM);
+        (start.0 - width / 2.0, start.1 - height / 2.0)
     } else {
         let dx = cur.0 - start.0;
         let dy = cur.1 - start.1;

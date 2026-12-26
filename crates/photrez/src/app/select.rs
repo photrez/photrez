@@ -457,6 +457,9 @@ impl App {
                 params.arrow_head = arrow_head;
                 if line {
                     line_fill_fallback(&mut params.fill);
+                } else {
+                    params.width = params.width.max(1.0);
+                    params.height = params.height.max(1.0);
                 }
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);

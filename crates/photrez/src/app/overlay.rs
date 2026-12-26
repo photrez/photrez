@@ -631,6 +631,8 @@ impl App {
             ),
             params,
             scale: self.shape_preview_scale(),
+            flip_h: shape_box.flip_h,
+            flip_v: shape_box.flip_v,
         };
         if self
             .shape_preview_cache
@@ -640,7 +642,16 @@ impl App {
             return;
         }
         let image = photrez_core::render::rasterize_shape_preview_scaled(&key.params, key.scale)
-            .and_then(|(width, height, rgba)| {
+            .and_then(|(width, height, mut rgba)| {
+                if key.flip_h || key.flip_v {
+                    flip_rgba_in_place(
+                        &mut rgba,
+                        width as usize,
+                        height as usize,
+                        key.flip_h,
+                        key.flip_v,
+                    );
+                }
                 crate::display::canvas_bridge::render_image_from_rgba(width, height, &rgba)
             });
         if let Some((_, replaced)) = self.shape_preview_cache.take() {
@@ -757,5 +768,31 @@ fn handle_index(handle: crate::app::transform_geometry::Handle) -> Option<usize>
         Handle::S => Some(6),
         Handle::W => Some(7),
         Handle::Move | Handle::Rotate => None,
+    }
+}
+
+fn flip_rgba_in_place(rgba: &mut [u8], width: usize, height: usize, flip_h: bool, flip_v: bool) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let row_bytes = width * 4;
+    if flip_v {
+        for top in 0..(height / 2) {
+            let bottom = height - 1 - top;
+            let (upper, lower) = rgba.split_at_mut(bottom * row_bytes);
+            upper[top * row_bytes..(top + 1) * row_bytes].swap_with_slice(&mut lower[..row_bytes]);
+        }
+    }
+    if flip_h {
+        for row in rgba.chunks_exact_mut(row_bytes) {
+            for left in 0..(width / 2) {
+                let right = width - 1 - left;
+                let a = left * 4;
+                let b = right * 4;
+                for c in 0..4 {
+                    row.swap(a + c, b + c);
+                }
+            }
+        }
     }
 }

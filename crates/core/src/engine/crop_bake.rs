@@ -28,6 +28,7 @@ pub(crate) struct CropLayerPlacement {
 pub(crate) struct CropBakeLayer {
     pub layer_id: String,
     pub placement: CropLayerPlacement,
+    pub basic_adjustment: Option<crate::document::content::BasicAdjustment>,
 }
 
 /// The pending pixel half of one crop command.
@@ -117,18 +118,19 @@ pub(crate) struct FillBakePlan {
     pub basic_adjustment: Option<crate::document::content::BasicAdjustment>,
 }
 
-/// Sample one layer bilinearly with the compositor's own convention.
+/// Alpha-weighted bilinear sample; out-of-bounds texels are transparent black.
 fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -> [u8; 4] {
-    let x = (u - 0.5).clamp(0.0, (width - 1) as f64);
-    let y = (v - 0.5).clamp(0.0, (height - 1) as f64);
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
+    let x = u - 0.5;
+    let y = v - 0.5;
+    let x0 = x.floor() as isize;
+    let y0 = y.floor() as isize;
     let fx = x - x0 as f64;
     let fy = y - y0 as f64;
-    let at = |px: usize, py: usize| {
-        let i = (py * width + px) * 4;
+    let at = |px: isize, py: isize| -> [f64; 4] {
+        if px < 0 || py < 0 || px >= width as isize || py >= height as isize {
+            return [0.0; 4];
+        }
+        let i = (py as usize * width + px as usize) * 4;
         [
             f64::from(source[i]),
             f64::from(source[i + 1]),
@@ -136,14 +138,36 @@ fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -
             f64::from(source[i + 3]),
         ]
     };
-    let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-    let mut out = [0u8; 4];
-    for c in 0..4 {
-        let top = p00[c] + (p10[c] - p00[c]) * fx;
-        let bottom = p01[c] + (p11[c] - p01[c]) * fx;
-        out[c] = (top + (bottom - top) * fy).round().clamp(0.0, 255.0) as u8;
+    let weights = [
+        (1.0 - fx) * (1.0 - fy),
+        fx * (1.0 - fy),
+        (1.0 - fx) * fy,
+        fx * fy,
+    ];
+    let samples = [
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    ];
+    let mut sum_a = 0.0;
+    let mut sum_rgb = [0.0; 3];
+    for (sample, weight) in samples.iter().zip(weights) {
+        let a = sample[3] * weight;
+        sum_a += a;
+        for c in 0..3 {
+            sum_rgb[c] += sample[c] * a;
+        }
     }
-    out
+    if sum_a <= 1e-6 {
+        return [0, 0, 0, 0];
+    }
+    [
+        (sum_rgb[0] / sum_a).round().clamp(0.0, 255.0) as u8,
+        (sum_rgb[1] / sum_a).round().clamp(0.0, 255.0) as u8,
+        (sum_rgb[2] / sum_a).round().clamp(0.0, 255.0) as u8,
+        sum_a.round().clamp(0.0, 255.0) as u8,
+    ]
 }
 
 /// Composite `fill` UNDER one layer's content for the whole cropped document,
@@ -225,12 +249,12 @@ pub(crate) fn composite_layer_over_fill(input: &CropCompositeInput<'_>) -> Vec<u
                     let local_y = -rx * sin + ry * cos;
                     let u = local_x / sx + w / 2.0;
                     let v = local_y / sy + h / 2.0;
-                    let inside = u >= 0.0 && u <= sw as f64 && v >= 0.0 && v <= sh as f64;
-                    let src = if inside {
-                        sample_bilinear(sample_src, sw, sh, u, v)
-                    } else {
-                        [0, 0, 0, 0]
-                    };
+                    let src =
+                        if u >= -0.5 && u <= sw as f64 + 0.5 && v >= -0.5 && v <= sh as f64 + 0.5 {
+                            sample_bilinear(sample_src, sw, sh, u, v)
+                        } else {
+                            [0, 0, 0, 0]
+                        };
                     if src[3] > 0 {
                         let sa = (f64::from(src[3]) / 255.0) * layer_opacity;
                         let inv = 1.0 - sa;
@@ -261,6 +285,7 @@ pub(crate) fn bake_layer_to_document(
     placement: &CropLayerPlacement,
     doc_width: u32,
     doc_height: u32,
+    adjustment: Option<&crate::document::content::BasicAdjustment>,
 ) -> Vec<u8> {
     composite_layer_over_fill(&CropCompositeInput {
         source,
@@ -271,7 +296,7 @@ pub(crate) fn bake_layer_to_document(
         doc_height,
         fill: [0, 0, 0, 0],
         opacity: 1.0,
-        adjustment: None,
+        adjustment,
     })
 }
 

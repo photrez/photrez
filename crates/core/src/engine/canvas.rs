@@ -390,6 +390,8 @@ impl DocumentCore {
                     };
                     if layer.locked
                         || layer.layer_type != LayerType::Raster
+                        || layer.width <= 0.0
+                        || layer.height <= 0.0
                         || filled_bg_id == Some(layer.id.as_str())
                     {
                         continue;
@@ -406,10 +408,13 @@ impl DocumentCore {
                             flip_h: transform.flip_h,
                             flip_v: transform.flip_v,
                         },
+                        basic_adjustment: layer.basic_adjustment.clone(),
                     });
                     layer.transform = identity_transform();
                     layer.width = final_w;
                     layer.height = final_h;
+                    layer.has_adjustments = Some(false);
+                    layer.basic_adjustment = None;
                     self.layers = self.layers.replaced(index, layer);
                 }
             }
