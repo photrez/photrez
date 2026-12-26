@@ -498,7 +498,9 @@ pub struct PrintState {
     pub unit_open: bool,
     pub printer_open: bool,
     pub preview_loading: bool,
+    pub preview_generation: u64,
     pub job_status: PrintJobStatus,
+    pub job_generation: u64,
     /// Driver-reported paper sizes; `None` means no enumeration has run.
     pub papers: Option<Vec<crate::services::print::PaperSize>>,
     /// Why the driver refused to list its paper sizes. The dialog prints the
@@ -535,7 +537,9 @@ impl Default for PrintState {
             unit_open: false,
             printer_open: false,
             preview_loading: false,
+            preview_generation: 0,
             job_status: PrintJobStatus::Idle,
+            job_generation: 0,
             papers: None,
             papers_error: None,
             size_basis: None,

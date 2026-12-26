@@ -192,7 +192,10 @@ pub(super) fn render(
         cx,
     );
 
-    let is_preparing = matches!(job_status, crate::state::PrintJobStatus::Preparing);
+    let is_busy = matches!(
+        job_status,
+        crate::state::PrintJobStatus::Preparing | crate::state::PrintJobStatus::Sent
+    );
     let cancel = dialog_action_button(
         &String::from(t!("common.cancel")),
         false,
@@ -215,7 +218,7 @@ pub(super) fn render(
         "print-confirm",
         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
-            if !is_preparing {
+            if !is_busy {
                 app.print_now(cx);
             }
         }),

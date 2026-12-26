@@ -73,6 +73,7 @@ pub(super) fn printable_rect(
     })
 }
 
+#[cfg(test)]
 pub(super) fn fit_dimensions(
     source_width: u32,
     source_height: u32,
@@ -122,19 +123,33 @@ pub(super) struct PlacementInput {
 
 /// The document rect: fitted or scaled at 300 PPI physical size, then centered or offset.
 pub(super) fn placement(input: &PlacementInput) -> Result<PrintRect, PrintError> {
+    if input.source_width == 0
+        || input.source_height == 0
+        || input.area.width <= 0
+        || input.area.height <= 0
+        || !input.dpi_x.is_finite()
+        || !input.dpi_y.is_finite()
+        || input.dpi_x <= 0.0
+        || input.dpi_y <= 0.0
+    {
+        return Err(PrintError::validation(
+            "Print image dimensions or printer DPI must be positive",
+        ));
+    }
     let (width, height) = if input.scale_to_fit {
-        fit_dimensions(
-            input.source_width,
-            input.source_height,
-            input.area.width,
-            input.area.height,
-        )?
+        let area_w_mm = f64::from(input.area.width) / input.dpi_x * MM_PER_INCH;
+        let area_h_mm = f64::from(input.area.height) / input.dpi_y * MM_PER_INCH;
+        let mm_per_px = (area_w_mm / f64::from(input.source_width))
+            .min(area_h_mm / f64::from(input.source_height));
+        let w = mm_to_pixels(f64::from(input.source_width) * mm_per_px, input.dpi_x)?.max(1);
+        let h = mm_to_pixels(f64::from(input.source_height) * mm_per_px, input.dpi_y)?.max(1);
+        (w, h)
     } else {
         let factor = f64::from(input.scale_percent.clamp(1, 1000)) / 100.0;
         let ref_w_mm = f64::from(input.source_width) / TARGET_PRINT_DPI * MM_PER_INCH;
         let ref_h_mm = f64::from(input.source_height) / TARGET_PRINT_DPI * MM_PER_INCH;
-        let w = mm_to_pixels((ref_w_mm * factor).max(0.1), input.dpi_x)?.max(1);
-        let h = mm_to_pixels((ref_h_mm * factor).max(0.1), input.dpi_y)?.max(1);
+        let w = mm_to_pixels(ref_w_mm * factor, input.dpi_x)?.max(1);
+        let h = mm_to_pixels(ref_h_mm * factor, input.dpi_y)?.max(1);
         (w, h)
     };
     let (x, y) = if input.center_on_page {
@@ -143,19 +158,34 @@ pub(super) fn placement(input: &PlacementInput) -> Result<PrintRect, PrintError>
             input.area.y + (input.area.height - height) / 2,
         )
     } else {
-        let left_px = mm_to_pixels(input.left_offset_mm.max(0.0), input.dpi_x)?;
-        let top_px = mm_to_pixels(input.top_offset_mm.max(0.0), input.dpi_y)?;
+        let left_px = signed_mm_to_pixels(input.left_offset_mm, input.dpi_x)?;
+        let top_px = signed_mm_to_pixels(input.top_offset_mm, input.dpi_y)?;
         (
             left_px.saturating_sub(input.hardware_offset_x),
             top_px.saturating_sub(input.hardware_offset_y),
         )
     };
     Ok(PrintRect {
-        x: x.max(0),
-        y: y.max(0),
+        x,
+        y,
         width,
         height,
     })
+}
+
+fn signed_mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
+    if !mm.is_finite() || !dpi.is_finite() || dpi <= 0.0 {
+        return Err(PrintError::validation(
+            "Invalid print offset or printer DPI",
+        ));
+    }
+    let pixels = (mm / MM_PER_INCH * dpi).round();
+    if pixels < f64::from(i32::MIN) || pixels > f64::from(i32::MAX) {
+        return Err(PrintError::resource_limit(
+            "Print offset exceeds GDI limits",
+        ));
+    }
+    Ok(pixels as i32)
 }
 
 fn mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {

@@ -145,7 +145,6 @@ pub(super) fn preview_column(
         );
     }
 
-    let drag_state = state.clone();
     let page = div()
         .id("print-preview-page")
         .test_support()
@@ -161,6 +160,16 @@ pub(super) fn preview_column(
             color::CANVAS
         })
         .relative()
+        .child(doc_box);
+
+    let drag_state = state.clone();
+    v_flex()
+        .w(px(LEFT_W))
+        .flex_none()
+        .h_full()
+        .items_center()
+        .p(px(PAD))
+        .gap(px(10.0))
         .on_mouse_move(
             cx.listener(move |_app, event: &gpui_kit::MouseMoveEvent, _window, cx| {
                 if event.pressed_button != Some(gpui_kit::MouseButton::Left) {
@@ -175,12 +184,15 @@ pub(super) fn preview_column(
                 }
                 let dx_mm = f64::from(f32::from(event.position.x - drag.start.x)) / mm_to_px;
                 let dy_mm = f64::from(f32::from(event.position.y - drag.start.y)) / mm_to_px;
-                let max_left = (paper_w_mm - width_mm + 10.0).max(-10.0);
-                let max_top = (paper_h_mm - height_mm + 10.0).max(-10.0);
-                let next_left =
-                    ((drag.initial_left_mm + dx_mm).clamp(-10.0, max_left) * 10.0).round() / 10.0;
+                let min_left = (paper_w_mm - width_mm - 10.0).min(-10.0);
+                let max_left = (paper_w_mm - width_mm + 10.0).max(10.0);
+                let min_top = (paper_h_mm - height_mm - 10.0).min(-10.0);
+                let max_top = (paper_h_mm - height_mm + 10.0).max(10.0);
+                let next_left = ((drag.initial_left_mm + dx_mm).clamp(min_left, max_left) * 10.0)
+                    .round()
+                    / 10.0;
                 let next_top =
-                    ((drag.initial_top_mm + dy_mm).clamp(-10.0, max_top) * 10.0).round() / 10.0;
+                    ((drag.initial_top_mm + dy_mm).clamp(min_top, max_top) * 10.0).round() / 10.0;
                 drag_state.update(cx, |state, _| {
                     state.print.center_on_page = false;
                     state.print.left_offset_mm = next_left;
@@ -189,21 +201,11 @@ pub(super) fn preview_column(
                 cx.notify();
             }),
         )
-        .on_mouse_up(
-            gpui_kit::MouseButton::Left,
+        .capture_any_mouse_up(
             cx.listener(|_app, _: &gpui_kit::MouseUpEvent, _window, _cx| {
                 clear_preview_drag();
             }),
         )
-        .child(doc_box);
-
-    v_flex()
-        .w(px(LEFT_W))
-        .flex_none()
-        .h_full()
-        .items_center()
-        .p(px(PAD))
-        .gap(px(10.0))
         .child(card)
         .child(
             div()

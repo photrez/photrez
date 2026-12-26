@@ -190,7 +190,12 @@ impl App {
 
     /// Called by the platform close request. `false` keeps the window open.
     pub(crate) fn should_close_window(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.document_job.is_some() {
+        if self.document_job.is_some()
+            || matches!(
+                self.state.read(cx).print.job_status,
+                crate::state::PrintJobStatus::Preparing
+            )
+        {
             self.show_toast(
                 "Wait for the running operation to finish".to_string(),
                 crate::state::ToastSeverity::Warn,
@@ -1718,8 +1723,10 @@ impl App {
         let Ok((content, input, _name)) = self.prepare_print_snapshot(&doc_id) else {
             return;
         };
-        self.state.update(cx, |state, _| {
+        let generation = self.state.update(cx, |state, _| {
+            state.print.preview_generation = state.print.preview_generation.wrapping_add(1);
             state.print.preview_loading = true;
+            state.print.preview_generation
         });
         cx.spawn(async move |this, cx| {
             let rendered = cx
@@ -1739,7 +1746,12 @@ impl App {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.state.read(cx).active_dialog == Some(DialogId::Print) {
+                let is_current = {
+                    let state = app.state.read(cx);
+                    state.active_dialog == Some(DialogId::Print)
+                        && state.print.preview_generation == generation
+                };
+                if is_current {
                     crate::views::dialogs::print::set_preview_image(rendered);
                     app.state.update(cx, |state, _| {
                         state.print.preview_loading = false;
@@ -1819,6 +1831,7 @@ impl App {
             state.print.printers = printers;
             state.print.error = print_error;
             state.print.printer = 0;
+            state.print.job_generation = state.print.job_generation.wrapping_add(1);
             state.print.job_status = crate::state::PrintJobStatus::Idle;
             state.open_dialog(DialogId::Print);
         });
@@ -1882,7 +1895,7 @@ impl App {
     pub(crate) fn print_now(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.state.read(cx).print.job_status,
-            crate::state::PrintJobStatus::Preparing
+            crate::state::PrintJobStatus::Preparing | crate::state::PrintJobStatus::Sent
         ) {
             return;
         }
@@ -1932,9 +1945,11 @@ impl App {
             settings
         };
         let backend = Arc::clone(&self.print_backend);
-        self.state.update(cx, |state, _| {
+        let job_generation = self.state.update(cx, |state, _| {
             state.clear_dialog_transient_selectors();
+            state.print.job_generation = state.print.job_generation.wrapping_add(1);
             state.print.job_status = crate::state::PrintJobStatus::Preparing;
+            state.print.job_generation
         });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1966,18 +1981,24 @@ impl App {
                 .update(cx, |app, cx| match outcome {
                     Ok(()) => {
                         app.state.update(cx, |state, _| {
-                            state.print.job_status = crate::state::PrintJobStatus::Sent;
+                            if state.print.job_generation == job_generation {
+                                state.print.job_status = crate::state::PrintJobStatus::Sent;
+                            }
                         });
                         app.set_status_error(None, cx);
+                        cx.notify();
                         true
                     }
                     Err(error) => {
                         let msg = format!("Print failed ({}): {error}", error.code());
                         app.state.update(cx, |state, _| {
-                            state.print.job_status =
-                                crate::state::PrintJobStatus::Error(msg.clone());
+                            if state.print.job_generation == job_generation {
+                                state.print.job_status =
+                                    crate::state::PrintJobStatus::Error(msg.clone());
+                            }
                         });
                         app.set_status_error(Some(msg), cx);
+                        cx.notify();
                         false
                     }
                 })
@@ -1987,15 +2008,18 @@ impl App {
                     .timer(std::time::Duration::from_millis(800))
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    if app.state.read(cx).active_dialog == Some(DialogId::Print)
-                        && matches!(
-                            app.state.read(cx).print.job_status,
-                            crate::state::PrintJobStatus::Sent
-                        )
-                    {
+                    let should_close = {
+                        let state = app.state.read(cx);
+                        state.active_dialog == Some(DialogId::Print)
+                            && state.print.job_generation == job_generation
+                            && matches!(state.print.job_status, crate::state::PrintJobStatus::Sent)
+                    };
+                    if should_close {
                         crate::views::dialogs::print::clear_preview_drag();
                         crate::views::dialogs::print::set_preview_image(None);
                         app.state.update(cx, |state, _| {
+                            state.print.preview_generation =
+                                state.print.preview_generation.wrapping_add(1);
                             state.print.job_status = crate::state::PrintJobStatus::Idle;
                             state.active_dialog = None;
                             state.clear_dialog_transient_selectors();
@@ -2234,6 +2258,11 @@ impl App {
         self.state.update(cx, |state, _| {
             if state.active_dialog == Some(DialogId::Recovery) {
                 state.recovery_entries.clear();
+            }
+            if state.active_dialog == Some(DialogId::Print) {
+                state.print.preview_generation = state.print.preview_generation.wrapping_add(1);
+                state.print.job_generation = state.print.job_generation.wrapping_add(1);
+                state.print.preview_loading = false;
             }
             state.export_done_name = None;
             state.export_error = None;

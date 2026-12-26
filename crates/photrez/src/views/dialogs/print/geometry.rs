@@ -60,8 +60,8 @@ pub(super) fn page_preview(
         let factor = f64::from(clamped) / 100.0;
         (ref_w_mm * factor, ref_h_mm * factor, clamped)
     };
-    let doc_px_w = ((width_mm * mm_to_px) as f32).max(8.0);
-    let doc_px_h = ((height_mm * mm_to_px) as f32).max(8.0);
+    let doc_px_w = ((width_mm * mm_to_px) as f32).max(1.0);
+    let doc_px_h = ((height_mm * mm_to_px) as f32).max(1.0);
     let (left_mm, top_mm) = if center {
         ((page_mm.0 - width_mm) / 2.0, (page_mm.1 - height_mm) / 2.0)
     } else {

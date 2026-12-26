@@ -110,9 +110,23 @@ fn print_scale_to_fit_toggle_restores_previous_scale(cx: &mut gpui_kit::TestAppC
 
 #[gpui_kit::test]
 fn print_now_runs_async_and_shows_sent_feedback_before_closing(cx: &mut gpui_kit::TestAppContext) {
+    struct OkPrint;
+    impl crate::services::print::PrintDispatch for OkPrint {
+        fn print(
+            &self,
+            _request: &crate::services::print::PrintRequest<'_>,
+            _cancellation: &crate::services::print::PrintCancellation,
+        ) -> Result<(), crate::services::print::PrintError> {
+            Ok(())
+        }
+    }
+
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _| {
+            app.set_print_backend_for_test(std::sync::Arc::new(OkPrint));
+        });
         super::print::open_print_dialog(&content, window, cx);
         window.click("print-confirm", cx);
         window.render_frame(cx);
@@ -121,6 +135,21 @@ fn print_now_runs_async_and_shows_sent_feedback_before_closing(cx: &mut gpui_kit
             Some(crate::state::DialogId::Print),
             "print_now must keep the dialog open while spooling async"
         );
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).print.job_status,
+            crate::state::PrintJobStatus::Preparing
+        );
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).print.job_status,
+            crate::state::PrintJobStatus::Sent,
+            "completed async print must show Sent status before auto-closing"
+        );
+        assert!(window.try_find("print-sent-banner").is_some());
     })
     .expect("test window remains open");
 }
@@ -146,7 +175,7 @@ fn print_scale_100_percent_uses_physical_300_ppi_size(cx: &mut gpui_kit::TestApp
         // At 100% physical 300 PPI, 800px is ~67.7mm (~32% of A4 width).
         let width_ratio = f32::from(doc.size.width) / f32::from(page.size.width);
         assert!(
-            width_ratio < 0.45,
+            (0.28..0.38).contains(&width_ratio),
             "100% scale must reflect 300 PPI physical size (~32% of A4), got ratio {width_ratio:.3}"
         );
     })
