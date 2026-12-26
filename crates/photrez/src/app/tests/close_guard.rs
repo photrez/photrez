@@ -235,13 +235,31 @@ fn ctrl_w_save_on_imported_document_prompts_save_as_then_closes(cx: &mut gpui_ki
     cx.run_until_parked();
 
     cx.update_window(window.into(), |_, window, cx| {
-        content.update(cx, |app, _| {
-            assert!(
-                app.active_document_id_for_test()
-                    .is_some_and(|id| id.starts_with("import-"))
-            );
-            app.mark_active_document_dirty_for_test()
-                .expect("active session accepts an edit");
+        content.update(cx, |app, cx| {
+            let doc_id = app
+                .active_document_id_for_test()
+                .expect("imported doc is active");
+            assert!(doc_id.starts_with("import-"));
+            // Multi-layer flat image must redirect DirtyClose -> Save to Save As.
+            app.seed_layer(&doc_id, "extra", 2, 1, vec![255; 8])
+                .expect("seed extra layer");
+            app.apply_doc_command(
+                &doc_id,
+                photrez_core::protocol::Command::AddLayer {
+                    id: "extra".to_string(),
+                    name: "Extra".to_string(),
+                    width: 2.0,
+                    height: 1.0,
+                    index: 0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    layer_type: Some(photrez_core::document::content::LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                cx,
+            )
+            .expect("second layer adds");
         });
         window.press("ctrl-w", cx);
         window.render_frame(cx);

@@ -18,8 +18,8 @@ use crate::state::{AutosaveStatus, RecoveryEntry};
 
 use super::App;
 
-/// How long the quit flush waits for an in-flight autosave to release its target.
-const QUIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bounded wait so quitting never freezes the UI thread for long.
+const QUIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One document captured for an off-thread autosave write.
 struct AutosaveJob {
@@ -210,29 +210,36 @@ impl App {
             return;
         }
         let cache_root = cache_root.to_path_buf();
+        let cancel_slot = crate::state::CancelSlot::new();
+        let cancel_flag = cancel_slot.flag();
         self.autosave_in_flight = true;
         self.autosave_superseded = false;
         self.state.update(cx, |state, _| {
+            state.autosave_cancel = Some(cancel_slot);
             state.autosave_status = AutosaveStatus::Saving;
             state.autosave_error = None;
         });
         cx.notify();
         cx.spawn(async move |weak, cx| {
             for job in jobs {
+                if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 let store = AutosaveStore::new(&cache_root);
                 let file_io = file_io.clone();
+                let job_cancel = std::sync::Arc::clone(&cancel_flag);
                 let result = cx
                     .background_spawn(async move {
-                        let outcome = store.write_archive_snapshot(
+                        let outcome = store.write_archive_snapshot_cancellable(
                             &job.doc_id,
                             &job.snapshot,
                             file_io.as_ref(),
                             &SaveStream,
+                            Some(job_cancel.as_ref()),
                         );
                         AutosaveResult { job, outcome }
                     })
                     .await;
-                // Record this archive before the next write starts.
                 if weak
                     .update(cx, |app, cx| {
                         app.record_autosave_result(&cache_root, result, cx)
@@ -245,6 +252,22 @@ impl App {
             let _ = weak.update(cx, |app, cx| app.finish_autosave(capture_error, cx));
         })
         .detach();
+    }
+
+    pub(crate) fn cancel_in_flight_autosave(&mut self, cx: &mut Context<Self>) {
+        if !self.autosave_in_flight {
+            return;
+        }
+        self.autosave_superseded = true;
+        self.state.update(cx, |state, _| {
+            if let Some(cancel) = state.autosave_cancel.as_ref() {
+                cancel.cancel();
+            }
+            if state.autosave_status == AutosaveStatus::Saving {
+                state.autosave_status = AutosaveStatus::Idle;
+            }
+        });
+        cx.notify();
     }
 
     /// Records one completed archive, or drops it when a save, reopen, or close
@@ -289,13 +312,22 @@ impl App {
                     Err(error) => self.set_autosave_error(error, cx),
                 }
             }
+            Err(ServiceError::Cancelled(_)) => {}
             Err(error) => self.set_autosave_error(error, cx),
         }
     }
 
     fn finish_autosave(&mut self, capture_error: Option<ServiceError>, cx: &mut Context<Self>) {
+        let was_superseded = self.autosave_superseded;
         self.autosave_in_flight = false;
         self.autosave_superseded = false;
+        self.state.update(cx, |state, _| {
+            state.autosave_cancel = None;
+        });
+        if was_superseded {
+            cx.notify();
+            return;
+        }
         if let Some(error) = capture_error {
             self.set_autosave_error(error, cx);
         } else if self.state.read(cx).autosave_status != AutosaveStatus::Error {
@@ -304,9 +336,6 @@ impl App {
         cx.notify();
     }
 
-    /// Flush every dirty session on quit. An in-flight autosave keeps its
-    /// archive target reserved until its background write returns, so retry
-    /// briefly instead of losing the latest revision to a conflict.
     pub(crate) fn flush_autosaves_for_quit(&mut self, cache_root: &Path) {
         if self.autosave_in_flight {
             self.autosave_superseded = true;

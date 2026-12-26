@@ -36,6 +36,8 @@ fn slot(dialog: DialogId) -> usize {
         DialogId::DirtyClose => 3,
         DialogId::Recovery => 4,
         DialogId::Export => 5,
+        DialogId::SaveFlattenConfirm => 10,
+        DialogId::SaveQuality => 11,
         DialogId::Print => 6,
         DialogId::ResizeCanvas => 7,
         #[cfg(feature = "agent-bridge")]

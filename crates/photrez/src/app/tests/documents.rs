@@ -506,7 +506,10 @@ fn new_document_dialog_creates_a_dirty_tab_with_the_chosen_preset(
         assert_eq!(state.active_dialog, None, "Create closes the dialog");
         assert!(state.new_document.is_none(), "the form is discarded");
         assert_eq!(state.tabs.len(), 2, "the new document opens in a tab");
-        assert!(state.tabs[1].dirty, "a created document starts dirty");
+        assert!(
+            !state.tabs[1].dirty,
+            "a created blank document starts clean"
+        );
         assert_eq!(
             state.tabs[1].name, "Facebook Post",
             "the tab carries the form's name"
@@ -1675,8 +1678,8 @@ fn importing_image_records_recent_without_setting_source_path(cx: &mut gpui_kit:
             let session = app.sessions.get(&doc_id).expect("session");
             assert_eq!(
                 session.source_path(),
-                None,
-                "flat image imports must not set source_path so Ctrl+S routes to Save As .ptz"
+                Some(png_path.as_path()),
+                "saveable flat image imports preserve source_path for 1-layer Ctrl+S"
             );
         });
     })

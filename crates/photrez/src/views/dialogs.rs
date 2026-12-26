@@ -156,6 +156,8 @@ fn chrome_escape_dialog(dialog: DialogId) -> bool {
         DialogId::Settings
             | DialogId::About
             | DialogId::Export
+            | DialogId::SaveFlattenConfirm
+            | DialogId::SaveQuality
             | DialogId::Print
             | DialogId::Recovery
     );
@@ -226,8 +228,17 @@ pub fn render_dialog(
         }
         DialogId::Print => print::render(state, document_size, cx),
         DialogId::Export => {
+            let (exporting, done) = {
+                let s = state.read(cx);
+                (s.export_in_progress, s.export_done_name.is_some())
+            };
+            let cancel_label = if done {
+                t("common.close")
+            } else {
+                t("common.cancel")
+            };
             let cancel = dialog_action_button(
-                &t("common.cancel"),
+                &cancel_label,
                 false,
                 "export-cancel",
                 cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
@@ -236,16 +247,25 @@ pub fn render_dialog(
                 }),
             )
             .into_any_element();
-            let confirm = dialog_action_button(
-                &t("dialogs.export.exportBtn"),
-                true,
-                "export-confirm",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.export_now(cx);
-                }),
-            )
-            .into_any_element();
+            let mut actions = vec![cancel];
+            if !done {
+                let confirm_label = if exporting {
+                    t("dialogs.export.exporting")
+                } else {
+                    t("dialogs.export.exportBtn")
+                };
+                let confirm = dialog_action_button(
+                    &confirm_label,
+                    true,
+                    "export-confirm",
+                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.export_now(cx);
+                    }),
+                )
+                .into_any_element();
+                actions.push(confirm);
+            }
             let close = close_button(cx, crate::app::App::close_active_dialog);
             dialog_frame(
                 "dialog-export",
@@ -253,6 +273,89 @@ pub fn render_dialog(
                     &t("dialogs.export.title"),
                     360.0,
                     export_body(state, document_size, cx),
+                    actions,
+                    close,
+                    Some((cx, dialog)),
+                ),
+            )
+        }
+        DialogId::SaveFlattenConfirm => {
+            let format_label = state
+                .read(cx)
+                .save_flatten
+                .as_ref()
+                .map(|flatten| flatten.format.label())
+                .unwrap_or("Image");
+            let title = format!("Save as {format_label}?");
+            let confirm_label = format!("Save as {format_label}");
+            let cancel = dialog_action_button(
+                &t("common.cancel"),
+                false,
+                "save-flatten-cancel",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.cancel_save_flatten(cx);
+                }),
+            )
+            .into_any_element();
+            let confirm = dialog_action_button(
+                &confirm_label,
+                true,
+                "save-flatten-confirm",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.confirm_save_flatten(cx);
+                }),
+            )
+            .into_any_element();
+            let close = close_button(cx, crate::app::App::cancel_save_flatten);
+            dialog_frame(
+                "dialog-save-flatten",
+                chrome::dialog_shell_auto_actions(
+                    &title,
+                    400.0,
+                    export::save_flatten_body(state, cx),
+                    vec![cancel, confirm],
+                    close,
+                    Some((cx, dialog)),
+                ),
+            )
+        }
+        DialogId::SaveQuality => {
+            let format_label = state
+                .read(cx)
+                .save_quality
+                .as_ref()
+                .map(|q| q.format.label())
+                .unwrap_or("JPEG");
+            let title = format!("Save {format_label} Quality");
+            let cancel = dialog_action_button(
+                &t("common.cancel"),
+                false,
+                "save-quality-cancel",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.cancel_save_quality(cx);
+                }),
+            )
+            .into_any_element();
+            let confirm = dialog_action_button(
+                &t("menus.items.save"),
+                true,
+                "save-quality-confirm",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.confirm_save_quality(cx);
+                }),
+            )
+            .into_any_element();
+            let close = close_button(cx, crate::app::App::cancel_save_quality);
+            dialog_frame(
+                "dialog-save-quality",
+                chrome::dialog_shell_auto_actions(
+                    &title,
+                    380.0,
+                    export::save_quality_body(state, cx),
                     vec![cancel, confirm],
                     close,
                     Some((cx, dialog)),

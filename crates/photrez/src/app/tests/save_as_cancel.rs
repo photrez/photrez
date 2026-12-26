@@ -76,13 +76,16 @@ fn dirty_tab_save_as_stays_bound_to_the_tab_that_requested_close(
     let (first_doc_id, second_doc_id) = content.update(cx, |app, cx| {
         let file_io = app.file_io.clone().expect("file boundary is installed");
         file_io
-            .approve_path(&first_path)
-            .expect("first image path is approved");
-        file_io
             .approve_path(&second_path)
             .expect("second image path is approved");
-        app.open_path_file(&first_path, cx)
-            .expect("first document opens");
+        app.create_new_named_document(
+            "First".to_string(),
+            2,
+            1,
+            crate::state::NewDocBackground::White,
+            cx,
+        )
+        .expect("first unsaved document creates");
         let first_doc_id = app
             .active_document_id_for_test()
             .expect("first document becomes active");

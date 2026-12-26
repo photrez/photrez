@@ -192,13 +192,13 @@ impl AutosaveStore {
         }
     }
 
-    /// Writes one archive without the manifest; the warning means published but unflushed.
-    pub(crate) fn write_archive_snapshot(
+    pub(crate) fn write_archive_snapshot_cancellable(
         &self,
         doc_id: &str,
         snapshot: &DocumentSaveSnapshot,
         files: &dyn FileIo,
         save_stream: &SaveStream,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<AutosaveArchive, ServiceError> {
         ptz_limits::validate_layer_id(doc_id)?;
         if snapshot.document_id() != doc_id {
@@ -208,10 +208,15 @@ impl AutosaveStore {
         }
         fs::create_dir_all(&self.autosave_dir).map_err(ServiceError::Io)?;
         let path = self.archive_path(doc_id)?;
-        match snapshot.write_to(files, &path, save_stream, PublishMode::Replace) {
+        match snapshot.write_to_with_hooks(
+            files,
+            &path,
+            save_stream,
+            PublishMode::Replace,
+            cancel,
+            None,
+        ) {
             Ok(_) => Ok(AutosaveArchive { warning: None }),
-            // The archive is at the destination even though its directory
-            // flush failed; reporting it as missing would strand the only copy.
             Err(ServiceError::Published(message)) => Ok(AutosaveArchive {
                 warning: Some(message),
             }),

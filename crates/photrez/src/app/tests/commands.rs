@@ -205,18 +205,13 @@ fn the_tab_strip_opens_new_document_and_export(cx: &mut gpui_kit::TestAppContext
                 <= 1.0,
             "the export list right-aligns to its trigger: {panel:?} vs {button:?}"
         );
-        window.click("tab-export-option-2", cx);
+        window.click("tab-export-option-3", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            state.export_format,
-            crate::state::ExportFormat::WebP,
-            "the WebP quick pick presets the format"
-        );
-        assert_eq!(
             state.active_dialog,
             Some(crate::state::DialogId::Export),
-            "the pick opens the Export dialog"
+            "the Export... item opens the Export dialog"
         );
 
         content.update(cx, |app, cx| {
@@ -365,8 +360,12 @@ fn ctrl_s_rewrites_the_source_archive_and_clears_dirty(cx: &mut gpui_kit::TestAp
         // A rewrite is observable only when the old archive is gone.
         std::fs::remove_file(&source).expect("fixture is removed before save");
         window.press("ctrl-s", cx);
-        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
 
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
         content.update(cx, |app, cx| {
             assert_eq!(
                 app.active_document_save_state_for_test(),
@@ -414,6 +413,11 @@ fn ctrl_s_failure_keeps_dirty_and_surfaces_the_error(cx: &mut gpui_kit::TestAppC
         std::fs::create_dir(&source).expect("a directory occupies the save target");
 
         window.press("ctrl-s", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.find("status-error").visible(),
@@ -446,6 +450,11 @@ fn ctrl_s_failure_keeps_dirty_and_surfaces_the_error(cx: &mut gpui_kit::TestAppC
         // Retry once the obstruction is gone: the session is not poisoned.
         std::fs::remove_dir(&source).expect("remove the obstructing directory");
         window.press("ctrl-s", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             window.try_find("status-error").is_none(),
@@ -824,6 +833,11 @@ fn ctrl_s_saves_all_layers_of_a_multi_layer_document(cx: &mut gpui_kit::TestAppC
         });
         std::fs::remove_file(&source).expect("fixture is removed before save");
         window.press("ctrl-s", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             assert_eq!(
@@ -895,7 +909,7 @@ fn ctrl_o_imports_an_image_and_ctrl_s_prompts_for_a_project_path(
     cx.run_until_parked();
 
     cx.update_window(window.into(), |_, window, cx| {
-        content.update(cx, |app, _| {
+        content.update(cx, |app, cx| {
             let id = app
                 .active_document_id_for_test()
                 .expect("the imported document is active");
@@ -905,13 +919,33 @@ fn ctrl_o_imports_an_image_and_ctrl_s_prompts_for_a_project_path(
                 Some((0, 0, false)),
                 "an imported image starts clean"
             );
+            // Adding a second layer turns Ctrl+S into Save As to avoid silent flattening.
+            app.seed_layer(&id, "layer-2", 2, 2, vec![0; 2 * 2 * 4])
+                .expect("seed second layer");
+            app.apply_doc_command(
+                &id,
+                photrez_core::protocol::Command::AddLayer {
+                    id: "layer-2".to_string(),
+                    name: "Layer 2".to_string(),
+                    width: 2.0,
+                    height: 2.0,
+                    index: 0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    layer_type: Some(photrez_core::document::content::LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                cx,
+            )
+            .expect("second layer adds");
         });
         window.press("ctrl-s", cx);
     })
     .expect("test window remains open");
     assert!(
         cx.did_prompt_for_new_path(),
-        "Ctrl+S on an imported image must ask for a project path"
+        "Ctrl+S on a multi-layer imported image must ask for a save path"
     );
 
     let saved_path = directory.path().join("saved.ptz");
@@ -1052,6 +1086,9 @@ fn ctrl_alt_e_exports_the_chosen_format(cx: &mut gpui_kit::TestAppContext) {
                 "export must not change the save state"
             );
         });
+        window.render_frame(cx);
+        window.click("export-cancel", cx);
+        window.render_frame(cx);
         window.press("ctrl-alt-e", cx);
         window.render_frame(cx);
         window.click("export-confirm", cx);

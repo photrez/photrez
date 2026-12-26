@@ -525,8 +525,6 @@ impl App {
             self.refresh_print_papers(cx);
         }
         if id == "tab-export" {
-            // The quick items open the Export dialog with the format preset;
-            // the save path itself stays an approved, user-picked target.
             if let Some(format) = [
                 crate::state::ExportFormat::Png,
                 crate::state::ExportFormat::Jpeg,
@@ -534,7 +532,7 @@ impl App {
             ]
             .get(index)
             {
-                self.open_export_dialog(Some(*format), cx);
+                self.quick_export(*format, cx);
             } else {
                 self.export_document_action(&crate::app::ExportDocument, cx);
             }

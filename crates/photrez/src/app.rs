@@ -906,6 +906,13 @@ impl App {
                 .map_err(|error| format!("session replacement failed: {error:?}"))?;
             self.invalidate_projection_for_document_replacement(&doc_id);
         } else {
+            let is_new_tab = !self.document_tabs.iter().any(|tab| tab == &doc_id);
+            if is_new_tab && self.document_tabs.len() >= cross_doc::MAX_DOCUMENTS {
+                return Err(format!(
+                    "Workspace full: close a document first (max {})",
+                    cross_doc::MAX_DOCUMENTS
+                ));
+            }
             self.sessions
                 .open(loaded, display_name, source_path)
                 .map_err(|error| format!("session registration failed: {error:?}"))?;
@@ -917,7 +924,7 @@ impl App {
                     .and_then(|document| document.camera);
                 self.tab_cameras.insert(previous.to_string(), camera);
             }
-            if !self.document_tabs.iter().any(|tab| tab == &doc_id) {
+            if is_new_tab {
                 self.document_tabs.push(doc_id.clone());
             }
         }
@@ -1031,13 +1038,38 @@ fn is_existing_ptz_file(path: &Path) -> bool {
         && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
-/// Save As writes projects only; flat images go through Export.
-fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveTargetFormat {
+    Ptz,
+    Flat(crate::state::ExportFormat),
+}
+
+pub(crate) fn resolve_save_path(path: &Path) -> Result<(PathBuf, SaveTargetFormat), String> {
     match path.extension().and_then(OsStr::to_str) {
-        Some(extension) if extension.eq_ignore_ascii_case("ptz") => Ok(path.to_path_buf()),
-        Some(_) => Err("Save As failed: choose a .ptz path; use Export for flat images".to_owned()),
-        None => Ok(path.with_extension("ptz")),
+        None => Ok((path.with_extension("ptz"), SaveTargetFormat::Ptz)),
+        Some(ext) if ext.eq_ignore_ascii_case("ptz") => {
+            Ok((path.to_path_buf(), SaveTargetFormat::Ptz))
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("png") => Ok((
+            path.to_path_buf(),
+            SaveTargetFormat::Flat(crate::state::ExportFormat::Png),
+        )),
+        Some(ext) if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") => Ok((
+            path.to_path_buf(),
+            SaveTargetFormat::Flat(crate::state::ExportFormat::Jpeg),
+        )),
+        Some(ext) if ext.eq_ignore_ascii_case("webp") => Ok((
+            path.to_path_buf(),
+            SaveTargetFormat::Flat(crate::state::ExportFormat::WebP),
+        )),
+        Some(other) => Err(format!(
+            "Save As failed: unsupported format .{other} (use .ptz, .png, .jpg, or .webp)"
+        )),
     }
+}
+
+pub(crate) fn save_format_for_source(path: &Path) -> Option<SaveTargetFormat> {
+    resolve_save_path(path).ok().map(|(_, format)| format)
 }
 
 /// Pair a captured accessibility tree with the document instance that rendered it.
