@@ -390,20 +390,22 @@ impl Document {
             return;
         };
         let mut deltas = Vec::new();
+        let doc_w = plan.doc_width.round().max(1.0) as u32;
+        let doc_h = plan.doc_height.round().max(1.0) as u32;
         if let Some(fill) = &plan.fill {
-            // Bake the colour under the Background, then draw the cropped
-            // Background over it at document size.
-            let doc_w = plan.doc_width.max(0.0) as u32;
-            let doc_h = plan.doc_height.max(0.0) as u32;
             if fill.create_background {
                 let bytes = crate::engine::crop_bake::composite_layer_over_fill(
-                    &[],
-                    fill.width,
-                    fill.height,
-                    &fill.placement,
-                    doc_w,
-                    doc_h,
-                    fill.color,
+                    &crate::engine::crop_bake::CropCompositeInput {
+                        source: &[],
+                        width: fill.width,
+                        height: fill.height,
+                        placement: &fill.placement,
+                        doc_width: doc_w,
+                        doc_height: doc_h,
+                        fill: fill.color,
+                        opacity: fill.opacity,
+                        adjustment: fill.basic_adjustment.as_ref(),
+                    },
                 );
                 self.init_layer(&fill.layer_id, doc_w, doc_h, bytes);
                 if let Some(px) = self.layers.get(&fill.layer_id) {
@@ -420,17 +422,19 @@ impl Document {
                     .map(|layer| layer.to_row_major());
                 if let (Some(before), Some(source)) = (before, source) {
                     let bytes = crate::engine::crop_bake::composite_layer_over_fill(
-                        &source,
-                        fill.width,
-                        fill.height,
-                        &fill.placement,
-                        doc_w,
-                        doc_h,
-                        fill.color,
+                        &crate::engine::crop_bake::CropCompositeInput {
+                            source: &source,
+                            width: fill.width,
+                            height: fill.height,
+                            placement: &fill.placement,
+                            doc_width: doc_w,
+                            doc_height: doc_h,
+                            fill: fill.color,
+                            opacity: fill.opacity,
+                            adjustment: fill.basic_adjustment.as_ref(),
+                        },
                     );
                     if let Some(layer) = self.layers.get_mut(&fill.layer_id) {
-                        // Keep the existing owner so its epoch stays monotonic
-                        // and a derived cache cannot reuse a pre-crop buffer.
                         let grid = crate::raster::state_node::TileGrid::from_row_major(
                             doc_w, doc_h, &bytes,
                         );
@@ -450,42 +454,32 @@ impl Document {
             let Some(px) = self.layers.get(&layer.layer_id) else {
                 continue;
             };
-            let (w, h, epoch) = (px.width, px.height, px.epoch());
+            let (w, h) = (px.width, px.height);
             if w == 0 || h == 0 {
                 continue;
             }
-            let mut bytes = px.to_row_major();
-            let discarded = crate::engine::crop_bake::discard_outside_document(
-                &mut bytes,
+            let before = px.current_state();
+            let source = px.to_row_major();
+            let bytes = crate::engine::crop_bake::bake_layer_to_document(
+                &source,
                 w,
                 h,
                 &layer.placement,
-                plan.doc_width,
-                plan.doc_height,
+                doc_w,
+                doc_h,
             );
-            if discarded == 0 {
-                continue;
-            }
-            let patch = TilePatch {
-                x: 0,
-                y: 0,
-                w: w as usize,
-                h: h as usize,
-                data: bytes,
-            };
-            let Some((before, after)) =
-                self.cow_tiles(&layer.layer_id, std::slice::from_ref(&patch), epoch)
-            else {
-                continue;
-            };
             if let Some(px) = self.layers.get_mut(&layer.layer_id) {
+                let grid =
+                    crate::raster::state_node::TileGrid::from_row_major(doc_w, doc_h, &bytes);
+                let after = Arc::new(StateNode::new(grid, px.epoch()));
+                px.set_current(after.clone());
                 px.bump_epoch();
+                deltas.push(PixelDelta {
+                    layer_id: layer.layer_id.clone(),
+                    before,
+                    after,
+                });
             }
-            deltas.push(PixelDelta {
-                layer_id: layer.layer_id.clone(),
-                before,
-                after,
-            });
         }
         if !deltas.is_empty() {
             for delta in &deltas {

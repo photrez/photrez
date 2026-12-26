@@ -562,7 +562,10 @@ fn new_layer_skips_a_deleted_generated_id_held_by_undo(cx: &mut gpui_kit::TestAp
     let (window, content, _source) = mount_archive_app(
         cx,
         &directory,
-        super::commands::archive_with_layers(&[("native-layer-1", [10, 20, 30, 255])]),
+        super::commands::archive_with_layers(&[
+            ("native-layer-1", [10, 20, 30, 255]),
+            ("keep", [40, 50, 60, 255]),
+        ]),
     );
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -571,7 +574,10 @@ fn new_layer_skips_a_deleted_generated_id_held_by_undo(cx: &mut gpui_kit::TestAp
             .core_layer_pixels_for_test("native-layer-1")
             .expect("the fixture layer has pixels");
         content.update(cx, |app, cx| app.delete_selected_layer(cx));
-        assert!(content.read(cx).active_core_layer_ids_for_test().is_empty());
+        assert_eq!(
+            content.read(cx).active_core_layer_ids_for_test(),
+            vec!["keep".to_string()]
+        );
         assert!(
             content
                 .read(cx)
@@ -583,7 +589,7 @@ fn new_layer_skips_a_deleted_generated_id_held_by_undo(cx: &mut gpui_kit::TestAp
             content.update(cx, |app, cx| app.add_empty_layer(cx));
         });
         let ids = content.read(cx).active_core_layer_ids_for_test();
-        assert_eq!(ids.len(), 1);
+        assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], "native-layer-1", "the undo buffer's id is skipped");
         content.update(cx, |app, cx| {
             app.step_history(true, cx).expect("undo the added layer");

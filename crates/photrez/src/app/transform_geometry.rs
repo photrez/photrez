@@ -19,7 +19,8 @@ pub(crate) fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
         LayerType::Shape => layer
             .shape_params
             .as_ref()
-            .map(|params| (params.width, params.height))
+            .and_then(photrez_core::render::shape_raster_dimensions)
+            .map(|(width, height)| (f64::from(width), f64::from(height)))
             .unwrap_or((layer.width, layer.height)),
         LayerType::Text => layer
             .text_data

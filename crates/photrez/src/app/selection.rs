@@ -1140,6 +1140,7 @@ impl App {
             .document
             .add_layer(&new_id, clip.width, clip.height, clip.pixels)
             .map_err(|error| format!("cannot seed the pasted layer: {error}"))?;
+        let insert_index = self.insert_index_above_active(&doc_id, cx);
         let applied = self
             .sessions
             .get_mut(&doc_id)
@@ -1152,7 +1153,7 @@ impl App {
                     name: "Pasted Layer".to_string(),
                     width: clip.width as f64,
                     height: clip.height as f64,
-                    index: 0,
+                    index: insert_index,
                     x: Some(x),
                     y: Some(y),
                     layer_type: Some(LayerType::Raster),

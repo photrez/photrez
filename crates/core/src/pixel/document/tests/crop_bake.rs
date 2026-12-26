@@ -87,11 +87,6 @@ fn pixel_at(reg: &Document, x: u32, y: u32) -> [u8; 4] {
     ]
 }
 
-fn alpha_at(reg: &Document, x: u32, y: u32) -> u8 {
-    let layer = reg.layers.get("bg").expect("layer pixels");
-    layer.to_row_major()[((y * layer.width + x) * 4) as usize + 3]
-}
-
 #[test]
 fn destructive_crop_discards_pixels_outside_the_new_document() {
     let mut reg = seeded_store_with(255);
@@ -113,8 +108,12 @@ fn destructive_crop_discards_pixels_outside_the_new_document() {
         [9, 9, 9, 255],
         "last inside pixel survives"
     );
-    assert_eq!(alpha_at(&reg, 4, 0), 0, "first column outside is discarded");
-    assert_eq!(alpha_at(&reg, 0, 4), 0, "first row outside is discarded");
+    let baked = reg.layers.get("bg").expect("baked bg");
+    assert_eq!(
+        (baked.width, baked.height),
+        (4, 4),
+        "destructive crop trims bitmap to document bounds"
+    );
 
     let grid = reg.layers.get("bg").expect("layer").grid();
     for ty in 0..grid.tiles_h() {
@@ -156,7 +155,12 @@ fn one_undo_restores_the_metadata_and_the_discarded_pixels() {
         Some((4.0, 4.0)),
         "redo re-applies the crop"
     );
-    assert_eq!(alpha_at(&reg, 5, 5), 0, "redo discards them again");
+    let baked = reg.layers.get("bg").expect("re-baked bg");
+    assert_eq!(
+        (baked.width, baked.height),
+        (4, 4),
+        "redo trims bitmap again"
+    );
 }
 
 #[test]
@@ -479,4 +483,77 @@ fn repeated_same_size_fill_bakes_keep_the_epoch_monotonic() {
         second > first,
         "a replacement bake must advance the epoch, not reset it ({first} -> {second})"
     );
+}
+
+#[test]
+fn destructive_crop_bakes_straightened_and_scaled_raster_to_document_bounds() {
+    let mut reg = seeded_store_with(255);
+    reg.apply_command(envelope(Command::ApplyCrop {
+        x: 1.0,
+        y: 1.0,
+        width: 6.0,
+        height: 6.0,
+        rotation: Some(15.0),
+        target_width: Some(4.0),
+        target_height: Some(4.0),
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("destructive crop with straighten and target size must succeed");
+
+    assert_eq!(reg.history.doc_size, Some((4.0, 4.0)));
+    let layer = reg.history.layers.get(0).expect("bg metadata");
+    assert_eq!((layer.width, layer.height), (4.0, 4.0));
+    assert_eq!(layer.transform.x, 0.0);
+    assert_eq!(layer.transform.y, 0.0);
+    assert_eq!(layer.transform.scale_x, 1.0);
+    assert_eq!(layer.transform.scale_y, 1.0);
+    assert_eq!(layer.transform.rotation, 0.0);
+    let store = reg.layers.get("bg").expect("bg pixel store");
+    assert_eq!((store.width, store.height), (4, 4));
+    assert_eq!(pixel_at(&reg, 2, 2)[3], 255);
+
+    reg.apply_command(envelope(Command::Undo))
+        .expect("undo destructive crop");
+    assert_eq!(reg.history.doc_size, Some((8.0, 8.0)));
+    let store = reg.layers.get("bg").expect("restored pixel store");
+    assert_eq!((store.width, store.height), (8, 8));
+}
+
+#[test]
+fn fill_background_bakes_background_opacity_and_adjustment_over_fill() {
+    let mut reg = seeded_store_with(255);
+    reg.apply_command(envelope(Command::SetOpacity {
+        id: "bg".to_string(),
+        opacity: 0.5,
+    }))
+    .expect("set bg opacity");
+    reg.apply_command(envelope(Command::SetAdjustment {
+        id: "bg".to_string(),
+        adjustment: Some(crate::document::content::BasicAdjustment {
+            brightness: 50.0,
+            contrast: 0.0,
+            saturation: 0.0,
+        }),
+    }))
+    .expect("set bg adjustment");
+
+    reg.apply_command(envelope(crop_with(false, Some([0, 0, 200, 255]))))
+        .expect("fill_background must succeed on adjusted semi-transparent Background");
+
+    let layer = reg.history.layers.get(0).expect("bg metadata");
+    assert_eq!(layer.opacity, 1.0);
+    assert!(layer.basic_adjustment.is_none());
+    let px = pixel_at(&reg, 1, 1);
+    assert_eq!(px[3], 255, "baked over opaque fill is opaque");
+    assert!(
+        px[2] > 90 && px[0] > 20,
+        "adjusted background blended at 50% over blue fill: {px:?}"
+    );
+
+    reg.apply_command(envelope(Command::Undo))
+        .expect("undo fill crop");
+    let layer = reg.history.layers.get(0).expect("restored bg metadata");
+    assert_eq!(layer.opacity, 0.5);
+    assert!(layer.basic_adjustment.is_some());
 }

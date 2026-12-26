@@ -334,11 +334,7 @@ impl App {
                     Ok(())
                 }
             }
-            ToolId::Shape => {
-                // The same Shift/Alt rectangle the drag preview showed.
-                let (x, y, width, height) = gesture_rect(&pending);
-                self.apply_shape((x, y), (x + width, y + height), cx)
-            }
+            ToolId::Shape => self.apply_shape_gesture(&pending, cx),
             ToolId::Gradient => self.apply_gradient(pending.start, pending.last, pending.shift, cx),
             ToolId::Move => self.apply_move(pending.start, pending.last, cx),
             ToolId::Text => {
@@ -1115,7 +1111,72 @@ fn gesture_rect(pending: &PendingGesture) -> (f64, f64, f64, f64) {
     normalized_rect(pending.start, pending.last)
 }
 
-/// The Shift/Alt-aware drag rectangle: Shift squares it, Alt grows from the press point.
+/// Pure geometry for a shape drag, including Line/Arrow direction flips.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShapeBox {
+    pub doc_x: f64,
+    pub doc_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+const MAX_SHAPE_DIM: f64 = 16_384.0;
+
+pub(crate) fn compute_shape_box(
+    kind: photrez_core::document::layer_params::ShapeKind,
+    start: (f64, f64),
+    end: (f64, f64),
+    shift: bool,
+    alt: bool,
+) -> ShapeBox {
+    let is_line = kind == photrez_core::document::layer_params::ShapeKind::Line;
+    let cur = if shift && is_line {
+        snap_angle_45(start, end)
+    } else {
+        end
+    };
+    let mut width = (cur.0 - start.0).abs();
+    let mut height = (cur.1 - start.1).abs();
+    if shift && !is_line {
+        let side = width.max(height);
+        width = side;
+        height = side;
+    }
+    if !is_line {
+        width = width.max(1.0);
+        height = height.max(1.0);
+    } else if width < 1e-6 && height < 1e-6 {
+        width = 1.0;
+    }
+    width = width.min(MAX_SHAPE_DIM);
+    height = height.min(MAX_SHAPE_DIM);
+    let (doc_x, doc_y) = if alt {
+        let extent_x = width;
+        let extent_y = height;
+        width = (extent_x * 2.0).min(MAX_SHAPE_DIM);
+        height = (extent_y * 2.0).min(MAX_SHAPE_DIM);
+        (start.0 - extent_x, start.1 - extent_y)
+    } else {
+        let dx = cur.0 - start.0;
+        let dy = cur.1 - start.1;
+        (
+            if dx >= 0.0 { start.0 } else { start.0 - width },
+            if dy >= 0.0 { start.1 } else { start.1 - height },
+        )
+    };
+    ShapeBox {
+        doc_x,
+        doc_y,
+        width,
+        height,
+        flip_h: is_line && cur.0 < start.0,
+        flip_v: is_line && cur.1 < start.1,
+    }
+}
+
+/// The Shift/Alt-aware drag rectangle: Shift squares it, Alt grows 2x from center.
 pub(crate) fn drag_rect(
     start: (f64, f64),
     end: (f64, f64),
@@ -1134,7 +1195,11 @@ pub(crate) fn drag_rect(
         height = side;
     }
     let (x, y) = if alt {
-        (start_x - width / 2.0, start_y - height / 2.0)
+        let extent_x = width;
+        let extent_y = height;
+        width = extent_x * 2.0;
+        height = extent_y * 2.0;
+        (start_x - extent_x, start_y - extent_y)
     } else {
         (
             if dx >= 0.0 { start_x } else { start_x - width },

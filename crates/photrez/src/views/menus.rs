@@ -1127,7 +1127,7 @@ pub fn render_layer_context(
                 &t("menus.items.mergeDown"),
                 Some("Ctrl+E"),
                 "ctx-layer-merge-down",
-                index.is_some_and(|i| i < layers.len().saturating_sub(1) && !next_background),
+                index.is_some_and(|i| i < layers.len().saturating_sub(1)),
                 cx,
                 |app, cx| {
                     let result = app.merge_selected_layer_down(cx);

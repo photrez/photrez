@@ -52,6 +52,7 @@ pub(crate) struct CropBakePlan {
 /// `rotation` degrees, then translated so the bitmap centre lands at the
 /// layer's centre. Keeping the test identical to the painter is what makes
 /// "visible after bake" mean the same thing as "visible when composited".
+#[cfg(test)]
 pub(crate) fn discard_outside_document(
     pixels: &mut [u8],
     width: u32,
@@ -112,6 +113,8 @@ pub(crate) struct FillBakePlan {
     pub width: u32,
     pub height: u32,
     pub color: [u8; 4],
+    pub opacity: f64,
+    pub basic_adjustment: Option<crate::document::content::BasicAdjustment>,
 }
 
 /// Sample one layer bilinearly with the compositor's own convention.
@@ -149,15 +152,30 @@ fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -
 /// Composites "fill the canvas, then draw the cropped Background over it"
 /// with straight-alpha `src over fill`, using the compositor's inverse map so
 /// the sampled content lines up with what the painter shows.
-pub(crate) fn composite_layer_over_fill(
-    source: &[u8],
-    width: u32,
-    height: u32,
-    placement: &CropLayerPlacement,
-    doc_width: u32,
-    doc_height: u32,
-    fill: [u8; 4],
-) -> Vec<u8> {
+pub(crate) struct CropCompositeInput<'a> {
+    pub source: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub placement: &'a CropLayerPlacement,
+    pub doc_width: u32,
+    pub doc_height: u32,
+    pub fill: [u8; 4],
+    pub opacity: f64,
+    pub adjustment: Option<&'a crate::document::content::BasicAdjustment>,
+}
+
+pub(crate) fn composite_layer_over_fill(input: &CropCompositeInput<'_>) -> Vec<u8> {
+    let CropCompositeInput {
+        source,
+        width,
+        height,
+        placement,
+        doc_width,
+        doc_height,
+        fill,
+        opacity,
+        adjustment,
+    } = *input;
     let w = width as f64;
     let h = height as f64;
     let sw = width as usize;
@@ -170,6 +188,23 @@ pub(crate) fn composite_layer_over_fill(
     let cos = theta.cos();
     let sin = theta.sin();
     let degenerate = sx == 0.0 || sy == 0.0;
+    let layer_opacity = opacity.clamp(0.0, 1.0);
+    let adjusted_source: Option<Vec<u8>> = adjustment.and_then(|adj| {
+        if (adj.brightness == 0.0 && adj.contrast == 0.0 && adj.saturation == 0.0)
+            || source.is_empty()
+        {
+            return None;
+        }
+        let mut copy = source.to_vec();
+        crate::raster::kernel::BasicAdjustmentKernel::new(
+            adj.brightness,
+            adj.contrast,
+            adj.saturation,
+        )
+        .apply(&mut copy);
+        Some(copy)
+    });
+    let sample_src = adjusted_source.as_deref().unwrap_or(source);
     let fill_a = f64::from(fill[3]) / 255.0;
     let fill_p = [
         f64::from(fill[0]) * fill_a,
@@ -183,25 +218,21 @@ pub(crate) fn composite_layer_over_fill(
             let y = (first_row + row) as u32;
             for x in 0..doc_width {
                 let mut dst = fill;
-                if !degenerate && sw > 0 && sh > 0 {
+                if !degenerate && sw > 0 && sh > 0 && layer_opacity > 0.0 {
                     let rx = f64::from(x) + 0.5 - cx;
                     let ry = f64::from(y) + 0.5 - cy;
                     let local_x = rx * cos + ry * sin;
                     let local_y = -rx * sin + ry * cos;
                     let u = local_x / sx + w / 2.0;
                     let v = local_y / sy + h / 2.0;
-                    // A sample outside the source is not part of the background:
-                    // it stays transparent, so the fill colour shows there. The
-                    // crop can reach past the page edge, and that area belongs to
-                    // the fill, not to the edge of the background.
                     let inside = u >= 0.0 && u <= sw as f64 && v >= 0.0 && v <= sh as f64;
                     let src = if inside {
-                        sample_bilinear(source, sw, sh, u, v)
+                        sample_bilinear(sample_src, sw, sh, u, v)
                     } else {
                         [0, 0, 0, 0]
                     };
                     if src[3] > 0 {
-                        let sa = f64::from(src[3]) / 255.0;
+                        let sa = (f64::from(src[3]) / 255.0) * layer_opacity;
                         let inv = 1.0 - sa;
                         let out_a = sa + fill_a * inv;
                         if out_a > 0.0 {
@@ -220,6 +251,28 @@ pub(crate) fn composite_layer_over_fill(
         }
     });
     out
+}
+
+/// Resample a raster layer into a document-sized identity bitmap for destructive crop.
+pub(crate) fn bake_layer_to_document(
+    source: &[u8],
+    width: u32,
+    height: u32,
+    placement: &CropLayerPlacement,
+    doc_width: u32,
+    doc_height: u32,
+) -> Vec<u8> {
+    composite_layer_over_fill(&CropCompositeInput {
+        source,
+        width,
+        height,
+        placement,
+        doc_width,
+        doc_height,
+        fill: [0, 0, 0, 0],
+        opacity: 1.0,
+        adjustment: None,
+    })
 }
 
 #[cfg(test)]

@@ -601,20 +601,35 @@ impl App {
             self.clear_shape_preview();
             return;
         };
-        let rect = crate::app::canvas_input::drag_rect(
+        let kind = self.state.read(cx).shape_kind;
+        let shape_box = crate::app::canvas_input::compute_shape_box(
+            kind,
             pending.start,
             pending.last,
             pending.shift,
             pending.alt,
         );
+        let rect = (
+            shape_box.doc_x,
+            shape_box.doc_y,
+            shape_box.width,
+            shape_box.height,
+        );
+        let params = self.shape_params_for_rect(rect, cx);
+        let margin = photrez_core::render::shape_render_margin(&params);
         let key = crate::display::canvas_bridge::ShapePreviewKey {
             document_id: self
                 .active_document
                 .as_ref()
                 .map(|document| document.doc_id.clone())
                 .unwrap_or_default(),
-            rect,
-            params: self.shape_params_for_rect(rect, cx),
+            rect: (
+                shape_box.doc_x - margin,
+                shape_box.doc_y - margin,
+                shape_box.width,
+                shape_box.height,
+            ),
+            params,
             scale: self.shape_preview_scale(),
         };
         if self

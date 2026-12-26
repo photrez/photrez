@@ -5,9 +5,33 @@ use rust_i18n::t;
 use super::*;
 use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradientKind, ShapeParams};
 
-pub(super) const SHAPE_KIND_OPTIONS: [&str; 10] = [
-    "Rect", "Ellipse", "Line", "Triangle", "Star", "Arrow", "Heart", "Diamond", "Bubble", "Hexagon",
-]; // i18n-exempt: not in catalog
+const SHAPE_KIND_OPTION_KEYS: [&str; 11] = [
+    "tools.options.shapes.rect",
+    "tools.options.shapes.ellipse",
+    "tools.options.shapes.line",
+    "tools.options.shapes.arrow",
+    "tools.options.shapes.triangle",
+    "tools.options.shapes.star",
+    "tools.options.shapes.blockArrow",
+    "tools.options.shapes.heart",
+    "tools.options.shapes.diamond",
+    "tools.options.shapes.speechBubble",
+    "tools.options.shapes.hexagon",
+];
+
+fn shape_kind_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str; 11] {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, &'static [&'static str; 11]>>,
+    > = std::sync::OnceLock::new();
+
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entry(locale.code()).or_insert_with(|| {
+        Box::leak(Box::new(SHAPE_KIND_OPTION_KEYS.map(|key| {
+            Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
+        })))
+    })
+}
 
 const FILL_MODE_OPTIONS: [&str; 3] = [
     "tools.options.fillSolid",
@@ -187,33 +211,19 @@ fn shape_preview_endpoints(
         .unwrap_or_else(|| shape_preview_from_paint(fg, bg, fg_transparent, reverse))
 }
 
-pub(super) fn shape_label(kind: ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Rect => "Rect",
-        ShapeKind::Ellipse => "Ellipse",
-        ShapeKind::Line => "Line",
-        ShapeKind::Triangle => "Triangle",
-        ShapeKind::Star => "Star",
-        ShapeKind::BlockArrow => "Arrow",
-        ShapeKind::Heart => "Heart",
-        ShapeKind::Diamond => "Diamond",
-        ShapeKind::SpeechBubble => "Bubble",
-        ShapeKind::Hexagon => "Hexagon",
-    }
-}
-
-pub(super) fn shape_kind_index(kind: ShapeKind) -> usize {
+pub(super) fn shape_kind_index(kind: ShapeKind, arrow_head: bool) -> usize {
     match kind {
         ShapeKind::Rect => 0,
         ShapeKind::Ellipse => 1,
+        ShapeKind::Line if arrow_head => 3,
         ShapeKind::Line => 2,
-        ShapeKind::Triangle => 3,
-        ShapeKind::Star => 4,
-        ShapeKind::BlockArrow => 5,
-        ShapeKind::Heart => 6,
-        ShapeKind::Diamond => 7,
-        ShapeKind::SpeechBubble => 8,
-        ShapeKind::Hexagon => 9,
+        ShapeKind::Triangle => 4,
+        ShapeKind::Star => 5,
+        ShapeKind::BlockArrow => 6,
+        ShapeKind::Heart => 7,
+        ShapeKind::Diamond => 8,
+        ShapeKind::SpeechBubble => 9,
+        ShapeKind::Hexagon => 10,
     }
 }
 
@@ -315,7 +325,13 @@ pub(super) fn shape_items(
         reverse,
         fg_transparent,
     };
-    let kind_icon = shape_kind_icon(kind);
+    let shape_kind_labels = shape_kind_option_labels(crate::i18n::locale());
+    let active_shape_index = shape_kind_index(kind, arrow);
+    let kind_icon = if kind == ShapeKind::Line && arrow {
+        icons::SHAPE_ARROW
+    } else {
+        shape_kind_icon(kind)
+    };
     let mut row = row
         .child(tool_pill(
             icons::with_stroke(kind_icon, STROKE_PILL),
@@ -332,16 +348,12 @@ pub(super) fn shape_items(
                 "opt-shape-kind",
                 Some(kind_icon),
                 None,
-                if kind == ShapeKind::Rect {
-                    String::from(t!("tools.options.shapes.rect"))
-                } else {
-                    shape_label(kind).to_string()
-                },
-                &SHAPE_KIND_OPTIONS,
+                shape_kind_labels[active_shape_index].to_string(),
+                shape_kind_labels.as_slice(),
                 if open == Some("opt-shape-kind") {
                     cursor
                 } else {
-                    shape_kind_index(kind)
+                    active_shape_index
                 },
                 open == Some("opt-shape-kind"),
                 state.read(cx).bounds.select_panel.clone(),

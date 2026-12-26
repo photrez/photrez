@@ -216,19 +216,6 @@ impl DocumentCore {
                 "applyCrop cannot fill a Background that is not the bottom layer without hiding the layers beneath it; move it to the bottom or omit fill_background",
             ));
         }
-        // The fill is baked into the Background bitmap, so its opacity and
-        // adjustments would restyle the requested colour. Refuse those.
-        if fill_background.is_some()
-            && let Some(background) = background_id
-                .as_ref()
-                .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
-            && new_background_id.is_none()
-            && (background.opacity != 1.0 || background.is_adjusted())
-        {
-            return Err(e_invalid(
-                "applyCrop cannot fill a Background with opacity or adjustments; reset them to identity or omit fill_background",
-            ));
-        }
         // The fill replaces the Background's pixels and resets its placement,
         // which the locked-layer skip must not let through silently.
         if fill_background.is_some()
@@ -287,96 +274,12 @@ impl DocumentCore {
                     "applyCrop would place a layer at a non-finite coordinate",
                 ));
             }
-            // The bake keeps or clears a source pixel by its mapped center,
-            // so only a grid-aligned placement keeps exactly what the center
-            // test should. Bilinear sampling can still lose an edge pixel; a
-            // fill-reset Background is exempt and locked layers never get here.
-            let fill_resets_background =
-                fill_background.is_some() && background_id.as_deref() == Some(layer.id.as_str());
-            if delete_cropped_pixels
-                && layer.layer_type == LayerType::Raster
-                && !fill_resets_background
-            {
-                let grid_aligned = |offset: f64, final_scale: f64| {
-                    if final_scale == 0.0 {
-                        return true;
-                    }
-                    let rem = offset.rem_euclid(final_scale);
-                    rem < 1e-9 || (final_scale - rem).abs() < 1e-9
-                };
-                // True when a cleared texel sits within one spacing of a
-                // retained edge sample, so the compositor blends it in.
-                let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
-                    const ALIGN_EPS: f64 = 1e-9;
-                    if spacing <= 0.0 || count <= 0.0 {
-                        return false;
-                    }
-                    let first = offset + spacing / 2.0;
-                    if first < 0.0 {
-                        let cleared = (-first / spacing).ceil();
-                        let nearest = first + (cleared - 1.0) * spacing;
-                        if nearest > 0.5 - spacing + ALIGN_EPS {
-                            return true;
-                        }
-                    }
-                    let first_cleared = ((final_size - first) / spacing).ceil().max(0.0);
-                    if first_cleared < count {
-                        let nearest = first + first_cleared * spacing;
-                        if nearest < final_size - 0.5 + spacing - ALIGN_EPS {
-                            return true;
-                        }
-                    }
-                    false
-                };
-                let axis_inside = |offset: f64, spacing: f64, count: f64, final_size: f64| {
-                    spacing <= 0.0
-                        || (offset + spacing / 2.0 >= 0.0
-                            && offset + (count - 0.5) * spacing < final_size)
-                };
-                // Quarter turns swap both axes and spacings around the layer centre.
-                let swaps_axes = (final_rotation.rem_euclid(180.0) - 90.0).abs() < 1e-9;
-                let (spacing_x, spacing_y, extent_x, extent_y) = if swaps_axes {
-                    (final_scale_y.abs(), final_scale_x.abs(), lh, lw)
-                } else {
-                    (final_scale_x.abs(), final_scale_y.abs(), lw, lh)
-                };
-                let origin_x = final_cx - (extent_x * spacing_x) / 2.0;
-                let origin_y = final_cy - (extent_y * spacing_y) / 2.0;
-                // Every texel center inside the output loses nothing, so
-                // alignment cannot matter.
-                let fully_retained = axis_inside(origin_x, spacing_x, extent_x, final_w)
-                    && axis_inside(origin_y, spacing_y, extent_y, final_h);
-                if final_rotation.rem_euclid(90.0) != 0.0 {
-                    return Err(e_invalid(
-                        "applyCrop cannot destructively crop a raster layer at a non-quarter-turn rotation; use delete_cropped_pixels=false",
-                    ));
-                }
-                if final_rotation == 0.0 {
-                    if !fully_retained
-                        && (!grid_aligned(new_x, final_scale_x.abs())
-                            || !grid_aligned(new_y, final_scale_y.abs())
-                            || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
-                            || loses_samples(new_y, final_scale_y.abs(), lh, final_h))
-                    {
-                        return Err(e_invalid(
-                            "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
-                        ));
-                    }
-                } else if !fully_retained {
-                    // A rotated placement loses edge samples unless the whole
-                    // mapped extent sits inside the output.
-                    return Err(e_invalid(
-                        "applyCrop cannot destructively crop a rotated raster layer that leaves the output; use delete_cropped_pixels=false",
-                    ));
-                }
-            }
             let mut changed = layer.as_ref().clone();
             changed.transform.x = new_x;
             changed.transform.y = new_y;
             changed.transform.scale_x = final_scale_x;
             changed.transform.scale_y = final_scale_y;
             changed.transform.rotation = final_rotation;
-            // flips stay unchanged (non-destructive branch)
             updates.push((i, changed));
         }
         let _e = self.begin_forward("Crop Canvas");
@@ -445,14 +348,22 @@ impl DocumentCore {
                                 layer.height as u32
                             },
                             color,
+                            opacity: if create_background {
+                                1.0
+                            } else {
+                                layer.opacity
+                            },
+                            basic_adjustment: if create_background {
+                                None
+                            } else {
+                                layer.basic_adjustment.clone()
+                            },
                         }
                     })
             }
             _ => None,
         };
         if let Some(fill) = &background_fill {
-            // The store replaces the baked Background's document-sized pixels,
-            // so the metadata must describe that identity placement too.
             for index in 0..self.layers.0.len() {
                 let Some(mut layer) = self.layers.get(index).cloned() else {
                     continue;
@@ -463,34 +374,45 @@ impl DocumentCore {
                 layer.transform = identity_transform();
                 layer.width = final_w;
                 layer.height = final_h;
+                layer.opacity = 1.0;
+                layer.has_adjustments = Some(false);
+                layer.basic_adjustment = None;
                 self.layers = self.layers.replaced(index, layer);
             }
         }
         if delete_cropped_pixels || background_fill.is_some() {
-            let layers: Vec<crate::engine::crop_bake::CropBakeLayer> = if delete_cropped_pixels {
-                self.layers
-                    .0
-                    .iter()
-                    .filter(|l| !l.locked)
-                    .map(|l| {
-                        let transform = &l.transform;
-                        crate::engine::crop_bake::CropBakeLayer {
-                            layer_id: l.id.clone(),
-                            placement: crate::engine::crop_bake::CropLayerPlacement {
-                                x: transform.x,
-                                y: transform.y,
-                                scale_x: transform.scale_x,
-                                scale_y: transform.scale_y,
-                                rotation: transform.rotation,
-                                flip_h: transform.flip_h,
-                                flip_v: transform.flip_v,
-                            },
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let filled_bg_id = background_fill.as_ref().map(|fill| fill.layer_id.as_str());
+            let mut layers = Vec::new();
+            if delete_cropped_pixels {
+                for index in 0..self.layers.0.len() {
+                    let Some(mut layer) = self.layers.get(index).cloned() else {
+                        continue;
+                    };
+                    if layer.locked
+                        || layer.layer_type != LayerType::Raster
+                        || filled_bg_id == Some(layer.id.as_str())
+                    {
+                        continue;
+                    }
+                    let transform = &layer.transform;
+                    layers.push(crate::engine::crop_bake::CropBakeLayer {
+                        layer_id: layer.id.clone(),
+                        placement: crate::engine::crop_bake::CropLayerPlacement {
+                            x: transform.x,
+                            y: transform.y,
+                            scale_x: transform.scale_x,
+                            scale_y: transform.scale_y,
+                            rotation: transform.rotation,
+                            flip_h: transform.flip_h,
+                            flip_v: transform.flip_v,
+                        },
+                    });
+                    layer.transform = identity_transform();
+                    layer.width = final_w;
+                    layer.height = final_h;
+                    self.layers = self.layers.replaced(index, layer);
+                }
+            }
             if !layers.is_empty() || background_fill.is_some() {
                 let entry_seq = self.entries[_e].seq;
                 self.pending_crop_bake = Some(crate::engine::crop_bake::CropBakePlan {
