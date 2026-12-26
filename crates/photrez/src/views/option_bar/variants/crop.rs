@@ -160,6 +160,7 @@ pub(super) fn crop_items(
             row.child(divider()).child(crop_classic_toggle(
                 state,
                 interaction == crate::crop_geometry::CropInteraction::Classic,
+                false,
                 cx,
             ))
         });
@@ -177,6 +178,7 @@ pub(super) fn crop_items(
             body = body.child(crop_classic_toggle(
                 state,
                 interaction == crate::crop_geometry::CropInteraction::Classic,
+                true,
                 cx,
             ));
         }
@@ -319,27 +321,43 @@ fn crop_guide_label_key(guide: crate::crop_geometry::CropGuides) -> &'static str
 fn crop_classic_toggle(
     state: &gpui_kit::Entity<AppState>,
     checked: bool,
+    full_width: bool,
     cx: &Context<crate::app::App>,
-) -> impl IntoElement {
+) -> gpui_kit::AnyElement {
     let label = String::from(t!("crop.classicCrop"));
+    let tip = String::from(t!("tools.options.classicCropTip"));
     let focus = state.read(cx).focus.crop_classic.clone();
-    tooltip(
-        state,
-        "crop-classic",
-        String::from(t!("tools.options.classicCropTip")),
-        None,
-        cx,
-        option_checkbox_action("crop-classic", label, checked, focus, cx, move |app, cx| {
-            app.set_crop_interaction(
-                if checked {
-                    crate::crop_geometry::CropInteraction::Modern
-                } else {
-                    crate::crop_geometry::CropInteraction::Classic
-                },
-                cx,
-            );
-        }),
-    )
+    let on_click = move |app: &mut crate::app::App, cx: &mut Context<crate::app::App>| {
+        app.set_crop_interaction(
+            if checked {
+                crate::crop_geometry::CropInteraction::Modern
+            } else {
+                crate::crop_geometry::CropInteraction::Classic
+            },
+            cx,
+        );
+    };
+    if full_width {
+        tooltip_overflow(
+            state,
+            "crop-classic",
+            tip,
+            None,
+            cx,
+            option_checkbox_action_full_width("crop-classic", label, checked, focus, cx, on_click),
+        )
+        .into_any_element()
+    } else {
+        tooltip(
+            state,
+            "crop-classic",
+            tip,
+            None,
+            cx,
+            option_checkbox_action("crop-classic", label, checked, focus, cx, on_click),
+        )
+        .into_any_element()
+    }
 }
 
 fn crop_straighten_control(

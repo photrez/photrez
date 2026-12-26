@@ -355,29 +355,37 @@ fn navigator(
         let s = state.read(cx);
         (s.has_document, s.navigator_collapsed)
     };
-    let fit = div()
+    let mut fit_button = div()
         .id("navigator-fit")
         .test_support()
         .p(px(4.0))
         .rounded(px(3.0))
-        .hover(|style| style.bg(color::WHITE_5))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-            app.fit_to_screen(cx);
-        }))
         .child(
             Icon::default()
                 .data(icons::MAXIMIZE)
                 .size(px(14.0))
                 .text_color(color::TEXT_DIM),
         );
-    let fit = crate::views::option_bar::controls::tooltip_right(
-        state,
-        "navigator-fit",
-        t("canvasProps.fitToScreen"),
-        None,
-        cx,
-        fit,
-    );
+    let fit = if has_document {
+        fit_button = fit_button
+            .hover(|style| style.bg(color::WHITE_5))
+            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                app.fit_to_screen(cx);
+            }));
+        crate::views::option_bar::controls::tooltip_right(
+            state,
+            "navigator-fit",
+            t("canvasProps.fitToScreen"),
+            None,
+            cx,
+            fit_button,
+        )
+        .into_any_element()
+    } else {
+        fit_button
+            .opacity(crate::views::layers::disabled_row_opacity())
+            .into_any_element()
+    };
     let tab = h_flex()
         .id("navigator-tab")
         .test_support()

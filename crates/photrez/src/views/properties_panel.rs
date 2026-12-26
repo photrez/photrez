@@ -724,16 +724,17 @@ fn quick_action_button(
 ) -> impl IntoElement {
     let shown = {
         let s = state.read(cx);
-        s.tooltip.as_deref() == Some(id)
-            && s.tooltip_since.is_some_and(|since| {
-                cx.background_executor().now().duration_since(since) >= crate::app::TOOLTIP_DELAY
-            })
+        s.tooltip.as_deref() == Some(id) && crate::views::tooltips::tooltip_ready(s, cx)
     };
     let hover_id = id.to_string();
     let mut button = panel_button_shell(id)
         .test_support()
         .px(px(8.0))
         .aria_label(tooltip.clone())
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
             if *hovered {
                 app.set_tooltip(Some(hover_id.clone()), cx);

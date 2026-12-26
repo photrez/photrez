@@ -787,3 +787,35 @@ fn escape_closes_the_top_menu(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn brush_menu_renders_preview_and_non_overlapping_slider_tracks(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 161.0);
+        window.render_frame(cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+
+        let preview = window.find("brush-menu-preview").bounds();
+        assert!(f32::from(preview.size.width) >= 52.0);
+        assert!(f32::from(preview.size.height) >= 52.0);
+
+        for (id, value_id) in [
+            ("brush-menu-size", "brush-menu-size-value"),
+            ("brush-menu-hardness", "brush-menu-hardness-value"),
+            ("brush-menu-strength", "brush-menu-strength-value"),
+        ] {
+            let value_bounds = window.find(value_id).bounds();
+            let track_bounds = window.find(id).bounds();
+            assert!(
+                f32::from(track_bounds.origin.y)
+                    >= f32::from(value_bounds.origin.y + value_bounds.size.height),
+                "{id} track must sit below its value badge: track={track_bounds:?} value={value_bounds:?}"
+            );
+        }
+    })
+    .expect("test window remains open");
+}

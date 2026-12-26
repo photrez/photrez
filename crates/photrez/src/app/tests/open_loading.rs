@@ -23,6 +23,20 @@ fn the_loading_overlay_mounts_its_card(cx: &mut gpui_kit::TestAppContext) {
         );
         if let Some(canvas) = window.try_find("canvas-hitbox") {
             let canvas = canvas.bounds();
+            let scrim = window.find("loading-scrim").bounds();
+            let shield = window.find("loading-shield").bounds();
+            assert!(
+                (f32::from(scrim.origin.x) - f32::from(canvas.origin.x)).abs() < 1.0,
+                "scrim starts at workspace left inset: scrim={scrim:?} canvas={canvas:?}"
+            );
+            assert!(
+                (f32::from(scrim.size.width) - f32::from(canvas.size.width)).abs() < 1.0,
+                "scrim stays inside workspace width: scrim={scrim:?} canvas={canvas:?}"
+            );
+            assert!(
+                f32::from(shield.origin.x).abs() < 1.0 && f32::from(shield.size.width) > f32::from(scrim.size.width),
+                "transparent click shield spans full window below titlebar: shield={shield:?}"
+            );
             let card_centre = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
             let canvas_centre = f32::from(canvas.origin.x) + f32::from(canvas.size.width) / 2.0;
             assert!(

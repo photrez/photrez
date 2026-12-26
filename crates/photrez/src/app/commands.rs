@@ -601,12 +601,12 @@ impl App {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some("Open".into()),
         });
         cx.spawn(async move |this, cx| {
-            let selected = match receiver.await {
-                Ok(Ok(Some(mut paths))) => paths.pop(),
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
                     let status = format!("Open failed: {error:?}");
@@ -621,10 +621,10 @@ impl App {
                     return;
                 }
             };
-            let Some(path) = selected else {
+            if paths.is_empty() {
                 return;
-            };
-            this.update(cx, |app, cx| app.open_path_async(path, cx))
+            }
+            this.update(cx, |app, cx| app.open_paths_async(paths, cx))
                 .ok();
         })
         .detach();
@@ -661,7 +661,11 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let loaded = super::open::prepare_import(decoded, path)?;
-        self.install_prepared_import(loaded, cx)
+        self.install_prepared_import(loaded, cx)?;
+        if super::recents::is_recent_image_path(path) {
+            self.record_recent_file(path, cx);
+        }
+        Ok(())
     }
 
     /// Install a document an off-thread import already prepared and warmed.

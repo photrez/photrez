@@ -305,6 +305,7 @@ impl App {
                     state.has_document = false;
                     state.document_id = None;
                     state.document_name.clear();
+                    state.autosave_status = crate::state::AutosaveStatus::Idle;
                     state.layers.clear();
                     state.layer_flags.clear();
                     state.history.clear();

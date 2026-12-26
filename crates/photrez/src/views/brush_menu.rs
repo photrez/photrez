@@ -6,13 +6,18 @@
 //! settings through the shared slider surface, so a drag keeps tracking
 //! outside the track.
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Entity, FontWeight, TestSupportExt, div, px, relative};
+use gpui_kit::{
+    Div, Entity, FontWeight, ImageSource, RenderImage, TestSupportExt, div, img, px, relative,
+};
 use photrez_core::raster::brush::tip::brush_alpha;
 
 use crate::app::tool_settings::BRUSH_PRESETS;
 use crate::components::ui::{self, SliderKind};
+use crate::display::canvas_bridge::render_image_from_rgba;
 use crate::i18n::t;
 use crate::state::{AppState, SliderTarget, ToolId};
 use crate::tokens::color;
@@ -25,12 +30,23 @@ const BLOCK_GAP: f32 = 4.0;
 const SLIDER_H: f32 = 18.0;
 const LABEL_H: f32 = 17.0;
 const LABEL_TEXT: f32 = 11.0;
-const PREVIEW: f32 = 52.0;
+const PREVIEW: f32 = 56.0;
+const PREVIEW_IMAGE_SIZE: u32 = 64;
 const PRESET_H: f32 = 30.0;
-const SWATCH: f32 = 18.0;
-const RESET_H: f32 = 26.0;
+const SWATCH: f32 = 20.0;
+const SWATCH_IMAGE_SIZE: u32 = 32;
+const RESET_H: f32 = 28.0;
 const R3: f32 = 3.0;
 const R4: f32 = 4.0;
+
+struct PreviewCacheEntry {
+    hardness_percent: u8,
+    strength_percent: u8,
+    image: Arc<RenderImage>,
+}
+
+static PRESET_SWATCH_CACHE: OnceLock<Vec<Option<Arc<RenderImage>>>> = OnceLock::new();
+static PREVIEW_IMAGE_CACHE: Mutex<Option<PreviewCacheEntry>> = Mutex::new(None);
 
 const PRESET_NAMES: [&str; 6] = [
     "Hard Round",
@@ -46,27 +62,70 @@ fn slider_block_h() -> f32 {
     LABEL_H + BLOCK_GAP + SLIDER_H
 }
 
-/// A sampled circular tip: the real `brush_alpha` profile scaled by `strength`.
-fn tip_profile(hardness: f64, strength: f64, cells: usize, cell: f32) -> Vec<Div> {
-    let radius = (cells as f64 - 1.0) / 2.0;
-    let mut rows = Vec::with_capacity(cells);
-    for row in 0..cells {
-        let mut line = h_flex();
-        for col in 0..cells {
-            let dx = col as f64 - radius;
-            let dy = row as f64 - radius;
-            let r_norm = (dx * dx + dy * dy).sqrt() / radius;
-            let alpha = (brush_alpha(r_norm, hardness) * strength) as f32;
-            line = line.child(
-                div()
-                    .w(px(cell))
-                    .h(px(cell))
-                    .bg(gpui_kit::hsla(0.0, 0.0, 1.0, alpha)),
-            );
+fn render_tip_rgba(hardness: f64, strength: f64, size: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; size as usize * size as usize * 4];
+    let center = (size as f64 - 1.0) / 2.0;
+    let radius = (size as f64 / 2.0 - 1.0).max(1.0);
+    let strength = strength.clamp(0.0, 1.0);
+    for y in 0..size {
+        let dy = y as f64 - center;
+        for x in 0..size {
+            let dx = x as f64 - center;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let edge_aa = (radius + 0.5 - distance).clamp(0.0, 1.0);
+            if edge_aa <= 0.0 {
+                continue;
+            }
+            let r_norm = (distance / radius).min(1.0);
+            let alpha = (brush_alpha(r_norm, hardness) * edge_aa * strength * 255.0).round() as u8;
+            let offset = (y as usize * size as usize + x as usize) * 4;
+            rgba[offset] = 255;
+            rgba[offset + 1] = 255;
+            rgba[offset + 2] = 255;
+            rgba[offset + 3] = alpha;
         }
-        rows.push(line);
     }
-    rows
+    rgba
+}
+
+fn render_tip_image(hardness: f64, strength: f64, size: u32) -> Option<Arc<RenderImage>> {
+    let rgba = render_tip_rgba(hardness, strength, size);
+    render_image_from_rgba(size, size, &rgba)
+}
+
+fn cached_preview_image(hardness: f64, strength: f64) -> Option<Arc<RenderImage>> {
+    let hardness_percent = (hardness.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let strength_percent = (strength.clamp(0.0, 1.0) * 100.0).round() as u8;
+    if let Ok(mut guard) = PREVIEW_IMAGE_CACHE.lock() {
+        if let Some(entry) = guard.as_ref()
+            && entry.hardness_percent == hardness_percent
+            && entry.strength_percent == strength_percent
+        {
+            return Some(Arc::clone(&entry.image));
+        }
+        let image = render_tip_image(
+            f64::from(hardness_percent) / 100.0,
+            f64::from(strength_percent) / 100.0,
+            PREVIEW_IMAGE_SIZE,
+        )?;
+        *guard = Some(PreviewCacheEntry {
+            hardness_percent,
+            strength_percent,
+            image: Arc::clone(&image),
+        });
+        return Some(image);
+    }
+    render_tip_image(hardness, strength, PREVIEW_IMAGE_SIZE)
+}
+
+fn cached_preset_swatch(index: usize) -> Option<Arc<RenderImage>> {
+    let cache = PRESET_SWATCH_CACHE.get_or_init(|| {
+        BRUSH_PRESETS
+            .iter()
+            .map(|spec| render_tip_image(spec.1, 1.0, SWATCH_IMAGE_SIZE))
+            .collect()
+    });
+    cache.get(index).and_then(Clone::clone)
 }
 
 pub(crate) fn render(
@@ -183,11 +242,12 @@ pub(crate) fn render(
                 .id(format!("{id}-value"))
                 .test_support()
                 .h(px(LABEL_H))
-                .min_w(px(34.0))
+                .min_w(px(40.0))
                 .px(px(4.0))
                 .overflow_hidden()
                 .flex()
                 .items_center()
+                .justify_end()
                 .rounded(px(R3))
                 .font_family(ui::FONT_MONO)
                 .text_size(px(LABEL_TEXT))
@@ -217,11 +277,12 @@ pub(crate) fn render(
                     },
                 ));
             }
-            let track = div()
+            let track = h_flex()
                 .id(id)
                 .test_support()
                 .w_full()
                 .h(px(SLIDER_H))
+                .items_center()
                 .aria_label(label.clone());
             let track =
                 super::option_bar::slider_surface::track_focus_and_keys(track, &focus, target, cx);
@@ -262,27 +323,31 @@ pub(crate) fn render(
         .flex_none()
         .items_center()
         .justify_center()
+        .p(px(4.0))
         .rounded(px(R4))
         .border_1()
         .border_color(color::BORDER)
         .bg(color::CANVAS)
-        .children(tip_profile(hardness, opacity, 13, PREVIEW / 13.0));
+        .when_some(cached_preview_image(hardness, opacity), |el, image| {
+            el.child(img(ImageSource::Render(image)).size_full())
+        });
 
     let mut presets = v_flex().w_full().gap(px(BLOCK_GAP));
     for chunk in visible.chunks(2) {
         let mut row = h_flex().w_full().gap(px(BLOCK_GAP));
         for &index in chunk {
             let selected = preset == index;
-            let (_, preset_hardness, _, _, _, _) = BRUSH_PRESETS[index];
             let swatch = v_flex()
-                .w(px(SWATCH))
-                .h(px(SWATCH))
+                .size(px(SWATCH))
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .rounded(px(2.0))
+                .p(px(2.0))
+                .rounded(px(R3))
                 .bg(color::CANVAS)
-                .children(tip_profile(preset_hardness, 1.0, 9, SWATCH / 9.0));
+                .when_some(cached_preset_swatch(index), |el, image| {
+                    el.child(img(ImageSource::Render(image)).size_full())
+                });
             row = row.child(
                 h_flex()
                     .id(format!("brush-menu-preset-{index}"))
@@ -388,7 +453,7 @@ pub(crate) fn render(
                             "opt-brush-size",
                             t("tools.options.size").to_string(),
                             format!("{size:.0} px"),
-                            ui::slider(size_percent, None, SliderKind::BrushSize, true),
+                            ui::slider(size_percent, None, SliderKind::Default, true),
                             SliderTarget::BrushMenuSize,
                             size_bounds,
                         ))
@@ -428,4 +493,34 @@ pub(crate) fn render(
             panel,
             state.read(cx).bounds.brush_menu_panel.clone(),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_tip_rgba_produces_antialiased_circular_alpha() {
+        let rgba = render_tip_rgba(1.0, 1.0, PREVIEW_IMAGE_SIZE);
+        assert_eq!(
+            rgba.len(),
+            PREVIEW_IMAGE_SIZE as usize * PREVIEW_IMAGE_SIZE as usize * 4
+        );
+        let center_offset = ((PREVIEW_IMAGE_SIZE / 2) as usize * PREVIEW_IMAGE_SIZE as usize
+            + (PREVIEW_IMAGE_SIZE / 2) as usize)
+            * 4;
+        assert_eq!(rgba[center_offset + 3], 255);
+        assert_eq!(rgba[3], 0);
+    }
+
+    #[test]
+    fn tip_image_caches_reuse_render_images() {
+        let first = cached_preview_image(0.8, 0.75).expect("preview image");
+        let second = cached_preview_image(0.8, 0.75).expect("cached preview image");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let preset_a = cached_preset_swatch(0).expect("preset swatch");
+        let preset_b = cached_preset_swatch(0).expect("cached preset swatch");
+        assert!(Arc::ptr_eq(&preset_a, &preset_b));
+    }
 }

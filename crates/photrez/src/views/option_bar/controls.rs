@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::scroll::ScrollableElement;
 use rust_i18n::t;
 
 /// A floating options panel stops growing here and scrolls instead.
@@ -44,12 +45,37 @@ pub(super) fn option_checkbox_action(
     cx: &Context<crate::app::App>,
     on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
 ) -> impl IntoElement {
+    option_checkbox_action_sized(id, label, checked, focus, false, cx, on_click)
+}
+
+/// Full-width option checkbox row for overflow panels.
+pub(super) fn option_checkbox_action_full_width(
+    id: &'static str,
+    label: String,
+    checked: bool,
+    focus: Option<gpui_kit::FocusHandle>,
+    cx: &Context<crate::app::App>,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> impl IntoElement {
+    option_checkbox_action_sized(id, label, checked, focus, true, cx, on_click)
+}
+
+fn option_checkbox_action_sized(
+    id: &'static str,
+    label: String,
+    checked: bool,
+    focus: Option<gpui_kit::FocusHandle>,
+    full_width: bool,
+    cx: &Context<crate::app::App>,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> impl IntoElement {
     let mut el = div()
         .id(id)
         .test_support()
         .aria_label(label.clone())
         .h_flex()
         .h(px(CTRL_H))
+        .when(full_width, |el| el.w_full())
         .items_center()
         .gap(px(GAP))
         .rounded(px(RADIUS))
@@ -176,6 +202,12 @@ pub(super) fn suffix_span(s: &'static str) -> impl IntoElement {
     dim_span(s)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TooltipPlacement {
+    Above,
+    Below,
+}
+
 /// Hover tooltip: the control publishes its id on hover and a deferred panel paints it.
 pub(crate) fn tooltip(
     state: &gpui_kit::Entity<AppState>,
@@ -185,7 +217,17 @@ pub(crate) fn tooltip(
     cx: &Context<crate::app::App>,
     child: impl IntoElement,
 ) -> impl IntoElement {
-    tooltip_anchored(state, id, text, shortcut, PanelAnchor::Left, cx, child)
+    tooltip_anchored(
+        state,
+        id,
+        text,
+        shortcut,
+        PanelAnchor::Left,
+        TooltipPlacement::Above,
+        false,
+        cx,
+        child,
+    )
 }
 
 /// Right-anchored tooltip for controls near the window's right edge.
@@ -197,25 +239,57 @@ pub(crate) fn tooltip_right(
     cx: &Context<crate::app::App>,
     child: impl IntoElement,
 ) -> impl IntoElement {
-    tooltip_anchored(state, id, text, shortcut, PanelAnchor::Right, cx, child)
+    tooltip_anchored(
+        state,
+        id,
+        text,
+        shortcut,
+        PanelAnchor::Right,
+        TooltipPlacement::Above,
+        false,
+        cx,
+        child,
+    )
 }
 
+/// Full-width overflow-panel tooltip placed below the control so it never covers the option bar.
+pub(super) fn tooltip_overflow(
+    state: &gpui_kit::Entity<AppState>,
+    id: impl Into<String>,
+    text: impl Into<String>,
+    shortcut: Option<&'static str>,
+    cx: &Context<crate::app::App>,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    tooltip_anchored(
+        state,
+        id,
+        text,
+        shortcut,
+        PanelAnchor::Left,
+        TooltipPlacement::Below,
+        true,
+        cx,
+        child,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tooltip_anchored(
     state: &gpui_kit::Entity<AppState>,
     id: impl Into<String>,
     text: impl Into<String>,
     shortcut: Option<&'static str>,
     anchor: PanelAnchor,
+    placement: TooltipPlacement,
+    full_width: bool,
     cx: &Context<crate::app::App>,
     child: impl IntoElement,
 ) -> impl IntoElement {
     let id: String = id.into();
     let shown = {
         let s = state.read(cx);
-        s.tooltip.as_deref() == Some(id.as_str())
-            && s.tooltip_since.is_some_and(|since| {
-                cx.background_executor().now().duration_since(since) >= crate::app::TOOLTIP_DELAY
-            })
+        s.tooltip.as_deref() == Some(id.as_str()) && crate::views::tooltips::tooltip_ready(s, cx)
     };
     let hover_id = id.clone();
     let mut wrapper = h_flex()
@@ -223,7 +297,12 @@ fn tooltip_anchored(
         .test_support()
         .relative()
         .flex_shrink_0()
+        .when(full_width, |el| el.w_full())
         .items_center()
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+        )
         .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
             if *hovered {
                 app.set_tooltip(Some(hover_id.clone()), cx);
@@ -237,9 +316,15 @@ fn tooltip_anchored(
             .id(format!("{id}-tooltip"))
             .test_support()
             .absolute()
-            .bottom(px(CTRL_H + 6.0))
+            .when(placement == TooltipPlacement::Above, |panel| {
+                panel.bottom(px(CTRL_H + 6.0))
+            })
+            .when(placement == TooltipPlacement::Below, |panel| {
+                panel.top(px(CTRL_H + 6.0))
+            })
             .when(anchor == PanelAnchor::Left, |panel| panel.left(px(0.0)))
             .when(anchor == PanelAnchor::Right, |panel| panel.right(px(0.0)))
+            .when(full_width, |panel| panel.max_w_full())
             .flex()
             .items_center()
             .gap(px(GAP))
@@ -560,34 +645,20 @@ fn floating_options_panel_anchored(
     footer: Option<gpui_kit::AnyElement>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let mut panel = div()
-        .id(format!("{id}-panel"))
-        .test_support()
-        .absolute()
-        .top(px(anchor_top))
-        .min_w(px(min_w))
-        .flex()
-        .flex_col()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::PANEL)
-        .py(px(4.0))
-        .occlude()
-        // A long list stays reachable in a short window instead of running off.
-        .max_h(px(PANEL_MAX_H))
-        .overflow_y_scroll()
-        .shadow(ui::shadow_popover());
-    panel = match anchor {
-        PanelAnchor::Left => panel.left(px(anchor_left)),
-        PanelAnchor::Right => panel.right(px(anchor_left)),
-    };
+    const OPTION_ROW_H: f32 = 26.0;
+    let list_h = (options.len() as f32 * OPTION_ROW_H).min(PANEL_MAX_H);
+    let mut list = gpui_kit::base::v_flex()
+        .id(format!("{id}-scroll"))
+        .w_full()
+        .h(px(list_h))
+        .overflow_y_scrollbar();
     for (index, option) in options.iter().enumerate() {
-        panel = panel.child(
+        list = list.child(
             div()
                 .id(format!("{id}-option-{index}"))
                 .test_support()
-                .h(px(26.0))
+                .h(px(OPTION_ROW_H))
+                .w_full()
                 .flex_shrink_0()
                 .px(px(FIELD_PX))
                 .flex()
@@ -618,6 +689,26 @@ fn floating_options_panel_anchored(
                 }),
         );
     }
+    let mut panel = div()
+        .id(format!("{id}-panel"))
+        .test_support()
+        .absolute()
+        .top(px(anchor_top))
+        .min_w(px(min_w))
+        .flex()
+        .flex_col()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::PANEL)
+        .py(px(4.0))
+        .occlude()
+        .shadow(ui::shadow_popover());
+    panel = match anchor {
+        PanelAnchor::Left => panel.left(px(anchor_left)),
+        PanelAnchor::Right => panel.right(px(anchor_left)),
+    };
+    panel = panel.child(list);
     if let Some(footer) = footer {
         panel = panel.child(footer);
     }

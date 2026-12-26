@@ -234,7 +234,7 @@ pub(super) fn brush_more_dropdown(
             ),
         ))
         .child(overflow_divider())
-        .child(tooltip(
+        .child(tooltip_overflow(
             state,
             "opt-brush-preset",
             String::from(t!("tools.options.brushPresets")),

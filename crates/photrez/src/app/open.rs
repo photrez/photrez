@@ -16,6 +16,89 @@ use crate::services::file_io::FileIo;
 const PROGRESS_POLL: Duration = Duration::from_millis(50);
 
 impl App {
+    /// Open one or more projects or rasters sequentially behind the loading overlay.
+    pub(crate) fn open_paths_async(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 {
+            if let Some(path) = paths.into_iter().next() {
+                self.open_path_async(path, cx);
+            }
+            return;
+        }
+        if self.state.read(cx).loading.is_some() {
+            self.set_status_error(Some("Open: a document is already loading".into()), cx);
+            return;
+        }
+        let file_io = match self.ensure_file_io() {
+            Ok(file_io) => file_io,
+            Err(error) => {
+                self.set_status_error(Some(format!("Open failed: {error}")), cx);
+                return;
+            }
+        };
+        let _generation = self.begin_loading(cx);
+        cx.spawn(async move |this, cx| {
+            let mut errors = Vec::new();
+            for path in paths {
+                let file_io = Arc::clone(&file_io);
+                if is_project_path(&path) {
+                    let progress = Arc::new(AtomicU32::new(0));
+                    let project_path = path.clone();
+                    let prepared = cx
+                        .background_spawn(async move {
+                            prepare_project(&project_path, file_io.as_ref(), &progress)
+                        })
+                        .await;
+                    let result = this.update(cx, |app, cx| match prepared {
+                        Ok((loaded, canvas)) => {
+                            app.install_document(loaded, canvas, Some(path), cx)
+                        }
+                        Err(error) => Err(error),
+                    });
+                    if let Ok(Err(error)) = result {
+                        errors.push(format!("Open failed: {error}"));
+                    }
+                } else {
+                    let decode_path = path.clone();
+                    let prepared = cx
+                        .background_spawn(async move {
+                            let decoded = crate::services::image_files::decode_import(
+                                file_io.as_ref(),
+                                &decode_path,
+                            )
+                            .map_err(|error| format!("Open failed ({}): {error}", error.code()))?;
+                            prepare_import(decoded, &decode_path)
+                        })
+                        .await;
+                    let result = this.update(cx, |app, cx| match prepared {
+                        Ok(loaded) => {
+                            app.install_prepared_import(loaded, cx)?;
+                            if super::recents::is_recent_image_path(&path) {
+                                app.record_recent_file(&path, cx);
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    });
+                    if let Ok(Err(error)) = result {
+                        errors.push(error);
+                    }
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.end_loading(cx);
+                if errors.is_empty() {
+                    app.set_status_error(None, cx);
+                } else {
+                    app.set_status_error(Some(errors.join("; ")), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Open a project or import a raster without blocking the window. Project
     /// loads report per-layer progress; a raster decode stays indeterminate
     /// until it returns. Startup and OS-drop opens stay synchronous.
@@ -73,7 +156,13 @@ impl App {
                     })
                     .await;
                 let result = this.update(cx, |app, cx| match prepared {
-                    Ok(loaded) => app.install_prepared_import(loaded, cx),
+                    Ok(loaded) => {
+                        app.install_prepared_import(loaded, cx)?;
+                        if super::recents::is_recent_image_path(&path) {
+                            app.record_recent_file(&path, cx);
+                        }
+                        Ok(())
+                    }
                     Err(error) => Err(error),
                 });
                 let _ = this.update(cx, |app, cx| {

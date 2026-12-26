@@ -1,6 +1,7 @@
 //! Recent project files: persisted in the flat settings store, recorded when a
 //! project opens, listed at the bottom of the File menu.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::Context;
@@ -11,6 +12,18 @@ use super::App;
 
 const RECENT_KEY: &str = "photrez.recent";
 const MAX_RECENT: usize = 10;
+
+pub(crate) fn is_recent_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("png")
+                || extension.eq_ignore_ascii_case("jpg")
+                || extension.eq_ignore_ascii_case("jpeg")
+                || extension.eq_ignore_ascii_case("webp")
+                || extension.eq_ignore_ascii_case("bmp")
+        })
+}
 
 impl App {
     /// Load the recent-project list from the settings store at startup.
@@ -58,6 +71,15 @@ impl App {
             .collect();
         self.state
             .update(cx, |state, _| state.recent_files = values);
+    }
+
+    pub(crate) fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_files.clear();
+        if let Some(settings) = &self.settings {
+            settings.write(RECENT_KEY, "[]");
+        }
+        self.project_recent_files(cx);
+        cx.notify();
     }
 
     pub(crate) fn open_recent_path(&mut self, raw: &str, cx: &mut Context<Self>) {

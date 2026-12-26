@@ -1589,3 +1589,137 @@ fn an_empty_document_title_has_no_separator(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn closing_last_document_resets_autosave_status_to_idle(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.autosave_status = crate::state::AutosaveStatus::Saved;
+            });
+            let active = app.active_tab_id_for_test().expect("active document");
+            assert!(app.close_document_tab_unchecked(&active, cx));
+            let state = app.state_for_test().read(cx);
+            assert!(!state.has_document);
+            assert_eq!(state.autosave_status, crate::state::AutosaveStatus::Idle);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("navigator-fit").is_some());
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn clear_recent_files_clears_state_and_persisted_store(cx: &mut gpui_kit::TestAppContext) {
+    use crate::services::settings::{FileSettings, SettingsStore};
+
+    let directory = TestDirectory::new();
+    let settings = FileSettings::at(directory.path().join("settings.json"));
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.settings = Some(settings.clone());
+            open_second_document(app, cx, &directory);
+            assert!(!app.state_for_test().read(cx).recent_files.is_empty());
+            assert!(
+                settings
+                    .read("photrez.recent")
+                    .is_some_and(|raw| raw.contains("second.ptz")),
+                "opening a document persists photrez.recent"
+            );
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::File);
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("menu-clear-recent").is_some());
+        window.click("menu-clear-recent", cx);
+        window.render_frame(cx);
+
+        let app = content.read(cx);
+        let state = app.state_for_test().read(cx);
+        assert!(state.recent_files.is_empty());
+        assert_eq!(state.open_menu, None);
+        assert_eq!(settings.read("photrez.recent").as_deref(), Some("[]"));
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn importing_image_records_recent_without_setting_source_path(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let png_path = directory.path().join("sample.png");
+    ::image::RgbaImage::from_raw(2, 2, vec![255; 16])
+        .expect("rgba")
+        .save(&png_path)
+        .expect("write png");
+
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            let active = app.active_tab_id_for_test().expect("active document");
+            assert!(app.close_document_tab_unchecked(&active, cx));
+            app.file_io
+                .clone()
+                .expect("file io")
+                .approve_path(&png_path)
+                .expect("approve png");
+            app.stage_dropped_paths(vec![png_path.clone()], gpui_kit::Point::default());
+            app.submit_dropped_paths(cx);
+
+            let recents = app.state_for_test().read(cx).recent_files.clone();
+            assert_eq!(recents.first().map(String::as_str), png_path.to_str());
+            let doc_id = app.active_tab_id_for_test().expect("imported doc");
+            let session = app.sessions.get(&doc_id).expect("session");
+            assert_eq!(
+                session.source_path(),
+                None,
+                "flat image imports must not set source_path so Ctrl+S routes to Save As .ptz"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn open_paths_async_opens_multiple_picked_files(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let first_png = directory.path().join("first.png");
+    let second_png = directory.path().join("second.png");
+    let img = ::image::RgbaImage::from_raw(2, 2, vec![200; 16]).expect("rgba");
+    img.save(&first_png).expect("write first png");
+    img.save(&second_png).expect("write second png");
+
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            let file_io = app.file_io.clone().expect("file io");
+            file_io.approve_path(&first_png).expect("approve first");
+            file_io.approve_path(&second_png).expect("approve second");
+            app.open_paths_async(vec![first_png.clone(), second_png.clone()], cx);
+        });
+    })
+    .expect("test window remains open");
+
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, _window, cx| {
+        let app = content.read(cx);
+        assert_eq!(app.open_tab_ids_for_test().len(), 3);
+        assert_eq!(app.state_for_test().read(cx).loading, None);
+        let recents = &app.state_for_test().read(cx).recent_files;
+        assert!(
+            recents
+                .iter()
+                .any(|entry| entry == &first_png.to_string_lossy())
+        );
+        assert!(
+            recents
+                .iter()
+                .any(|entry| entry == &second_png.to_string_lossy())
+        );
+    })
+    .expect("test window remains open");
+}
