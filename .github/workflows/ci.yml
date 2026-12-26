@@ -177,7 +177,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: . -> target
-          save-if: github.ref == 'refs/heads/main'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Lint gate: `-D warnings` keeps new code clippy-clean. The format,
       # unused-dependency, and deny checks run in the parallel `checks` job.
@@ -204,10 +204,12 @@ jobs:
       - name: Tests (workspace)
         # nextest isolates each test in its own process and keeps going after a
         # failure (`.config/nextest.toml`, profile ci). It does not run doctests.
-        run: cargo nextest run --workspace --profile ci
+        # Keep the UI app crate at opt-level 0 in CI (same as `dev-ui`) while
+        # sharing `target/debug` with clippy and keeping pixel crates at opt 3.
+        run: cargo nextest run --workspace --profile ci --config 'profile.dev.package.photrez.opt-level=0'
 
       - name: Doc tests
-        run: cargo test --doc --workspace
+        run: cargo test --doc --workspace --config 'profile.dev.package.photrez.opt-level=0'
 
       # The shipped executables. Building without dev-dependencies disables
       # gpui-kit's `test-support` feature and recompiles the GPUI tree, so run
@@ -215,7 +217,7 @@ jobs:
       # through clippy and nextest.
       - name: Build shipped binaries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: cargo build -p photrez -p photrez-agent
+        run: cargo build -p photrez -p photrez-agent --config 'profile.dev.package.photrez.opt-level=0'
 
   # ─── TYPOS: the English prose spells its words ───
   # The message catalogs are excluded in typos.toml: they are Indonesian, and
