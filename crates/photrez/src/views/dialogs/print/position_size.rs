@@ -236,11 +236,220 @@ pub(super) fn position_size(
             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 center_state.update(cx, |state, _| {
-                    state.print.center_on_page = !state.print.center_on_page
+                    state.print.center_on_page = !state.print.center_on_page;
+                    if !state.print.center_on_page {
+                        state.print.left_offset_mm = (preview.left_mm * 10.0).round() / 10.0;
+                        state.print.top_offset_mm = (preview.top_mm * 10.0).round() / 10.0;
+                    }
                 });
                 cx.notify();
             },
         ));
+
+        if !center {
+            let top_val = (to_unit(preview.top_mm, &unit) * 10.0).round() / 10.0;
+            let left_val = (to_unit(preview.left_mm, &unit) * 10.0).round() / 10.0;
+            let top_dec_state = state.clone();
+            let top_inc_state = state.clone();
+            let left_dec_state = state.clone();
+            let left_inc_state = state.clone();
+            let step_mm = 1.0_f64;
+            inspector = inspector.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(ROW_H))
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT_DIM)
+                            .child("Top"),
+                    )
+                    .child(
+                        div()
+                            .id("print-top-dec")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let delta = if event.modifiers().shift {
+                                        10.0
+                                    } else {
+                                        step_mm
+                                    };
+                                    top_dec_state.update(cx, |state, _| {
+                                        state.print.top_offset_mm =
+                                            ((state.print.top_offset_mm - delta).max(-10.0) * 10.0)
+                                                .round()
+                                                / 10.0;
+                                    });
+                                    cx.notify();
+                                },
+                            ))
+                            .child("-"),
+                    )
+                    .child(
+                        div()
+                            .id("print-top")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(52.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .child(format!("{top_val:.1}")),
+                    )
+                    .child(
+                        div()
+                            .id("print-top-inc")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let delta = if event.modifiers().shift {
+                                        10.0
+                                    } else {
+                                        step_mm
+                                    };
+                                    top_inc_state.update(cx, |state, _| {
+                                        state.print.top_offset_mm =
+                                            ((state.print.top_offset_mm + delta) * 10.0).round()
+                                                / 10.0;
+                                    });
+                                    cx.notify();
+                                },
+                            ))
+                            .child("+"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT_DIM)
+                            .child("Left"),
+                    )
+                    .child(
+                        div()
+                            .id("print-left-dec")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let delta = if event.modifiers().shift {
+                                        10.0
+                                    } else {
+                                        step_mm
+                                    };
+                                    left_dec_state.update(cx, |state, _| {
+                                        state.print.left_offset_mm =
+                                            ((state.print.left_offset_mm - delta).max(-10.0)
+                                                * 10.0)
+                                                .round()
+                                                / 10.0;
+                                    });
+                                    cx.notify();
+                                },
+                            ))
+                            .child("-"),
+                    )
+                    .child(
+                        div()
+                            .id("print-left")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(52.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .child(format!("{left_val:.1}")),
+                    )
+                    .child(
+                        div()
+                            .id("print-left-inc")
+                            .test_support()
+                            .h(px(ROW_H))
+                            .w(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(color::FIELD_BORDER)
+                            .bg(color::FIELD)
+                            .text_size(px(11.0))
+                            .text_color(color::TEXT)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let delta = if event.modifiers().shift {
+                                        10.0
+                                    } else {
+                                        step_mm
+                                    };
+                                    left_inc_state.update(cx, |state, _| {
+                                        state.print.left_offset_mm =
+                                            ((state.print.left_offset_mm + delta) * 10.0).round()
+                                                / 10.0;
+                                    });
+                                    cx.notify();
+                                },
+                            ))
+                            .child("+"),
+                    ),
+            );
+        }
 
         inspector = inspector.child(
             h_flex()
@@ -265,7 +474,14 @@ pub(super) fn position_size(
                         move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             fit_state.update(cx, |state, _| {
-                                state.print.scale_to_fit = !state.print.scale_to_fit
+                                if !state.print.scale_to_fit {
+                                    state.print.pre_fit_scale = state.print.scale_percent;
+                                    state.print.scale_to_fit = true;
+                                } else {
+                                    state.print.scale_to_fit = false;
+                                    state.print.scale_percent =
+                                        state.print.pre_fit_scale.clamp(1, 1000);
+                                }
                             });
                             cx.notify();
                         },
@@ -273,7 +489,12 @@ pub(super) fn position_size(
                 }),
         );
 
-        let percent = ((scale - 10) as f32 / 390.0) * 100.0;
+        let displayed_scale = if scale_to_fit {
+            preview.effective_scale_percent
+        } else {
+            scale
+        };
+        let percent = ((displayed_scale.clamp(10, 400) - 10) as f32 / 390.0) * 100.0;
         let track =
             div()
                 .w_full()
@@ -286,8 +507,7 @@ pub(super) fn position_size(
                     crate::components::ui::SliderKind::Default,
                     true,
                 ));
-        // The surface focuses this wrapper on a click; arrows step one percent
-        // across the same 10..=400 range and clear Scale to Fit.
+        // Arrows step one percent and clear Scale to Fit.
         let mut scale_track = div()
             .id("print-scale-track")
             .test_support()
@@ -312,7 +532,7 @@ pub(super) fn position_size(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .h(px(ROW_H))
                 .child(
                     div()
@@ -325,8 +545,8 @@ pub(super) fn position_size(
                 .child(num_box(
                     "print-scale",
                     &String::from(t!("dialogs.print.scale")),
-                    44.0,
-                    scale.to_string(),
+                    48.0,
+                    displayed_scale.to_string(),
                     super::widgets::NumFieldEdit {
                         session: num_field.as_ref(),
                         focus: state.read(cx).num_field_focus_for("print-scale"),
@@ -345,15 +565,11 @@ pub(super) fn position_size(
         );
 
         let (width_mm, height_mm) = (preview.width_mm, preview.height_mm);
-        // The printed size at 100 % scale, already in the shown unit. `to_unit`
-        // is a pure scale, so a typed size divides by this basis to get the
-        // percentage back and needs no second conversion.
         let basis = (
-            to_unit(doc_w as f64 * preview.fit_mm, &unit),
-            to_unit(doc_h as f64 * preview.fit_mm, &unit),
+            to_unit(preview.ref_w_mm, &unit),
+            to_unit(preview.ref_h_mm, &unit),
         );
-        // The field seeds the one decimal it shows, so opening it does not type
-        // a longer number than the row can display.
+        // Seed one decimal so opening the field matches the row display.
         let width_typed = (to_unit(width_mm, &unit) * 10.0).round() / 10.0;
         let height_typed = (to_unit(height_mm, &unit) * 10.0).round() / 10.0;
         let width_label = String::from(t!("common.width"));

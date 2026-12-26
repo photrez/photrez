@@ -1,12 +1,12 @@
-use super::geometry::{placement, printable_rect};
+use super::geometry::{PlacementInput, placement, printable_rect};
 use super::{PaperSize, PrintCancellation, PrintError, PrintRequest};
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HANDLE, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DM_IN_BUFFER, DM_ORIENTATION, DM_OUT_BUFFER,
-    DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT,
-    DMPAPER_USER, DeleteDC, GetDeviceCaps, HDC, LOGPIXELSX, LOGPIXELSY, PHYSICALOFFSETX,
-    PHYSICALOFFSETY, SetBrushOrgEx, SetStretchBltMode, StretchDIBits,
+    BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DM_IN_BUFFER, DM_IN_PROMPT, DM_ORIENTATION,
+    DM_OUT_BUFFER, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DMORIENT_LANDSCAPE,
+    DMORIENT_PORTRAIT, DMPAPER_USER, DeleteDC, GetDeviceCaps, HDC, LOGPIXELSX, LOGPIXELSY,
+    PHYSICALOFFSETX, PHYSICALOFFSETY, SetBrushOrgEx, SetStretchBltMode, StretchDIBits,
 };
 use windows_sys::Win32::Graphics::Printing::{
     ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
@@ -78,14 +78,20 @@ pub(super) fn print_rgba(
             request.settings.margin_bottom_mm,
         ],
     )?;
-    let placement = placement(
-        request.width,
-        request.height,
+    let placement = placement(&PlacementInput {
+        source_width: request.width,
+        source_height: request.height,
         area,
-        request.settings.center_on_page,
-        request.settings.scale_to_fit,
-        request.settings.scale_percent,
-    )?;
+        dpi_x,
+        dpi_y,
+        hardware_offset_x: offset_x,
+        hardware_offset_y: offset_y,
+        center_on_page: request.settings.center_on_page,
+        left_offset_mm: request.settings.left_offset_mm,
+        top_offset_mm: request.settings.top_offset_mm,
+        scale_to_fit: request.settings.scale_to_fit,
+        scale_percent: request.settings.scale_percent,
+    })?;
 
     let mut bitmap: BITMAPINFO = unsafe { std::mem::zeroed() };
     bitmap.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -561,6 +567,30 @@ impl Drop for PrintDocument {
         }
         unsafe { DeleteDC(self.hdc) };
     }
+}
+
+pub(super) fn open_printer_properties(printer: &str) -> Result<(), PrintError> {
+    let mut printer_wide = wide_nul(printer);
+    let mut handle: HANDLE = 0;
+    let opened = unsafe { OpenPrinterW(printer_wide.as_mut_ptr(), &mut handle, std::ptr::null()) };
+    if opened == 0 || handle == 0 {
+        return Err(printer_error("Failed to open printer"));
+    }
+    let result = unsafe {
+        DocumentPropertiesW(
+            0,
+            handle,
+            printer_wide.as_mut_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            DM_IN_PROMPT,
+        )
+    };
+    unsafe { ClosePrinter(handle) };
+    if result < 0 {
+        return Err(printer_error("Failed to open printer properties"));
+    }
+    Ok(())
 }
 
 fn printer_error(context: &str) -> PrintError {

@@ -9,6 +9,7 @@ use super::*;
 pub(super) fn printer_setup(
     mut inspector: Div,
     state: &gpui_kit::Entity<crate::state::AppState>,
+    printer_setup_open: bool,
     printers: Vec<String>,
     print_error: Option<String>,
     printer: usize,
@@ -18,11 +19,30 @@ pub(super) fn printer_setup(
     num_field: Option<crate::state::NumFieldSession>,
     cx: &Context<crate::app::App>,
 ) -> Div {
-    inspector = inspector.child(header_row(
+    let setup_state = state.clone();
+    let setup_header = header_row(
         &String::from(t!("dialogs.print.printerSetup")),
         &String::from(t!("dialogs.print.systemSpooler")),
-        true,
-    ));
+        printer_setup_open,
+    )
+    .id("print-setup-header")
+    .test_support()
+    .on_click(
+        cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            setup_state.update(cx, |state, _| {
+                state.print.printer_setup_open = !state.print.printer_setup_open;
+                if !state.print.printer_setup_open {
+                    state.print.printer_open = false;
+                }
+            });
+            cx.notify();
+        }),
+    );
+    inspector = inspector.child(setup_header);
+    if !printer_setup_open {
+        return inspector;
+    }
 
     let printer_name = printers.get(printer).cloned().unwrap_or_default();
     let toggle_state = state.clone();
@@ -163,11 +183,7 @@ pub(super) fn printer_setup(
                     .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
                     .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        app.show_toast(
-                            "Printer properties are managed by the system".to_string(),
-                            crate::state::ToastSeverity::Info,
-                            cx,
-                        );
+                        app.open_printer_properties(cx);
                     }))
                     .child(String::from(t!("dialogs.print.printerProps"))),
             ),

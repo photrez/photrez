@@ -23,6 +23,8 @@ pub(crate) struct PrintSettings {
     pub(super) margin_top_mm: f64,
     pub(super) margin_bottom_mm: f64,
     pub(super) center_on_page: bool,
+    pub(super) left_offset_mm: f64,
+    pub(super) top_offset_mm: f64,
     pub(super) scale_to_fit: bool,
     pub(super) scale_percent: u32,
 }
@@ -41,6 +43,8 @@ impl Default for PrintSettings {
             margin_top_mm: 5.0,
             margin_bottom_mm: 5.0,
             center_on_page: true,
+            left_offset_mm: 5.0,
+            top_offset_mm: 5.0,
             scale_to_fit: true,
             scale_percent: 100,
         }
@@ -88,11 +92,20 @@ impl PrintSettings {
     }
 
     pub(crate) fn set_copies(&mut self, copies: u32) {
-        self.copies = copies.max(1);
+        self.copies = copies.clamp(1, 999);
     }
 
     pub(crate) fn set_selected_printer(&mut self, printer: Option<String>) {
         self.selected_printer = printer;
+    }
+
+    pub(crate) fn set_offsets(&mut self, left_mm: f64, top_mm: f64) {
+        if left_mm.is_finite() {
+            self.left_offset_mm = left_mm;
+        }
+        if top_mm.is_finite() {
+            self.top_offset_mm = top_mm;
+        }
     }
 
     /// Symmetric page margins plus the dialog's placement options.
@@ -109,7 +122,7 @@ impl PrintSettings {
         self.margin_bottom_mm = margins_mm;
         self.center_on_page = center_on_page;
         self.scale_to_fit = scale_to_fit;
-        self.scale_percent = scale_percent.clamp(10, 400);
+        self.scale_percent = scale_percent.clamp(1, 1000);
     }
 
     pub(super) fn validate(&self) -> Result<(), PrintError> {

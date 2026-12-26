@@ -96,6 +96,22 @@ impl PrintService {
         }
     }
 
+    /// Open the platform printer driver properties dialog.
+    pub(crate) fn open_printer_properties(&self, printer: &str) -> Result<(), PrintError> {
+        if printer.is_empty() || printer.contains('\0') {
+            return Err(PrintError::validation("Printer name is invalid"));
+        }
+        #[cfg(windows)]
+        {
+            windows::open_printer_properties(printer)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = printer;
+            Err(PrintError::UnsupportedPlatform)
+        }
+    }
+
     pub(crate) fn print_rgba(
         &self,
         request: &PrintRequest<'_>,
