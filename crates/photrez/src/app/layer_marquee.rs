@@ -97,35 +97,13 @@ impl App {
         cx.notify();
     }
 
-    /// Release: a sub-threshold press with nothing selected falls back to the locked Background, else deselects.
+    /// Release: a sub-threshold empty click deselects layers rather than selecting Background.
     pub(crate) fn finish_move_marquee(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.move_marquee.take() else {
             return;
         };
         if !session.exceeded && !session.additive {
-            let background_row = if session.initial_selection.is_empty() {
-                self.background_layer_id().and_then(|core_id| {
-                    self.state
-                        .read(cx)
-                        .layers
-                        .iter()
-                        .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
-                        .map(|row| row.id)
-                })
-            } else {
-                None
-            };
-            if let Some(row) = background_row {
-                self.state.update(cx, |state, _| {
-                    state.selected_layers = vec![row];
-                    state.selected_layer = row;
-                    state.multi_bounds = None;
-                });
-                self.project_layers(cx);
-                cx.notify();
-            } else {
-                self.deselect_all_layers(cx);
-            }
+            self.deselect_all_layers(cx);
         }
         self.sync_marquee_primary(cx);
     }

@@ -370,19 +370,8 @@ fn shape_bar_edits_the_selected_shape_layer(cx: &mut gpui_kit::TestAppContext) {
             );
         }
         content.update(cx, |app, cx| {
-            // The NumField commits live per keystroke, so "4" and "42" are
-            // separate core entries.
+            // Typing "42" + Enter commits as a single history entry.
             assert!(app.step_history(true, cx).expect("undo the 42"));
-            assert_eq!(
-                app.state_for_test()
-                    .read(cx)
-                    .selected_shape
-                    .as_ref()
-                    .map(|params| params.radius),
-                Some(4.0),
-                "undo steps back through the live radius commit"
-            );
-            assert!(app.step_history(true, cx).expect("undo the 4"));
             assert_eq!(
                 app.state_for_test()
                     .read(cx)
@@ -1018,7 +1007,7 @@ fn text_size_num_field_commits_live_and_escape_reverts(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).text_font_size,
-            9.0
+            72.0
         );
         window.press("escape", cx);
         assert_eq!(

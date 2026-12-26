@@ -190,10 +190,24 @@ pub(crate) fn selection_handle_at(
 }
 
 /// Resizes from the pointer delta in the selection's rotated frame, clamped to 1 px.
-fn moved_selection(drag: &SelectionMoveDrag) -> SelectionState {
+fn moved_selection(drag: &SelectionMoveDrag, doc_size: Option<(f64, f64)>) -> SelectionState {
+    let mut x = drag.selection.x + drag.current_doc.0 - drag.start_doc.0;
+    let mut y = drag.selection.y + drag.current_doc.1 - drag.start_doc.1;
+    if let Some((doc_w, doc_h)) = doc_size {
+        if doc_w > 1.0 {
+            let min_x = -(drag.selection.width - 1.0).max(0.0);
+            let max_x = (doc_w - 1.0).max(min_x);
+            x = x.clamp(min_x, max_x);
+        }
+        if doc_h > 1.0 {
+            let min_y = -(drag.selection.height - 1.0).max(0.0);
+            let max_y = (doc_h - 1.0).max(min_y);
+            y = y.clamp(min_y, max_y);
+        }
+    }
     SelectionState {
-        x: drag.selection.x + drag.current_doc.0 - drag.start_doc.0,
-        y: drag.selection.y + drag.current_doc.1 - drag.start_doc.1,
+        x,
+        y,
         ..drag.selection.clone()
     }
 }
@@ -285,6 +299,7 @@ impl App {
     }
 
     pub(super) fn selection_move_update(&mut self, point: (f64, f64), cx: &mut Context<Self>) {
+        let doc_size = self.active_document_size().ok();
         let Some(drag) = self.selection_move_drag.as_mut() else {
             return;
         };
@@ -292,7 +307,7 @@ impl App {
         drag.moved = drag.moved
             || (point.0 - drag.start_doc.0).abs() > 0.0
             || (point.1 - drag.start_doc.1).abs() > 0.0;
-        let next = moved_selection(drag);
+        let next = moved_selection(drag, doc_size);
         self.state.update(cx, |state, _| {
             state.selection_drag = Some(crate::state::SelectionDragPreview {
                 rect: [next.x, next.y, next.width, next.height],
@@ -322,7 +337,8 @@ impl App {
             cx.notify();
             return;
         }
-        let next = moved_selection(&drag);
+        let doc_size = self.active_document_size().ok();
+        let next = moved_selection(&drag, doc_size);
         if let Err(error) = self.apply_selection_command(
             photrez_core::protocol::Command::SetSelection { selection: next },
             cx,

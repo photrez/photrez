@@ -249,12 +249,17 @@ fn canvas_click_reselects_the_background_when_the_selection_is_empty(
             "the selection starts empty"
         );
 
-        // The top 1x1 layer misses this point; only the Background is under it.
+        // Empty click keeps selection deselected instead of selecting locked Background.
+        let _ = background;
         drag_doc(window, (2, 1), (1.5, 0.5), (1.5, 0.5), cx);
-        let (_, selected) = super::canvas_input::layer_rows(&content, cx);
-        assert_eq!(
-            selected, background,
-            "an empty selection falls back to the locked Background"
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .is_empty(),
+            "empty click keeps selection empty instead of selecting locked Background"
         );
     })
     .expect("test window remains open");

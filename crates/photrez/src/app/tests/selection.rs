@@ -190,6 +190,10 @@ fn shift_constrains_and_alt_centres_a_pixel_selection(cx: &mut gpui_kit::TestApp
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
                 position: edge,
+                modifiers: gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             }),
             cx,
@@ -292,6 +296,7 @@ fn ctrl_t_toggles_the_selection_transform_chrome(cx: &mut gpui_kit::TestAppConte
         );
 
         set_selection(&content, cx, 0.0, 0.0, 1.0, 1.0);
+        set_tool(&content, cx, ToolId::Selection, 1.0);
         window.render_frame(cx);
         window.press("ctrl-t", cx);
         window.render_frame(cx);

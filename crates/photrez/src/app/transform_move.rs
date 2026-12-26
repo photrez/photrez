@@ -1142,16 +1142,23 @@ impl App {
                     ..drag.start.clone()
                 }
             }
-            TransformMode::Resize(handle) => apply_resize_handle(
-                &drag.start,
-                drag.width,
-                drag.height,
-                handle,
-                doc.x - drag.start_doc.x,
-                doc.y - drag.start_doc.y,
-                shift,
-                alt,
-            ),
+            TransformMode::Resize(handle) => {
+                let keep_aspect = if self.state.read(cx).constrain_ratio {
+                    !shift
+                } else {
+                    shift
+                };
+                apply_resize_handle(
+                    &drag.start,
+                    drag.width,
+                    drag.height,
+                    handle,
+                    doc.x - drag.start_doc.x,
+                    doc.y - drag.start_doc.y,
+                    keep_aspect,
+                    alt,
+                )
+            }
             TransformMode::Rotate => {
                 let center = layer_center(&drag.start, drag.width, drag.height);
                 let rotation =
@@ -1467,7 +1474,34 @@ impl App {
                 scale_percent: 0.0,
                 snap: shift,
             }),
-            TransformMode::Resize(_) => None,
+            TransformMode::Resize(_) => {
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for (id, transform) in &previews {
+                    if let Some(member) = drag.members.iter().find(|member| &member.id == id) {
+                        let (x, y, w, h) = crate::app::transform_geometry::layer_aabb(
+                            transform,
+                            member.width,
+                            member.height,
+                        );
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x + w);
+                        max_y = max_y.max(y + h);
+                    }
+                }
+                (min_x.is_finite() && max_x.is_finite()).then(|| crate::state::HudInfo {
+                    mode: crate::state::HudMode::Resize,
+                    x: screen.0,
+                    y: screen.1,
+                    a: (max_x - min_x).max(0.0),
+                    b: (max_y - min_y).max(0.0),
+                    scale_percent: 0.0,
+                    snap: false,
+                })
+            }
         };
         if let Some(hud) = hud {
             self.state.update(cx, |state, _| state.hud = Some(hud));
@@ -1691,6 +1725,9 @@ impl App {
         if handle.is_corner() {
             let font_scale = ((scale_x + scale_y) / 2.0).max(0.01);
             data.font_size = (data.font_size * font_scale).clamp(1.0, 2000.0);
+            if data.stroke.width > 0.0 {
+                data.stroke.width = (data.stroke.width * font_scale).clamp(0.5, 200.0);
+            }
             if area {
                 data.box_width = (data.box_width * scale_x).max(1.0);
                 data.box_height = (data.box_height * scale_y).max(1.0);

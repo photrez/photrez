@@ -238,7 +238,10 @@ fn tool_button(
         .rounded(px(dim::TOOL_BTN_RADIUS))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
+            cx.listener(|app, _, _, cx| {
+                app.cancel_canvas_gesture(cx);
+                app.dismiss_tooltip_on_click(cx);
+            }),
         )
         .on_hover(on_hover);
     if enabled {

@@ -62,6 +62,10 @@ pub(crate) struct BrushAdjust {
 
 #[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
 #[action(namespace = photrez, no_json)]
+pub(crate) struct ToggleChromeAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
 pub(crate) struct ToggleSelectionShape;
 
 #[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
@@ -710,23 +714,48 @@ impl App {
                 (doc_w, doc_h),
                 self.active_camera(),
             )
-            && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
-            && (handle_tool == ToolId::Move || matches!(layer.layer_type, LayerType::Shape))
-            && crate::app::transform_geometry::layer_can_transform(&layer)
         {
             let zoom = self
                 .effective_camera()
                 .map(|camera| camera.zoom as f64)
                 .unwrap_or(1.0);
-            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
-            if let Some(handle) = crate::app::transform_geometry::detect_handle(
-                crate::app::transform_geometry::Point { x, y },
-                &layer.transform,
-                frame_w,
-                frame_h,
-                zoom,
-            ) {
-                return cursor_for_rotated_handle(handle, layer.transform.rotation);
+            if handle_tool == ToolId::Move
+                && self.state.read(cx).selected_layers.len() > 1
+                && let Some(bounds) = self.state.read(cx).multi_bounds
+            {
+                let group_transform = photrez_core::document::content::Transform2D {
+                    x: bounds.0,
+                    y: bounds.1,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                };
+                if let Some(handle) = crate::app::transform_geometry::detect_handle(
+                    crate::app::transform_geometry::Point { x, y },
+                    &group_transform,
+                    bounds.2,
+                    bounds.3,
+                    zoom,
+                ) {
+                    return cursor_for_rotated_handle(handle, 0.0);
+                }
+            }
+            if let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+                && (handle_tool == ToolId::Move || matches!(layer.layer_type, LayerType::Shape))
+                && crate::app::transform_geometry::layer_can_transform(&layer)
+            {
+                let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+                if let Some(handle) = crate::app::transform_geometry::detect_handle(
+                    crate::app::transform_geometry::Point { x, y },
+                    &layer.transform,
+                    frame_w,
+                    frame_h,
+                    zoom,
+                ) {
+                    return cursor_for_rotated_handle(handle, layer.transform.rotation);
+                }
             }
         }
         let selected = self.selected_layer(cx).ok();

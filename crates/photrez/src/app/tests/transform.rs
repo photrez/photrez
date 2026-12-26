@@ -1993,3 +1993,89 @@ fn multi_select_arrow_nudge_moves_unlocked_layers_in_one_undo(cx: &mut gpui_kit:
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn move_empty_click_never_selects_background(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("new doc");
+            app.deselect_all_layers(cx);
+            assert!(app.state_for_test().read(cx).selected_layers.is_empty());
+            app.begin_move_marquee((10.0, 10.0), (10.0, 10.0), false, cx);
+            app.finish_move_marquee(cx);
+            assert!(
+                app.state_for_test().read(cx).selected_layers.is_empty(),
+                "empty click must not select locked Background"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn text_reedit_selects_all_and_preserves_custom_name(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("new doc");
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            let data = photrez_core::document::layer_params::TextData {
+                content: "Hello world".to_string(),
+                ..photrez_core::document::layer_params::TextData::default()
+            };
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::AddLayer {
+                    id: "txt-1".to_string(),
+                    name: "My Custom Title".to_string(),
+                    width: 100.0,
+                    height: 30.0,
+                    index: 0,
+                    x: Some(10.0),
+                    y: Some(10.0),
+                    layer_type: Some(photrez_core::document::content::LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(data.clone()),
+                },
+                true,
+                cx,
+            )
+            .expect("add custom text layer");
+            app.begin_text_edit_existing_selected("txt-1".to_string(), 10.0, 10.0, data, cx);
+            let session = app
+                .state_for_test()
+                .read(cx)
+                .text_edit
+                .clone()
+                .expect("session");
+            assert_eq!(
+                session.selection_anchor,
+                Some(0),
+                "re-editing text must auto-select all"
+            );
+            app.state_for_test().update(cx, |state, _| {
+                if let Some(edit) = state.text_edit.as_mut() {
+                    edit.content = "Updated copy".to_string();
+                }
+            });
+            app.commit_text_edit(cx).expect("commit text");
+            let snapshot = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            let layer = snapshot.layers.iter().find(|l| l.id == "txt-1").unwrap();
+            assert_eq!(
+                layer.name, "My Custom Title",
+                "re-editing must not overwrite custom layer name"
+            );
+        });
+    })
+    .expect("test window remains open");
+}

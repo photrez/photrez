@@ -413,20 +413,30 @@ impl App {
             return;
         }
         if event.click_count >= 2
-            && matches!(tool, ToolId::Move | ToolId::Selection)
+            && !matches!(tool, ToolId::Brush | ToolId::Eraser | ToolId::Crop)
             && let Some(core_id) = self.layer_hit_at(x, y)
             && let Some(layer) = self.text_layer_for_edit(&core_id)
             && let Some(text_data) = layer.text_data.clone()
         {
             self.move_auto_select_click(x, y, false, cx);
             self.select_canvas_tool(ToolId::Text, cx);
-            self.begin_text_edit_existing(
+            self.begin_text_edit_existing_selected(
                 layer.id.clone(),
                 layer.transform.x,
                 layer.transform.y,
                 text_data,
                 cx,
             );
+            return;
+        }
+        if event.click_count >= 2
+            && !matches!(
+                tool,
+                ToolId::Brush | ToolId::Eraser | ToolId::Crop | ToolId::Text
+            )
+            && self.layer_hit_at(x, y).is_none()
+        {
+            self.fit_to_screen(cx);
             return;
         }
         if tool == ToolId::Crop
@@ -625,6 +635,7 @@ impl App {
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
                 self.selection_move_update(point, cx);
             }
+            self.track_edge_scroll(event.position, cx);
             return;
         }
         if self.selection_resize_drag.is_some() {
@@ -632,6 +643,7 @@ impl App {
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
                 self.selection_resize_update(point, cx);
             }
+            self.track_edge_scroll(event.position, cx);
             return;
         }
         if self.selection_rotation_drag.is_some() {
@@ -650,6 +662,7 @@ impl App {
                     cx,
                 );
             }
+            self.track_edge_scroll(event.position, cx);
             return;
         }
         if let Some(adjust) = self.brush_adjust {
@@ -698,6 +711,7 @@ impl App {
                 window,
                 cx,
             );
+            self.track_edge_scroll(event.position, cx);
             return;
         }
         if let Some(drag) = self.crop_drag.clone() {
@@ -817,7 +831,7 @@ impl App {
         if let Some(pending) = self.pending_gesture.as_mut() {
             pending.last = (x, y);
             pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
-            if pending.tool == ToolId::Shape {
+            if matches!(pending.tool, ToolId::Shape | ToolId::Selection) {
                 pending.shift = event.modifiers.shift;
                 pending.alt = event.modifiers.alt;
             }
@@ -1072,7 +1086,7 @@ impl App {
         let shape_changed = self
             .pending_gesture
             .as_mut()
-            .filter(|pending| pending.tool == ToolId::Shape)
+            .filter(|pending| matches!(pending.tool, ToolId::Shape | ToolId::Selection))
             .is_some_and(|pending| {
                 let changed = pending.shift != modifiers.shift || pending.alt != modifiers.alt;
                 pending.shift = modifiers.shift;
@@ -1429,7 +1443,7 @@ impl App {
                 }
             } else {
                 pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
-                if pending.tool == ToolId::Shape {
+                if matches!(pending.tool, ToolId::Shape | ToolId::Selection) {
                     pending.shift = event.modifiers.shift;
                     pending.alt = event.modifiers.alt;
                 }
@@ -1458,24 +1472,8 @@ impl App {
             }
         }
         if let Some(pending) = self.pending_gesture.take() {
-            // A release outside the surface must not apply the old gesture.
-            if inside_surface {
-                self.finish_pointer_gesture(pending, cx);
-            } else {
-                self.clear_shape_preview();
-                self.snap_guides.clear();
-                self.state.update(cx, |state, _| {
-                    state.selection_drag = None;
-                    state.gradient_badge = None;
-                    if pending.tool == ToolId::Crop {
-                        state.crop.hidden_preview = None;
-                        if let Some(snapshot) = pending.crop_start {
-                            crate::app::crop::restore_crop_snapshot(state, snapshot);
-                        }
-                    }
-                });
-                cx.notify();
-            }
+            let _ = inside_surface;
+            self.finish_pointer_gesture(pending, cx);
             return;
         }
         if self.input.has_active_brush() {

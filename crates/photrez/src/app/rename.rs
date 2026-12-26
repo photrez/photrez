@@ -151,7 +151,9 @@ impl App {
         };
         let name = session.edit.as_str().trim().to_string();
         if name.is_empty() {
-            return Err("the layer name cannot be empty".to_string());
+            self.state.update(cx, |state, _| state.rename_layer = None);
+            cx.notify();
+            return Ok(());
         }
         let doc_id = self.active_doc_id()?;
         let unchanged = self

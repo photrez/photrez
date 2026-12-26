@@ -23,6 +23,17 @@ fn smoothstep(t: f32) -> f32 {
 }
 
 impl App {
+    fn has_active_edge_scroll_drag(&self) -> bool {
+        self.input.has_active_brush()
+            || self.pending_gesture.is_some()
+            || self.transform_drag.is_some()
+            || self.group_transform_drag.is_some()
+            || self.move_marquee.is_some()
+            || self.crop_drag.is_some()
+            || self.selection_move_drag.is_some()
+            || self.selection_resize_drag.is_some()
+    }
+
     /// Called on every move while a drag is live: refresh the edge cursor and
     /// start the loop when the pointer enters a zone.
     pub(crate) fn track_edge_scroll(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -37,8 +48,7 @@ impl App {
                 ToolId::Brush | ToolId::Eraser | ToolId::Move | ToolId::Selection | ToolId::Crop
             )
         };
-        let dragging =
-            generating_tool && (self.input.has_active_brush() || self.pending_gesture.is_some());
+        let dragging = generating_tool && self.has_active_edge_scroll_drag();
         if !dragging || !self.in_edge_zone(position) {
             return;
         }
@@ -121,7 +131,7 @@ impl App {
             self.edge_scroll_active = false;
             return false;
         };
-        let dragging = self.input.has_active_brush() || self.pending_gesture.is_some();
+        let dragging = self.has_active_edge_scroll_drag();
         let Some(bounds) = self.canvas_bounds.get() else {
             self.edge_scroll_active = false;
             return false;

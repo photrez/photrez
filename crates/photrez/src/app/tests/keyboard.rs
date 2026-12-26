@@ -567,3 +567,149 @@ fn num_field_up_down_stepping_applies_live_with_shift_and_fine_fields(
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn rename_empty_cancels_cleanly_and_ctrl_a_home_end_work(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            let core_id = app.selected_layer(cx).unwrap().1.id;
+            app.begin_rename_layer(core_id, window, cx);
+        });
+        window.render_frame(cx);
+        // Empty name must cancel safely instead of trapping in rename mode.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                if let Some(rename) = state.rename_layer.as_mut() {
+                    rename.edit.set_text_end(String::new());
+                }
+            });
+            app.commit_rename_layer(cx)
+                .expect("empty rename must cancel safely");
+        });
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .rename_layer
+                .is_none(),
+            "rename_layer must close when committed empty"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn num_field_typing_commits_once_on_enter_and_escape_adds_no_history(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let doc_id = content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            app.active_tab_id_for_test().expect("doc id")
+        });
+        window.render_frame(cx);
+        let cursor_before = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        content.update(cx, |app, cx| {
+            app.begin_num_field("prop-x", 0.0, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("1", cx);
+        window.press("2", cx);
+        window.press("0", cx);
+        window.render_frame(cx);
+        let cursor_mid = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        assert_eq!(
+            cursor_mid, cursor_before,
+            "typing digits must not pollute history before Enter/Blur"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let cursor_after_esc = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        assert_eq!(
+            cursor_after_esc, cursor_before,
+            "Escape after typing must add zero history entries"
+        );
+
+        content.update(cx, |app, cx| {
+            app.begin_num_field("prop-x", 0.0, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("4", cx);
+        window.press("2", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let cursor_after_enter = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        assert_eq!(
+            cursor_after_enter,
+            cursor_before + 1,
+            "Enter must commit exactly 1 history entry"
+        );
+        assert_eq!(
+            content.read(cx).transform_readout(cx).expect("readout").x,
+            42.0
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn selection_escape_deselects_and_chrome_toggle_works(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("new doc");
+            app.select_canvas_tool(ToolId::Selection, cx);
+            app.select_all(cx).expect("select all");
+        });
+        window.render_frame(cx);
+        assert!(content.read(cx).committed_selection().is_some());
+        content.update(cx, |app, cx| {
+            app.cancel_canvas_gesture_action(&crate::app::canvas_input::CancelCanvasGesture, cx);
+        });
+        assert!(
+            content.read(cx).committed_selection().is_none(),
+            "Escape in Selection tool must deselect active selection"
+        );
+    })
+    .expect("test window remains open");
+}

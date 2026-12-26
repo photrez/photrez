@@ -167,6 +167,12 @@ impl App {
     }
 
     pub(crate) fn deselect_action(&mut self, _: &DeselectAction, cx: &mut Context<Self>) {
+        if !self.pixel_selection_present()
+            && self.state.read(cx).active_tool == crate::state::ToolId::Move
+        {
+            self.deselect_all_layers(cx);
+            return;
+        }
         let result = self.deselect(cx);
         self.run_selection_action(result, cx);
     }
@@ -180,20 +186,25 @@ impl App {
         self.run_selection_action(result, cx);
     }
 
-    /// Ctrl+T: toggle the handles/rotate-pin transform mode. Needs the Selection
-    /// tool and a committed selection; deselect, invert, Escape, and a tool
-    /// switch clear it.
+    /// Ctrl+T: toggle selection transform handles in Selection tool, or switch to Move with transform controls.
     pub(crate) fn toggle_selection_edit_mode_action(
         &mut self,
         _: &ToggleSelectionEditModeAction,
         cx: &mut Context<Self>,
     ) {
-        if self.state.read(cx).active_tool != crate::state::ToolId::Selection
-            || !self.pixel_selection_present()
+        if self.state.read(cx).active_tool == crate::state::ToolId::Selection
+            && self.pixel_selection_present()
         {
+            self.selection_edit_mode = !self.selection_edit_mode;
+            cx.notify();
             return;
         }
-        self.selection_edit_mode = !self.selection_edit_mode;
+        if self.active_document.is_none() {
+            return;
+        }
+        self.select_canvas_tool(crate::state::ToolId::Move, cx);
+        self.state
+            .update(cx, |state, _| state.show_transform_controls = true);
         cx.notify();
     }
 
