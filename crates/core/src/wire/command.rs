@@ -32,6 +32,14 @@ pub struct TransformLayerEntry {
 /// rasterize time (`RasterizeLayer`). The host owns rendering (the same
 /// rasterizers the compositor uses); the engine owns the metadata flip and
 /// the pixel store consumes the buffer right after the command applies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MergeBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RasterizePixels {
     pub width: f64,
@@ -232,6 +240,7 @@ pub enum Command {
     MergeDown {
         id: String,
         merged_id: String,
+        bounds: Option<MergeBounds>,
     },
     // Merge multiple selected layers into one raster node at the highest stack
     // position among them. Blend mode is always Normal; locked when ANY selected
@@ -239,6 +248,7 @@ pub enum Command {
     MergeSelected {
         ids: Vec<String>,
         merged_id: String,
+        bounds: Option<MergeBounds>,
     },
     // Flatten every layer into a single Background node (bottom flag + position/
     // rotation locks). Document dims come from the seeded document size (absent

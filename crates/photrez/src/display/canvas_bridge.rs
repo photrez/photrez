@@ -536,7 +536,7 @@ fn canvas_element_inner(
                 camera,
             )
         },
-        move |bounds, placement, window, _cx| {
+        move |bounds, placement, window, cx| {
             let Some((x, y, w, h)) = placement else {
                 return;
             };
@@ -851,51 +851,27 @@ fn canvas_element_inner(
                     guide_mask.bounds = bounds;
                     window.with_content_mask(Some(guide_mask), |window| {
                         let guide_color = hsla(color::BRAND.h, color::BRAND.s, color::BRAND.l, 0.9);
-                        for (vertical, position) in &overlay.guides {
-                            let points = if *vertical {
-                                [
-                                    doc_point_to_window(
-                                        page_x,
-                                        page_y,
-                                        w,
-                                        h,
-                                        doc_w,
-                                        doc_h,
-                                        [*position, -10_000.0],
-                                    ),
-                                    doc_point_to_window(
-                                        page_x,
-                                        page_y,
-                                        w,
-                                        h,
-                                        doc_w,
-                                        doc_h,
-                                        [*position, 10_000.0],
-                                    ),
-                                ]
-                            } else {
-                                [
-                                    doc_point_to_window(
-                                        page_x,
-                                        page_y,
-                                        w,
-                                        h,
-                                        doc_w,
-                                        doc_h,
-                                        [-10_000.0, *position],
-                                    ),
-                                    doc_point_to_window(
-                                        page_x,
-                                        page_y,
-                                        w,
-                                        h,
-                                        doc_w,
-                                        doc_h,
-                                        [10_000.0, *position],
-                                    ),
-                                ]
-                            };
-                            let [Some(from), Some(to)] = points else {
+                        for guide in &overlay.guides {
+                            let [Some(from), Some(to)] = [
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    [guide.x1, guide.y1],
+                                ),
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    [guide.x2, guide.y2],
+                                ),
+                            ] else {
                                 continue;
                             };
                             painted_dashed_line(
@@ -911,44 +887,14 @@ fn canvas_element_inner(
                         }
                     });
                 } else {
-                    for (vertical, position) in &overlay.guides {
-                        let guide_color = hsla(0.09, 0.9, 0.55, 0.9);
-                        if *vertical {
-                            if let Some(origin) = doc_point_to_window(
-                                page_x,
-                                page_y,
-                                w,
-                                h,
-                                doc_w,
-                                doc_h,
-                                [*position, 0.0],
-                            ) {
-                                window.paint_quad(fill(
-                                    Bounds {
-                                        origin,
-                                        size: size(px(1.), px(h)),
-                                    },
-                                    guide_color,
-                                ));
-                            }
-                        } else if let Some(origin) = doc_point_to_window(
-                            page_x,
-                            page_y,
-                            w,
-                            h,
-                            doc_w,
-                            doc_h,
-                            [0.0, *position],
-                        ) {
-                            window.paint_quad(fill(
-                                Bounds {
-                                    origin,
-                                    size: size(px(w), px(1.)),
-                                },
-                                guide_color,
-                            ));
-                        }
-                    }
+                    painted_smart_guides(
+                        window,
+                        cx,
+                        bounds,
+                        (page_x, page_y, w, h),
+                        (doc_w, doc_h),
+                        &overlay.guides,
+                    );
                 }
                 if let Some(corners) = overlay.hover_highlight {
                     let points: Vec<Option<Point<Pixels>>> = corners

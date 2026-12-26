@@ -399,14 +399,25 @@ impl App {
         content: PtzDocumentContent,
         layers: Vec<PtzLayer>,
         new_id: String,
-        command: Command,
+        mut command: Command,
         select: Option<bool>,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let should_trim = matches!(
+            command,
+            Command::MergeDown { .. } | Command::MergeSelected { .. }
+        );
         let area = content.width.max(0.0) * content.height.max(0.0);
         if area < HEAVY_PIXELS as f64 {
             let composite = self.composite_layers(doc_id, &content, layers)?;
+            let composite = if should_trim {
+                let (trimmed, tight) = trim_composite_to_tight_bounds(composite);
+                set_merge_bounds(&mut command, tight);
+                trimmed
+            } else {
+                composite
+            };
             return self.commit_new_layer(
                 doc_id,
                 &new_id,
@@ -430,12 +441,19 @@ impl App {
         cx.spawn(async move |this, cx| {
             let composite = cx
                 .background_spawn(async move {
-                    photrez_core::render::compositor::composite_layers_with_font_data(
-                        &subset,
-                        &input,
-                        Some(crate::INTER),
-                    )
-                    .ok()
+                    let composited =
+                        photrez_core::render::compositor::composite_layers_with_font_data(
+                            &subset,
+                            &input,
+                            Some(crate::INTER),
+                        )
+                        .ok()?;
+                    if should_trim {
+                        let (trimmed, tight) = trim_composite_to_tight_bounds(composited);
+                        Some((trimmed, Some(tight)))
+                    } else {
+                        Some((composited, None))
+                    }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -455,17 +473,23 @@ impl App {
         doc_id: &str,
         version: u64,
         new_id: &str,
-        command: Command,
+        mut command: Command,
         select: Option<bool>,
-        composite: Option<photrez_core::render::compositor::CompositedRgba>,
+        composite: Option<(
+            photrez_core::render::compositor::CompositedRgba,
+            Option<photrez_core::protocol::MergeBounds>,
+        )>,
         cx: &mut Context<Self>,
     ) {
         if !self.take_heavy_op(generation, cx) {
             return;
         }
-        let Some(composite) = composite else {
+        let Some((composite, tight_bounds)) = composite else {
             return;
         };
+        if let Some(tight) = tight_bounds {
+            set_merge_bounds(&mut command, tight);
+        }
         if self
             .active_document
             .as_ref()
@@ -493,6 +517,78 @@ impl App {
         }
         cx.notify();
     }
+}
+
+fn set_merge_bounds(command: &mut Command, tight: photrez_core::protocol::MergeBounds) {
+    match command {
+        Command::MergeDown { bounds, .. } | Command::MergeSelected { bounds, .. } => {
+            *bounds = Some(tight);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn trim_composite_to_tight_bounds(
+    composite: photrez_core::render::compositor::CompositedRgba,
+) -> (
+    photrez_core::render::compositor::CompositedRgba,
+    photrez_core::protocol::MergeBounds,
+) {
+    let width = composite.width as usize;
+    let height = composite.height as usize;
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..height {
+        let row_offset = y * width * 4;
+        for x in 0..width {
+            if composite.pixels[row_offset + x * 4 + 3] != 0 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !found {
+        return (
+            photrez_core::render::compositor::CompositedRgba {
+                width: 1,
+                height: 1,
+                pixels: vec![0, 0, 0, 0],
+            },
+            photrez_core::protocol::MergeBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+        );
+    }
+    let trim_w = max_x - min_x + 1;
+    let trim_h = max_y - min_y + 1;
+    let mut trimmed = vec![0u8; trim_w * trim_h * 4];
+    for row in 0..trim_h {
+        let src = ((min_y + row) * width + min_x) * 4;
+        let dst = row * trim_w * 4;
+        trimmed[dst..dst + trim_w * 4].copy_from_slice(&composite.pixels[src..src + trim_w * 4]);
+    }
+    (
+        photrez_core::render::compositor::CompositedRgba {
+            width: trim_w as u32,
+            height: trim_h as u32,
+            pixels: trimmed,
+        },
+        photrez_core::protocol::MergeBounds {
+            x: min_x as f64,
+            y: min_y as f64,
+            width: trim_w as f64,
+            height: trim_h as f64,
+        },
+    )
 }
 
 #[cfg(test)]

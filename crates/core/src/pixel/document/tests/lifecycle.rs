@@ -38,9 +38,12 @@ fn history_report(r: &crate::pixel::Document) -> (usize, usize, Vec<String>) {
         .history
         .entries
         .iter()
-        .filter_map(|e| match &e.payload {
-            crate::engine::history::EntryPayload::Pixel { layer_id, .. } => Some(layer_id.clone()),
-            crate::engine::history::EntryPayload::Native { .. } => None,
+        .flat_map(|e| match &e.payload {
+            crate::engine::history::EntryPayload::Pixel { layer_id, .. } => vec![layer_id.clone()],
+            crate::engine::history::EntryPayload::MultiPixel { deltas } => {
+                deltas.iter().map(|d| d.layer_id.clone()).collect()
+            }
+            crate::engine::history::EntryPayload::Native { .. } => Vec::new(),
         })
         .collect();
     affected.sort();

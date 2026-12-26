@@ -2,7 +2,7 @@
 //! through core commands and the pixel store, never a second document state.
 //! The clipboard is an in-memory image buffer, not the OS clipboard.
 
-use gpui_kit::Context;
+use gpui_kit::{AppContext, Context};
 use photrez_core::document::content::{
     LayerType, PtzLayer, SelectionShape, SelectionState, Transform2D,
 };
@@ -197,10 +197,12 @@ impl App {
         cx.notify();
     }
 
-    /// Cut/copy need a committed pixel selection and a layer that owns pixels;
-    /// enforced here so shortcuts cannot bypass disabled menu rows.
-    fn copy_cut_enabled(&self, cx: &Context<Self>) -> bool {
-        self.pixel_selection_present() && self.active_layer_has_bitmap(cx)
+    /// Cut/copy need a selection plus a bitmap layer or multi-selection.
+    pub(crate) fn copy_cut_enabled(&self, cx: &Context<Self>) -> bool {
+        if !self.pixel_selection_present() {
+            return false;
+        }
+        self.selected_core_ids(cx).len() > 1 || self.active_layer_has_bitmap(cx)
     }
 
     pub(crate) fn copy_selection_action(
@@ -464,6 +466,15 @@ impl App {
             || min_x >= doc_w
             || min_y >= doc_h
         {
+            if selection.inverted == Some(true) {
+                return Ok(SelectionMask {
+                    x0: 0,
+                    y0: 0,
+                    x1: width.max(1),
+                    y1: height.max(1),
+                    coverage: SelectionCoverage::new(transform, layer_w, layer_h, selection),
+                });
+            }
             return Err("the selection is empty".to_string());
         }
         let x0 = min_x.floor().clamp(0.0, doc_w - 1.0) as u32;
@@ -483,6 +494,10 @@ impl App {
     }
 
     pub(crate) fn copy_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let selected_ids = self.selected_core_ids(cx);
+        if selected_ids.len() > 1 {
+            return self.copy_multi_selection(&selected_ids, cx);
+        }
         let SelectionTarget {
             canonical, mask, ..
         } = self.selection_target(true, cx)?;
@@ -540,6 +555,137 @@ impl App {
         Ok(())
     }
 
+    fn copy_multi_selection(
+        &mut self,
+        selected_ids: &[String],
+        _cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (doc_id, selection) = self.selection_state()?;
+        let content = self
+            .sessions
+            .get(&doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?
+            .loaded_document()
+            .content_snapshot()
+            .to_ptz_content();
+        let mut selected_layers: Vec<photrez_core::document::content::PtzLayer> = content
+            .layers
+            .iter()
+            .filter(|layer| selected_ids.contains(&layer.id))
+            .cloned()
+            .collect();
+        if selected_layers.is_empty() {
+            return Err("no selected layers to copy".to_string());
+        }
+        let mut comp_content = content;
+        let mut comp_selection = selection;
+        if comp_selection.inverted != Some(true) {
+            let corners = rotated_rect_corners(
+                comp_selection.x,
+                comp_selection.y,
+                comp_selection.width,
+                comp_selection.height,
+                comp_selection.angle,
+            );
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for corner in corners {
+                min_x = min_x.min(corner.x);
+                min_y = min_y.min(corner.y);
+                max_x = max_x.max(corner.x);
+                max_y = max_y.max(corner.y);
+            }
+            if min_x.is_finite()
+                && min_y.is_finite()
+                && max_x.is_finite()
+                && max_y.is_finite()
+                && (min_x < 0.0
+                    || min_y < 0.0
+                    || max_x > comp_content.width
+                    || max_y > comp_content.height)
+            {
+                let offset_x = min_x.floor();
+                let offset_y = min_y.floor();
+                let box_w = (max_x.ceil() - offset_x).clamp(1.0, 16_384.0);
+                let box_h = (max_y.ceil() - offset_y).clamp(1.0, 16_384.0);
+                for layer in &mut selected_layers {
+                    layer.transform.x -= offset_x;
+                    layer.transform.y -= offset_y;
+                }
+                comp_selection.x -= offset_x;
+                comp_selection.y -= offset_y;
+                comp_content.width = box_w;
+                comp_content.height = box_h;
+            }
+        }
+        let composite = self.composite_layers(&doc_id, &comp_content, selected_layers)?;
+        let identity = photrez_core::document::content::Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let mask = Self::selection_mask(
+            &identity,
+            f64::from(composite.width),
+            f64::from(composite.height),
+            composite.width,
+            composite.height,
+            &comp_selection,
+        )?;
+        let comp_w = composite.width as usize;
+        let comp_h = composite.height as usize;
+        let (x0, y0, x1, y1) = mask.window(composite.width, composite.height);
+        let crop_w = (x1 - x0) as usize;
+        let crop_h = (y1 - y0) as usize;
+        let mut crop = vec![0u8; crop_w * crop_h * 4];
+        let any = photrez_core::raster::parallel::map_row_bands(
+            &mut crop,
+            crop_w * 4,
+            |first_row, band| {
+                let mut any = false;
+                for (row, row_data) in band.chunks_mut(crop_w * 4).enumerate() {
+                    let dy = y0 as usize + first_row + row;
+                    if dy >= comp_h {
+                        continue;
+                    }
+                    for col in 0..crop_w {
+                        let dx = x0 as usize + col;
+                        if dx >= comp_w || !mask.covers(dx as u32, dy as u32) {
+                            continue;
+                        }
+                        let src = (dy * comp_w + dx) * 4;
+                        let dst = col * 4;
+                        row_data[dst..dst + 4].copy_from_slice(&composite.pixels[src..src + 4]);
+                        if composite.pixels[src + 3] != 0 {
+                            any = true;
+                        }
+                    }
+                }
+                any
+            },
+        );
+        if !any.into_iter().any(|hit| hit) {
+            return Err("the selection contains no pixels".to_string());
+        }
+        let (clip_w, clip_h, pixels) = if mask.coverage.inverted() || mask.coverage.ellipse() {
+            (crop_w as u32, crop_h as u32, crop)
+        } else {
+            trim_transparent(crop_w, crop_h, &crop)
+        };
+        self.clipboard = Some(ClipboardImage {
+            width: clip_w,
+            height: clip_h,
+            pixels,
+        });
+        Ok(())
+    }
+
     /// Cut the selected pixels: copy, then clear them in one history entry.
     pub(crate) fn cut_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         self.copy_selection(cx)?;
@@ -552,6 +698,10 @@ impl App {
     }
 
     fn clear_selection_pixels(&mut self, cut: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let selected_ids = self.selected_core_ids(cx);
+        if selected_ids.len() > 1 {
+            return self.clear_multi_selection_pixels(cut, &selected_ids, cx);
+        }
         // Read the fill colour and selection identity before the target borrow.
         let background = self.state.read(cx).bg_color;
         let selection = self
@@ -669,6 +819,299 @@ impl App {
                 .loaded_document_mut()
                 .document
                 .set_history_label(if cut { "Cut" } else { "Delete Selection" });
+        }
+        self.refresh_after_edit(cx)?;
+        self.refresh_layer_thumbs(&doc_id);
+        Ok(())
+    }
+
+    fn clear_multi_selection_pixels(
+        &mut self,
+        cut: bool,
+        selected_ids: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let background = self.state.read(cx).bg_color;
+        let (doc_id, selection) = self.selection_state()?;
+        let selection_fp = super::heavy_ops::selection_fingerprint(Some(&selection));
+        let label = if cut { "Cut" } else { "Delete Selection" };
+
+        struct MultiClearTarget {
+            layer_id: String,
+            width: u32,
+            height: u32,
+            state: std::sync::Arc<photrez_core::raster::state_node::StateNode>,
+            transform: photrez_core::document::content::Transform2D,
+            mask: SelectionMask,
+            replacement: [u8; 4],
+        }
+
+        let mut targets = Vec::new();
+        let mut hidden_count = 0usize;
+        let mut locked_count = 0usize;
+        let mut transparency_locked_count = 0usize;
+        let mut non_raster_count = 0usize;
+        let mut non_intersecting_count = 0usize;
+
+        {
+            let session = self
+                .sessions
+                .get(&doc_id)
+                .ok_or_else(|| "active session is missing".to_string())?;
+            let loaded = session.loaded_document();
+            let content = loaded.content_snapshot();
+            for layer in content
+                .layers
+                .iter()
+                .filter(|layer| selected_ids.contains(&layer.id))
+            {
+                if cut && !layer.visible {
+                    hidden_count += 1;
+                    continue;
+                }
+                if layer.locked {
+                    locked_count += 1;
+                    continue;
+                }
+                if layer.lock_transparency == Some(true) {
+                    transparency_locked_count += 1;
+                    continue;
+                }
+                if layer.layer_type != photrez_core::document::content::LayerType::Raster {
+                    non_raster_count += 1;
+                    continue;
+                }
+                let Some(canonical) = loaded.document.get_layer(&layer.id) else {
+                    non_raster_count += 1;
+                    continue;
+                };
+                let Ok(mask) = Self::selection_mask(
+                    &layer.transform,
+                    layer.width,
+                    layer.height,
+                    canonical.width,
+                    canonical.height,
+                    &selection,
+                ) else {
+                    non_intersecting_count += 1;
+                    continue;
+                };
+                let replacement = if layer.is_background == Some(true) {
+                    [background[0], background[1], background[2], 255]
+                } else {
+                    [0, 0, 0, 0]
+                };
+                targets.push(MultiClearTarget {
+                    layer_id: layer.id.clone(),
+                    width: canonical.width,
+                    height: canonical.height,
+                    state: canonical.current_state(),
+                    transform: layer.transform.clone(),
+                    mask,
+                    replacement,
+                });
+            }
+        }
+
+        if targets.is_empty() {
+            if hidden_count > 0
+                && locked_count == 0
+                && transparency_locked_count == 0
+                && non_raster_count == 0
+                && non_intersecting_count == 0
+            {
+                return Err("selected layers are hidden".to_string());
+            }
+            if locked_count > 0
+                && transparency_locked_count == 0
+                && non_raster_count == 0
+                && non_intersecting_count == 0
+            {
+                return Err("selected layers are locked".to_string());
+            }
+            if transparency_locked_count > 0 && non_raster_count == 0 && non_intersecting_count == 0
+            {
+                return Err(crate::i18n::t("status.toolTips.transparencyProtected"));
+            }
+            if non_raster_count > 0 && non_intersecting_count == 0 {
+                return Err("selected layers have no editable raster pixels".to_string());
+            }
+            if non_intersecting_count > 0 {
+                return Err("no selected layers intersect the selection".to_string());
+            }
+            return Err("no editable selected layers intersect the selection".to_string());
+        }
+
+        let is_heavy = targets.iter().any(|target| {
+            u64::from(target.width) * u64::from(target.height) >= super::heavy_ops::HEAVY_PIXELS
+        });
+
+        let compute_writes =
+            |targets: &[MultiClearTarget]| -> Vec<photrez_core::pixel::LayerRegionWrite> {
+                let mut writes = Vec::new();
+                for target in targets {
+                    let (x0, y0, x1, y1) = target.mask.window(target.width, target.height);
+                    let region_w = (x1 - x0) as usize;
+                    let region_h = (y1 - y0) as usize;
+                    let mut pixels = target.state.grid.read_region(x0, y0, x1 - x0, y1 - y0);
+                    let changed = photrez_core::raster::parallel::map_row_bands(
+                        &mut pixels,
+                        region_w * 4,
+                        |first_row, band| {
+                            let mut changed = false;
+                            for (row, row_data) in band.chunks_mut(region_w * 4).enumerate() {
+                                let gy = y0 + (first_row + row) as u32;
+                                for col in 0..region_w {
+                                    let gx = x0 + col as u32;
+                                    if !target.mask.covers(gx, gy) {
+                                        continue;
+                                    }
+                                    let index = col * 4;
+                                    if row_data[index..index + 4] != target.replacement {
+                                        row_data[index..index + 4]
+                                            .copy_from_slice(&target.replacement);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            changed
+                        },
+                    );
+                    if changed.into_iter().any(|hit| hit) {
+                        writes.push(photrez_core::pixel::LayerRegionWrite {
+                            layer_id: target.layer_id.clone(),
+                            x: x0 as i64,
+                            y: y0 as i64,
+                            width: region_w,
+                            height: region_h,
+                            rgba: pixels,
+                        });
+                    }
+                }
+                writes
+            };
+
+        if is_heavy {
+            let guards: Vec<(
+                String,
+                std::sync::Arc<photrez_core::raster::state_node::StateNode>,
+                photrez_core::document::content::Transform2D,
+            )> = targets
+                .iter()
+                .map(|t| (t.layer_id.clone(), t.state.clone(), t.transform.clone()))
+                .collect();
+            let generation = self.begin_heavy_op(label, cx);
+            let doc_id_bg = doc_id.clone();
+            cx.spawn(async move |this, cx| {
+                let writes = cx
+                    .background_spawn(async move { compute_writes(&targets) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if !app.take_heavy_op(generation, cx) {
+                        return;
+                    }
+                    if app
+                        .active_document
+                        .as_ref()
+                        .map(|active| active.doc_id.as_str())
+                        != Some(doc_id_bg.as_str())
+                    {
+                        return;
+                    }
+                    let valid = app.sessions.get(&doc_id_bg).is_some_and(|session| {
+                        let loaded = session.loaded_document();
+                        let content = loaded.content_snapshot();
+                        if super::heavy_ops::selection_fingerprint(content.selection)
+                            != selection_fp
+                        {
+                            return false;
+                        }
+                        guards
+                            .iter()
+                            .all(|(layer_id, expected_state, expected_transform)| {
+                                let Some(layer) = content.layers.iter().find(|l| &l.id == layer_id)
+                                else {
+                                    return false;
+                                };
+                                if layer.locked
+                                    || layer.lock_transparency == Some(true)
+                                    || &layer.transform != expected_transform
+                                {
+                                    return false;
+                                }
+                                loaded
+                                    .document
+                                    .get_layer(layer_id)
+                                    .is_some_and(|canonical| {
+                                        std::sync::Arc::ptr_eq(
+                                            &canonical.current_state(),
+                                            expected_state,
+                                        )
+                                    })
+                            })
+                    });
+                    if !valid {
+                        return;
+                    }
+                    if writes.is_empty() {
+                        app.show_action_error(
+                            "no selected layers contain pixels to clear in the selection"
+                                .to_string(),
+                            cx,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let Some(session) = app.sessions.get_mut(&doc_id_bg) else {
+                        return;
+                    };
+                    if session
+                        .loaded_document_mut()
+                        .document
+                        .write_regions_atomic(writes)
+                        .is_none()
+                    {
+                        app.show_action_error("pixel region write was refused".to_string(), cx);
+                        cx.notify();
+                        return;
+                    }
+                    let _ = app.sessions.mark_history_dirty(&doc_id_bg);
+                    if let Some(session) = app.sessions.get_mut(&doc_id_bg) {
+                        session
+                            .loaded_document_mut()
+                            .document
+                            .set_history_label(label);
+                    }
+                    if let Err(error) = app.refresh_after_edit(cx) {
+                        app.show_action_error(error, cx);
+                    }
+                    app.refresh_layer_thumbs(&doc_id_bg);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return Ok(());
+        }
+
+        let writes = compute_writes(&targets);
+        if writes.is_empty() {
+            return Err("no selected layers contain pixels to clear in the selection".to_string());
+        }
+        self.sessions
+            .get_mut(&doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?
+            .loaded_document_mut()
+            .document
+            .write_regions_atomic(writes)
+            .ok_or_else(|| "pixel region write was refused".to_string())?;
+        self.sessions
+            .mark_history_dirty(&doc_id)
+            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+        if let Some(session) = self.sessions.get_mut(&doc_id) {
+            session
+                .loaded_document_mut()
+                .document
+                .set_history_label(label);
         }
         self.refresh_after_edit(cx)?;
         self.refresh_layer_thumbs(&doc_id);

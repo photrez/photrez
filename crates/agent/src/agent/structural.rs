@@ -1518,6 +1518,7 @@ impl Agent {
             .apply_command(envelope(Command::MergeDown {
                 id: layer_id.to_owned(),
                 merged_id: new_id.to_owned(),
+                bounds: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",
@@ -1581,6 +1582,7 @@ impl Agent {
             .apply_command(envelope(Command::MergeSelected {
                 ids: layer_ids.to_vec(),
                 merged_id: new_id.to_owned(),
+                bounds: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",

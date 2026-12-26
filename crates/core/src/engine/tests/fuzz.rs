@@ -358,6 +358,7 @@ fn random_command(rng: &mut u32, ids: &[String], next_id: &mut u32) -> (Command,
         14 => Command::MergeDown {
             id: rand_existing_id(rng, ids),
             merged_id: fresh_id(next_id),
+            bounds: None,
         },
         15 => {
             let n = 2 + (next_u32(rng) % 2) as usize; // 2..=3 ids (may repeat or be unknown)
@@ -365,6 +366,7 @@ fn random_command(rng: &mut u32, ids: &[String], next_id: &mut u32) -> (Command,
             Command::MergeSelected {
                 ids: selected,
                 merged_id: fresh_id(next_id),
+                bounds: None,
             }
         }
         16 => Command::Flatten {

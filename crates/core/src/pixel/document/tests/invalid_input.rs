@@ -21,11 +21,14 @@ fn observable_layer_state(r: &Document, layer_id: &str) -> ObservableLayerState 
         let mut affected: Vec<String> = h
             .entries
             .iter()
-            .filter_map(|e| match &e.payload {
+            .flat_map(|e| match &e.payload {
                 crate::engine::history::EntryPayload::Pixel { layer_id, .. } => {
-                    Some(layer_id.clone())
+                    vec![layer_id.clone()]
                 }
-                crate::engine::history::EntryPayload::Native { .. } => None,
+                crate::engine::history::EntryPayload::MultiPixel { deltas } => {
+                    deltas.iter().map(|d| d.layer_id.clone()).collect()
+                }
+                crate::engine::history::EntryPayload::Native { .. } => Vec::new(),
             })
             .collect();
         affected.sort();

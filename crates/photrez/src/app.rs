@@ -329,7 +329,7 @@ pub struct App {
     #[cfg(feature = "input-measurement")]
     frame_collector: gpui_kit::profiler::FrameTimingCollector,
     /// Active smart-guide lines while a transform snaps.
-    snap_guides: Vec<(bool, f64)>,
+    snap_guides: Vec<crate::display::canvas_bridge::SmartGuide>,
     /// Last hovered canvas position (window coords) for crop cursors.
     hover_pos: Option<Point<Pixels>>,
     /// The window scale last rendered; the native ring raster uses it.
@@ -1264,7 +1264,7 @@ impl Render for App {
         // leaves the CPU paint list in charge.
         let gpu_present = self.gpu_viewport_present(window, cx);
         let has_pixel_selection = self.pixel_selection_present();
-        let has_copyable_selection = has_pixel_selection && self.active_layer_has_bitmap(cx);
+        let has_copyable_selection = self.copy_cut_enabled(cx);
         let has_selection_clipboard = self.selection_clipboard_present();
         let can_undo = self.can_undo_document(cx);
         let can_redo = self.can_redo_document(cx);

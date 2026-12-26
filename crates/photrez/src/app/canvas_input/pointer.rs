@@ -693,7 +693,7 @@ impl App {
                     screen: (f32::from(event.position.x), f32::from(event.position.y)),
                     shift: modifiers.shift,
                     alt: modifiers.alt,
-                    bypass_snap: modifiers.control,
+                    bypass_snap: modifiers.control || modifiers.alt,
                 },
                 window,
                 cx,
@@ -760,7 +760,16 @@ impl App {
                     12.0 / snap_zoom,
                 );
                 update.frame = frame;
-                self.snap_guides = guides;
+                self.snap_guides = guides
+                    .into_iter()
+                    .map(|(vertical, position)| {
+                        crate::display::canvas_bridge::SmartGuide::axis(
+                            vertical,
+                            position,
+                            crate::display::canvas_bridge::SmartGuideKind::Canvas,
+                        )
+                    })
+                    .collect();
             }
             self.state.update(cx, |state, _| {
                 crate::app::crop::restore_crop_snapshot(state, update)
@@ -875,7 +884,16 @@ impl App {
                 } else {
                     Vec::new()
                 };
-                self.snap_guides = guides;
+                self.snap_guides = guides
+                    .into_iter()
+                    .map(|(vertical, position)| {
+                        crate::display::canvas_bridge::SmartGuide::axis(
+                            vertical,
+                            position,
+                            crate::display::canvas_bridge::SmartGuideKind::Canvas,
+                        )
+                    })
+                    .collect();
                 pending.crop_modern_preview = Some(preview);
                 preview
             } else if pending.tool == ToolId::Crop {
@@ -1313,7 +1331,7 @@ impl App {
                         screen: (f32::from(event.position.x), f32::from(event.position.y)),
                         shift: modifiers.shift,
                         alt: modifiers.alt,
-                        bypass_snap: modifiers.control,
+                        bypass_snap: modifiers.control || modifiers.alt,
                     },
                     cx,
                 );
