@@ -25,6 +25,12 @@ pub(crate) fn font_families() -> &'static [String] {
 
 const TEXT_UNDO_LIMIT: usize = 100;
 
+enum TextEditStartMode {
+    NewLayer,
+    ExistingAtEnd,
+    ExistingSelectAll,
+}
+
 impl App {
     pub(crate) fn begin_text_edit(
         &mut self,
@@ -37,7 +43,13 @@ impl App {
         if let Err(error) = self.ensure_canvas_current(cx) {
             self.set_status_error(Some(format!("Text: {error}")), cx);
         }
-        self.start_text_edit(layer_id, doc_x, doc_y, data, true, cx);
+        self.start_text_edit(
+            layer_id,
+            (doc_x, doc_y),
+            data,
+            TextEditStartMode::NewLayer,
+            cx,
+        );
     }
 
     /// Open a layer row's double-click target: text layers open their in-place
@@ -106,18 +118,44 @@ impl App {
         data: TextData,
         cx: &mut Context<Self>,
     ) {
-        self.start_text_edit(layer_id, doc_x, doc_y, data, false, cx);
+        self.start_text_edit(
+            layer_id,
+            (doc_x, doc_y),
+            data,
+            TextEditStartMode::ExistingAtEnd,
+            cx,
+        );
     }
 
-    fn start_text_edit(
+    /// Open an edit session on an existing text layer with all text selected (double-click re-edit).
+    pub(crate) fn begin_text_edit_existing_selected(
         &mut self,
         layer_id: String,
         doc_x: f64,
         doc_y: f64,
         data: TextData,
-        delete_on_cancel: bool,
         cx: &mut Context<Self>,
     ) {
+        self.start_text_edit(
+            layer_id,
+            (doc_x, doc_y),
+            data,
+            TextEditStartMode::ExistingSelectAll,
+            cx,
+        );
+    }
+
+    fn start_text_edit(
+        &mut self,
+        layer_id: String,
+        doc_origin: (f64, f64),
+        data: TextData,
+        mode: TextEditStartMode,
+        cx: &mut Context<Self>,
+    ) {
+        let (doc_x, doc_y) = doc_origin;
+        let delete_on_cancel = matches!(mode, TextEditStartMode::NewLayer);
+        let select_all = matches!(mode, TextEditStartMode::ExistingSelectAll);
         let content = data.content.clone();
         let caret = content.len();
         // An Area session's overlay box is the requested box, not the ink.
@@ -140,7 +178,7 @@ impl App {
                 content,
                 data,
                 caret,
-                selection_anchor: None,
+                selection_anchor: (select_all && caret > 0).then_some(0),
                 preview,
                 delete_on_cancel,
                 undo_stack: Vec::new(),
@@ -189,6 +227,14 @@ impl App {
             "up" | "down" => self.text_edit_move_line(key == "down", shift, cx),
             "left" | "right" if control => self.text_edit_move_word(key == "right", shift, cx),
             "left" | "right" | "home" | "end" => self.text_edit_move_caret(key, shift, cx),
+            "backspace" if control => {
+                self.text_edit_move_word(false, true, cx);
+                self.text_edit_delete(false, cx);
+            }
+            "delete" if control => {
+                self.text_edit_move_word(true, true, cx);
+                self.text_edit_delete(true, cx);
+            }
             "backspace" => self.text_edit_delete(false, cx),
             "delete" => self.text_edit_delete(true, cx),
             "enter" => self.text_edit_insert("\n", cx),
@@ -353,35 +399,21 @@ impl App {
             .selected_layer_for_cursor(cx)
             .ok()
             .map(|(_, layer)| layer.transform);
-        let (scale_x, scale_y) = transform
-            .as_ref()
-            .map(|transform| {
-                (
-                    transform.scale_x.abs() as f32,
-                    transform.scale_y.abs() as f32,
-                )
-            })
-            .unwrap_or((1.0, 1.0));
-        let origin = transform
-            .as_ref()
-            .map(|transform| {
-                crate::app::transform_geometry::layer_local_to_document(
-                    0.0,
-                    0.0,
-                    transform,
-                    f64::from(session.preview.0),
-                    f64::from(session.preview.1),
-                )
-            })
-            .map(|point| (point.x, point.y))
-            .unwrap_or((session.doc_x, session.doc_y));
+        let doc_x = f64::from((f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom);
+        let doc_y = f64::from((f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom);
+        if let Some(transform) = transform.as_ref() {
+            let local = crate::app::transform_geometry::document_to_layer_local(
+                doc_x,
+                doc_y,
+                transform,
+                f64::from(session.preview.0),
+                f64::from(session.preview.1),
+            );
+            return Some((local.x as f32, local.y as f32));
+        }
         Some((
-            ((f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom
-                - origin.0 as f32)
-                / scale_x.max(f32::EPSILON),
-            ((f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom
-                - origin.1 as f32)
-                / scale_y.max(f32::EPSILON),
+            (doc_x - session.doc_x) as f32,
+            (doc_y - session.doc_y) as f32,
         ))
     }
 
@@ -578,21 +610,25 @@ impl App {
         if photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER)).is_none() {
             return Err("Text: the text has no drawable ink".to_string());
         }
-        // Keep the draft until core accepts; the name rides along for one undo.
-        let name: String = session
-            .content
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("Text")
-            .to_string();
+        // Auto-rename only newly created text layers; re-editing keeps custom names.
+        let name = if session.delete_on_cancel {
+            let line = session.content.trim().lines().next().unwrap_or("Text");
+            let truncated: String = if line.chars().count() > 24 {
+                format!("{}...", line.chars().take(24).collect::<String>())
+            } else {
+                line.to_string()
+            };
+            Some(truncated)
+        } else {
+            None
+        };
         self.apply_core_command(
             &doc_id,
             Command::SetLayerParams {
                 id: session.layer_id,
                 shape_params: None,
                 text_data: Some(data),
-                name: Some(name),
+                name,
             },
             true,
             cx,

@@ -161,6 +161,12 @@ impl App {
             ToggleSidePanelsAction,
             None,
         ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-t",
+            canvas_input::ToggleChromeAction,
+            None,
+        ));
         bindings.extend(primary_bindings(cx, "secondary-s", SaveDocument, None));
         bindings.extend(primary_bindings(
             cx,
@@ -427,7 +433,13 @@ impl App {
             cx,
             "secondary-t",
             selection::ToggleSelectionEditModeAction,
-            Some("Canvas"),
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-i",
+            selection::InvertSelectionAction,
+            None,
         ));
         bindings.extend(primary_bindings(
             cx,
@@ -751,6 +763,7 @@ impl App {
         register_modal_guarded_action::<SaveDocument>(cx, App::save_document_action);
         register_modal_guarded_action::<NewDocumentAction>(cx, App::new_document_action);
         register_global_action::<ToggleSidePanelsAction>(cx, App::toggle_side_panels_action);
+        register_global_action::<canvas_input::ToggleChromeAction>(cx, App::toggle_chrome_action);
         register_modal_guarded_action::<SaveDocumentAs>(cx, App::save_document_as_action);
         register_modal_guarded_action::<OpenDocument>(cx, App::open_document_action);
         register_modal_guarded_action::<ExportDocument>(cx, App::export_document_action);

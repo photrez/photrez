@@ -343,6 +343,9 @@ impl TextEditBuffer {
                 TextEditOutcome::Moved
             }
             "backspace" => {
+                if word_mod && self.selection_range().is_none() {
+                    self.move_word_left(true);
+                }
                 if self.backspace() {
                     TextEditOutcome::Changed
                 } else {
@@ -350,6 +353,9 @@ impl TextEditBuffer {
                 }
             }
             "delete" => {
+                if word_mod && self.selection_range().is_none() {
+                    self.move_word_right(true);
+                }
                 if self.delete() {
                     TextEditOutcome::Changed
                 } else {

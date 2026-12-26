@@ -1153,8 +1153,8 @@ fn the_move_bar_transform_fields_describe_and_edit_the_layer(cx: &mut gpui_kit::
         window.render_frame(cx);
         assert_eq!(
             move_bar_readout(&content, cx).y,
-            9.0,
-            "the field commits as the digits land"
+            0.0,
+            "typing digits defers commit until Enter/Blur"
         );
         window.press("escape", cx);
         window.render_frame(cx);

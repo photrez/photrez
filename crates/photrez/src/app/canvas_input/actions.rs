@@ -143,12 +143,32 @@ impl App {
             return;
         }
 
+        if active_tool == ToolId::Selection
+            && !self.selection_edit_mode
+            && self.pending_gesture.is_none()
+            && self.selection_move_drag.is_none()
+            && self.selection_resize_drag.is_none()
+            && self.selection_rotation_drag.is_none()
+            && self.committed_selection().is_some()
+        {
+            let _ = self.deselect(cx);
+            cx.notify();
+            return;
+        }
+
         if active_tool == ToolId::Crop && self.cancel_crop_gesture(cx) {
             return;
         }
         self.cancel_canvas_gesture(cx);
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;
+    }
+
+    pub(crate) fn toggle_chrome_action(&mut self, _: &ToggleChromeAction, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            state.chrome_visible = !state.chrome_visible;
+        });
+        cx.notify();
     }
 
     pub(crate) fn toggle_selection_shape_action(

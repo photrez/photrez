@@ -150,7 +150,7 @@ impl App {
                     .update(cx, |state, _| state.crop.rotation = opening);
             }
             self.apply_num_field_value(id, &buffer, cx);
-        } else if dirty && id == "layers-opacity" && !applied_live {
+        } else if dirty && !applied_live {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -423,7 +423,9 @@ impl App {
         };
         self.state.update(cx, |state, _| state.num_field = None);
         if id == "opt-shape-radius" {
-            self.apply_num_field_value(id, &original, cx);
+            if applied_live {
+                self.apply_num_field_value(id, &original, cx);
+            }
             if let Some(next_default) = self.shape_radius_before_edit.take() {
                 self.state
                     .update(cx, |state, _| state.shape_radius = next_default);
@@ -437,7 +439,7 @@ impl App {
                     let max_mm = crate::app::max_print_margin_mm(page_w, page_h);
                     state.print.margins_mm = previous_mm.clamp(0.0, max_mm);
                 });
-            } else {
+            } else if applied_live {
                 self.apply_num_field_value(id, &original, cx);
             }
         } else if id == "opt-crop-angle" {
@@ -445,11 +447,7 @@ impl App {
                 self.state
                     .update(cx, |state, _| state.crop.rotation = opening);
             }
-        } else if id == "layers-opacity" {
-            if applied_live {
-                self.apply_num_field_value(id, &original, cx);
-            }
-        } else {
+        } else if applied_live {
             self.apply_num_field_value(id, &original, cx);
         }
         cx.notify();
@@ -728,20 +726,30 @@ impl App {
     }
 
     fn apply_num_field_buffer(&mut self, cx: &mut Context<Self>) {
-        let Some((id, raw)) = self
+        // Print dialog fields hold no core history; update them live for preview/unit switches.
+        let print_live = self
             .state
             .read(cx)
             .num_field
             .as_ref()
-            .map(|field| (field.id, field.edit.as_str().to_string()))
-        else {
-            return;
-        };
-        if id == "opt-crop-angle" || id == "layers-opacity" {
-            cx.notify();
+            .filter(|field| field.id.starts_with("print-"))
+            .map(|field| (field.id, field.edit.as_str().to_string()));
+        if let Some((id, raw)) = print_live {
+            self.state.update(cx, |state, _| {
+                if let Some(field) = state.num_field.as_mut() {
+                    field.applied_live = true;
+                }
+            });
+            self.apply_num_field_value(id, &raw, cx);
             return;
         }
-        self.apply_num_field_value(id, &raw, cx);
+        // Defer document-mutating numeric commits to Enter/Blur (1 undo entry per edit).
+        self.state.update(cx, |state, _| {
+            if let Some(field) = state.num_field.as_mut() {
+                field.applied_live = false;
+            }
+        });
+        cx.notify();
     }
 
     fn apply_num_field_value(&mut self, id: &'static str, raw: &str, cx: &mut Context<Self>) {

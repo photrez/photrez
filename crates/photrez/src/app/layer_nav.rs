@@ -103,6 +103,12 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         if self.state.read(cx).rename_layer.is_some() {
+            self.state.update(cx, |state, _| {
+                if let Some(rename) = state.rename_layer.as_mut() {
+                    rename.edit.select_all();
+                }
+            });
+            cx.notify();
             cx.stop_propagation();
             return;
         }
@@ -117,10 +123,30 @@ impl App {
         _: &LayersPanelFirst,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).rename_layer.is_some() {
+            self.state.update(cx, |state, _| {
+                if let Some(rename) = state.rename_layer.as_mut() {
+                    rename.edit.move_home(false);
+                }
+            });
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         self.move_row_focus(i64::MIN as isize, false, cx);
     }
 
     pub(crate) fn layers_panel_last_action(&mut self, _: &LayersPanelLast, cx: &mut Context<Self>) {
+        if self.state.read(cx).rename_layer.is_some() {
+            self.state.update(cx, |state, _| {
+                if let Some(rename) = state.rename_layer.as_mut() {
+                    rename.edit.move_end(false);
+                }
+            });
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         self.move_row_focus(i64::MAX as isize, false, cx);
     }
 

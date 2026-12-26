@@ -87,6 +87,7 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_num_field(cx);
         let open = self.state.read(cx).open_select == Some(id);
         self.state.update(cx, |state, _| {
             if open {
@@ -185,6 +186,7 @@ impl App {
         count: usize,
         cx: &mut Context<Self>,
     ) {
+        self.commit_num_field(cx);
         let open = self.state.read(cx).open_select == Some(id);
         self.state.update(cx, |state, _| {
             state.open_select = if open { None } else { Some(id) };
@@ -339,6 +341,7 @@ impl App {
     }
 
     pub(crate) fn choose_select(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+        self.commit_num_field(cx);
         if matches!(id, "print-unit" | "print-paper" | "print-printer")
             && self
                 .state
