@@ -188,6 +188,7 @@ impl App {
         };
         if recenter_modern_crop {
             self.state.update(cx, |state, _| {
+                crate::app::crop::push_crop_history(state);
                 state.crop.offset = (0.0, 0.0);
             });
             cx.notify();

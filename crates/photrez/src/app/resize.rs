@@ -323,6 +323,7 @@ fn sync_linked_resize_field(session: &mut ResizeSession, edited_field: u8) {
         let Some(height) = text_to_px(&session.height, session.unit) else {
             return;
         };
+        let height = height.min(MAX_CANVAS_DIM);
         let linked = (f64::from(height) * session.aspect)
             .round()
             .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
@@ -332,6 +333,7 @@ fn sync_linked_resize_field(session: &mut ResizeSession, edited_field: u8) {
         let Some(width) = text_to_px(&session.width, session.unit) else {
             return;
         };
+        let width = width.min(MAX_CANVAS_DIM);
         let linked = (f64::from(width) / session.aspect)
             .round()
             .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;

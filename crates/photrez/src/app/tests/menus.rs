@@ -1163,7 +1163,7 @@ fn gradient_status_tip_snaps_angle_when_shift_is_held(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         let tip = content.read(cx).status_tip(cx);
         assert!(
-            tip.contains("0°"),
+            tip.ends_with(" 0°") || tip.contains(" 0°"),
             "Shift-constrained gradient status tip should report 0°, got: {tip}"
         );
     })
