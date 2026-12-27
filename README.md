@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/photrez/photrez/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/photrez/photrez/ci.yml?branch=main&label=ci&style=flat-square&labelColor=1f1f23"></a>
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-E15A17?style=flat-square&labelColor=1f1f23">
+  <img alt="Release: v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-E15A17?style=flat-square&labelColor=1f1f23">
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b7410e?style=flat-square&labelColor=1f1f23">
   <img alt="UI: GPUI" src="https://img.shields.io/badge/ui-GPUI-6b7280?style=flat-square&labelColor=1f1f23">
   <img alt="Windows, macOS and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6b7280?style=flat-square&labelColor=1f1f23">
@@ -40,7 +40,7 @@
 
 Photrez is a local-first image editor written in Rust. GPUI draws the window, menus, canvas and panels. The `photrez-core` engine owns the document, pixels and history. The two parts share one process, so the UI projects core state and never becomes a second document authority.
 
-It opens layered `.ptz` projects and common raster images, then exports flat PNG, JPEG or WebP files. The current native app is in alpha. The release page still lists the archived predecessor, so read the install note before you download.
+It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP), saves `.ptz` projects or flat images, and exports PNG, JPEG or WebP files. Photrez ships in 15 UI languages and runs with Direct3D 11 GPU viewport acceleration on Windows (with automatic CPU fallback) and exact CPU compositing on macOS and Linux.
 
 ## Features
 
@@ -48,37 +48,37 @@ It opens layered `.ptz` projects and common raster images, then exports flat PNG
   <tr>
     <td width="50%" valign="top">
       <h3>One native process</h3>
-      <p>GPUI draws the window and the Rust core owns the document. There is no embedded browser, no JavaScript runtime and no IPC bridge in the product path.</p>
-      <p>Document tabs keep their own camera. Pan, zoom, fit and actual size use the same camera model across tabs.</p>
+      <p>GPUI draws the window and the Rust core owns the document. Sparse 256 px copy-on-write tiles and lazy mipmaps keep memory bounded with no embedded browser, JavaScript runtime or IPC bridge.</p>
+      <p>Windows defaults to a Direct3D 11 GPU viewport with automatic CPU fallback and a live <code>CPU Only</code> toggle; macOS and Linux use exact CPU compositing.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Layers and history</h3>
-      <p>Add, delete, rename, duplicate, merge, flatten, stamp and reorder layers. Set opacity, visibility, locks and one of twelve blend modes. The Layers row carries a live thumbnail.</p>
-      <p>Undo and redo run through the core history. The History panel lists labelled steps and jumps to any one of them.</p>
+      <p>Add, delete, rename, duplicate, merge, flatten, stamp and reorder layers. Set opacity, visibility, locks (including lock transparency), Basic Adjustments and 12 blend modes with live row thumbnails.</p>
+      <p>Undo and redo run through the core history. The History panel lists labelled steps and jumps to any point.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>Selections and transforms</h3>
       <p>Rectangle and ellipse marquees, Select All, Deselect, Invert, cut, copy, paste and delete pixels. Paste creates a layer, and a copied selection can move to another document.</p>
-      <p>The Move tool drags, scales and rotates layers, snaps to canvas and layer edges, and shows guides during the drag.</p>
+      <p>Move drags, scales and rotates layers with snapping and guides. Crop supports Modern and Classic modes, destructive bake, straighten and composition guides; whole-canvas Rotate and Flip run in one undo step.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Paint, text and shapes</h3>
-      <p>Brush and eraser with size, hardness, strength, flow and smoothing. Paint Bucket with tolerance and contiguous fill. Linear and radial gradients. Eyedropper with an optional auto-copy preference.</p>
-      <p>Text layers stay re-editable in `.ptz`. Ten parametric shape kinds keep fill and stroke controls after drawing.</p>
+      <p>Brush and eraser with size, hardness, strength, flow, smoothing, live tip preview menu and paint confirmation prompts. Paint Bucket, linear/radial Gradient, and click-and-drag Eyedropper.</p>
+      <p>Re-editable text layers with a searchable font picker and 9 CSS weights. Ten parametric shape kinds (11 presets including directional Arrow) with solid, gradient or no fill and stroke controls.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Print and export</h3>
-      <p>The print dialog and inspector carry paper preview, scale, orientation and copies. On Windows the composite goes through the platform print service.</p>
-      <p>Export writes the composite as PNG, JPEG or WebP. WebP export uses the lossless path, so the quality slider does not change it.</p>
+      <h3>Print, save and export</h3>
+      <p>Multi-format Save and Save As (<code>.ptz</code>, PNG, JPEG, WebP) with optional sibling <code>.ptz</code> backup when flattening, plus Quick Export and an Export dialog (WebP export is lossless).</p>
+      <p>Print offers a live composited preview with drag reposition, editable margins, scale up to 1000% and native Windows printer properties.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Local by default</h3>
-      <p>Settings stay in the user profile. Autosave writes to the local cache once per minute and offers recovery after an abnormal exit. No cloud account, no telemetry, no subscription.</p>
-      <p>Portable archives contain the executable and the licence and notice files. There is no installer and no Start Menu entry.</p>
+      <h3>Local and multilingual</h3>
+      <p>15 UI languages with CJK font fallbacks. Settings stay in the user profile; configurable async autosave (<code>Off</code>, <code>1</code>, <code>3</code>, <code>5</code> min) offers recovery after an abnormal exit. No cloud account, telemetry or subscription.</p>
+      <p><code>Settings -> Performance</code> exposes renderer selection, Smart Auto Memory Limit, history depth and Clear Cache.</p>
     </td>
   </tr>
 </table>
@@ -103,32 +103,31 @@ The screenshots come from the native GPUI build, not from the archived predecess
 
 Portable archives are published from the [releases page](https://github.com/photrez/photrez/releases):
 
-- **Windows 10/11 (64-bit):** `Photrez-v<version>-windows-x64.zip`, then run `photrez.exe`.
-- **macOS 12+ (Apple silicon):** `Photrez-v<version>-macos-arm64.tar.gz`, then run `photrez`.
-- **Linux (X11 or Wayland, x64):** `Photrez-v<version>-linux-x64.tar.gz`, then run `photrez`.
+- **Windows 10/11 (64-bit):** `Photrez-v0.2.0-windows-x64.zip`, then run `photrez.exe`.
+- **macOS 12+ (Apple silicon):** `Photrez-v0.2.0-macos-arm64.tar.gz`, then run `photrez`.
+- **Linux (X11 or Wayland, x64):** `Photrez-v0.2.0-linux-x64.tar.gz`, then run `photrez`.
 
-> [!IMPORTANT]
-> As of 2026-11-04 the native archives are produced by the release workflow but are still published as draft releases. The release marked **Latest** is `v0.1.0`, and it ships the archived predecessor's installers (`.exe` setup, `.dmg`, `.deb`, `.rpm`, `.AppImage`). Those installers are not this application. If you see a setup program or an AppImage, you are looking at the previous implementation.
+On Windows, extract the archive anywhere and run `photrez.exe`. There is no installer, Start Menu entry, file-association registration or auto-updater.
 
-On Windows, extract the archive anywhere and run `photrez.exe`. There is no installer, Start Menu entry or file-association registration.
+Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. If you are upgrading from `v0.1.0`, uninstall the `v0.1.0` installer first (it shared `%LOCALAPPDATA%\photrez`), then extract the `v0.2.0` archive to its own folder. Existing `.ptz` project files from `v0.1.0` open directly.
 
-Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. The archived predecessor used the same `%LOCALAPPDATA%\photrez` folder. Uninstall the predecessor first, then extract this archive to its own folder.
-
-Each archive contains the executable, `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. The release also carries `SHA256SUMS`. Verify the archive with `sha256sum -c SHA256SUMS` before you run it. The archives are unsigned, so Windows SmartScreen can warn on launch.
+Each archive contains the executable, `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Every release includes `SHA256SUMS`; verify the archive with `sha256sum -c SHA256SUMS` before you run it. The archives are unsigned, so Windows SmartScreen or macOS Gatekeeper may warn on first launch.
 
 ## Supported formats
 
-| Format | Extension | Type | Import | Export | Notes |
+| Format | Extension | Type | Import | Save / Export | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Photrez project | `.ptz` | Native project | Yes | Yes | Format v3, backward-compatible from v0.1.0. Keeps layer state and re-editable text. |
+| Photrez project | `.ptz` | Native project | Yes | Yes | Format v3, backward-compatible from v0.1.0. Keeps layer state, shapes and re-editable text. |
 | PNG | `.png` | Raster | Yes | Yes | Full RGBA transparency. |
-| JPEG | `.jpg`, `.jpeg` | Raster | Yes | Yes | Export takes a quality setting. |
-| WebP | `.webp` | Raster | Yes | Yes | Export uses the lossless path. |
+| JPEG | `.jpg`, `.jpeg` | Raster | Yes | Yes | Save and Export take a quality setting. |
+| WebP | `.webp` | Raster | Yes | Yes | Uses the lossless path. |
 | BMP | `.bmp` | Raster | Yes | No | Import only. |
 
 PSD import and export are not implemented.
 
 ## Essential shortcuts
+
+On macOS, primary shortcuts use `Cmd` in place of `Ctrl`.
 
 | Shortcut | Action |
 | --- | --- |
@@ -137,14 +136,20 @@ PSD import and export are not implemented.
 | `C` | Crop |
 | `I` | Eyedropper |
 | `B`, `E` | Brush or eraser |
+| `[`, `]` | Decrease or increase brush/eraser size |
 | `G`, `Shift+G` | Paint Bucket or Gradient |
 | `U`, `T` | Shape or Text |
+| `Space` (hold + drag) | Pan canvas |
+| `0`-`9` | Set selected layer opacity (`10%`-`100%`) |
+| `Ctrl+S`, `Ctrl+Shift+S` | Save, Save As |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
 | `Ctrl+A`, `Ctrl+D`, `Ctrl+Shift+I` | Select all, deselect, invert |
+| `Ctrl+T` | Toggle transform chrome |
+| `Ctrl+J`, `Ctrl+E` | Duplicate layer, merge down |
 | `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Delete` | Cut, copy, paste, delete selection |
 | `Ctrl+0`, `Ctrl+1` | Fit to screen, actual size |
-| `Ctrl+P` | Print, Windows |
+| `Ctrl+P` | Print (Windows) |
 | `Ctrl+Shift+P` | Toggle the right dock |
 | `Ctrl+Alt+E` | Export |
 
@@ -187,9 +192,9 @@ cargo build -p photrez-agent
 
 | Platform | Status | Print | Notes |
 | --- | --- | --- | --- |
-| Windows 10/11 (x64) | Supported | Native print dialog and inspector | Primary development platform. |
-| macOS 12+ (Apple silicon) | Supported | Typed unsupported-platform error | Builds and runs. |
-| Linux (X11 or Wayland, x64) | Supported | Typed unsupported-platform error | Needs fontconfig, FreeType and a Vulkan or OpenGL driver. |
+| Windows 10/11 (x64) | Supported | Native print dialog, live preview and `Print Settings...` | Primary development platform. Defaults to Direct3D 11 `Auto (GPU)` viewport with automatic CPU fallback and a `CPU Only` toggle in `Settings -> Performance`. |
+| macOS 12+ (Apple silicon) | Supported | Typed unsupported-platform error | Exact CPU compositing; primary shortcuts bind `Cmd`. |
+| Linux (X11 or Wayland, x64) | Supported | Typed unsupported-platform error | Exact CPU compositing. Needs fontconfig, FreeType and a Vulkan or OpenGL driver. |
 
 The archives are unsigned. Verify the checksum before you run them.
 
@@ -203,6 +208,7 @@ The archives are unsigned. Verify the checksum before you run them.
 | `crates/raster` | Pixel buffers, tiles, copy-on-write state and brush geometry |
 | `crates/format` | `.ptz` envelope, reader, writer and image codecs |
 | `crates/render` | CPU compositing, shape rasterization and text rasterization |
+| `crates/gpu` | Windows Direct3D 11 tiled GPU viewport backend and shaders |
 | `crates/storage` | Headless document loading and saving, file boundary and archive limits |
 | `crates/agent` | Headless document operations, MCP server and live CLI |
 | `crates/xtask` | Repository tasks and version reporting |
@@ -223,17 +229,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 
 <details>
 <summary><b>What is the difference between Save and Export?</b></summary>
-<p><b>Save</b> (<code>Ctrl+S</code>) writes the layered <code>.ptz</code> project. <b>Export</b> (<code>Ctrl+Alt+E</code>) writes a flat PNG, JPEG or WebP copy. Save on a new document opens Save As. Save on an imported flat image overwrites that image in place.</p>
+<p><b>Save</b> (<code>Ctrl+S</code>) and <b>Save As</b> (<code>Ctrl+Shift+S</code>) support layered <code>.ptz</code> projects as well as flat PNG, JPEG and WebP files. Pressing <code>Ctrl+S</code> on a single-layer flat image saves in place; saving a multi-layer document to a flat format asks to flatten and offers a sibling <code>.ptz</code> backup. <b>Export</b> (<code>Ctrl+Alt+E</code>) and <b>Quick Export</b> always write a flat copy without changing the document's active path.</p>
 </details>
 
 <details>
 <summary><b>Is there autosave after a crash?</b></summary>
-<p>Yes. While a document is dirty, Photrez writes an autosave archive to the local cache at most once per minute. The next launch offers it for recovery. The archive stays local.</p>
-</details>
-
-<details>
-<summary><b>Why does the canvas look pixelated at high zoom?</b></summary>
-<p>The preview buffer is clamped to keep GPU work bounded. Past that zoom level the preview pixelates. Pan to inspect another region, or use a lower zoom.</p>
+<p>Yes. While a document is dirty, Photrez writes an async autosave archive to the local cache on a configurable interval (<code>Off</code>, <code>1</code>, <code>3</code> or <code>5</code> minutes in <code>Settings -> Performance</code>; default 1 minute). Manual saves cancel pending autosave work, and the next launch offers recovery for unsaved archives. Everything stays local.</p>
 </details>
 
 <details>

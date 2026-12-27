@@ -14,7 +14,7 @@
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Native runtime architecture |
 | [`CONVENTIONS.md`](CONVENTIONS.md) | Native Rust and GPUI conventions |
 | [`FEATURES.md`](FEATURES.md) | Current feature matrix for the native app |
-| [`TRANSLATION.md`](TRANSLATION.md) | English and Indonesian catalog translation guide |
+| [`TRANSLATION.md`](TRANSLATION.md) | Translation guide for the 15 shipped UI locales and catalog parity rules |
 
 ## Crate references
 
