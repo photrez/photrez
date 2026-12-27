@@ -944,6 +944,9 @@ impl App {
         file_io: &dyn FileIo,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if !crate::is_supported_startup_path(path) {
+            return Err("startup path must be a supported image or .ptz file".to_owned());
+        }
         if is_ptz_extension(path) {
             return self.open_startup_document(path, file_io, cx);
         }

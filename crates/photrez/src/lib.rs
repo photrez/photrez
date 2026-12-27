@@ -88,7 +88,10 @@ fn parse_startup_args(args: impl IntoIterator<Item = OsString>) -> StartupArgs {
                         .is_some_and(|value| !value.to_string_lossy().starts_with("--"))
                         && let Some(path) = args.next()
                     {
-                        open_paths.push(PathBuf::from(path));
+                        let candidate = PathBuf::from(path);
+                        if is_supported_startup_path(&candidate) {
+                            open_paths.push(candidate);
+                        }
                     }
                     continue;
                 }
@@ -330,11 +333,12 @@ mod startup_args_tests {
 
     #[test]
     fn startup_paths_are_capped_at_max_documents() {
-        let names: Vec<String> = (0..25).map(|index| format!("doc-{index}.png")).collect();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        assert_eq!(
-            parse(&refs).open_paths.len(),
-            crate::app::cross_doc::MAX_DOCUMENTS
-        );
+        let mut args = vec!["--open".to_owned(), "notes.txt".to_owned()];
+        args.extend((0..25).map(|index| format!("doc-{index}.png")));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let parsed = parse(&refs).open_paths;
+        assert_eq!(parsed.len(), crate::app::cross_doc::MAX_DOCUMENTS);
+        assert_eq!(parsed.first(), Some(&PathBuf::from("doc-0.png")));
+        assert_eq!(parsed.last(), Some(&PathBuf::from("doc-15.png")));
     }
 }

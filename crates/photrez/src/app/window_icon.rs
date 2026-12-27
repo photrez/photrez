@@ -40,14 +40,14 @@ mod imp {
         use windows_sys::Win32::System::Threading::GetCurrentThreadId;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetSystemMetrics, GetWindowLongW, ICON_BIG,
-            ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON,
-            SM_CYSMICON, SendMessageW, WM_SETICON, WS_EX_TOOLWINDOW, WS_SYSMENU,
+            ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+            SendMessageW, WM_SETICON, WS_EX_TOOLWINDOW, WS_SYSMENU,
         };
 
         const APP_ICON_ID: usize = 1;
         const ICON_ICO: &[u8] = include_bytes!("../../assets/icons/icon.ico");
-        static FALLBACK_BIG: OnceLock<isize> = OnceLock::new();
-        static FALLBACK_SMALL: OnceLock<isize> = OnceLock::new();
+        static CACHED_BIG_ICON: OnceLock<isize> = OnceLock::new();
+        static CACHED_SMALL_ICON: OnceLock<isize> = OnceLock::new();
 
         unsafe extern "system" fn find_main_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
             // SAFETY: Win32 passes a live HWND and the caller's `&mut HWND` in `lparam`.
@@ -71,7 +71,8 @@ mod imp {
             if module == 0 {
                 return None;
             }
-            // SAFETY: `APP_ICON_ID` is a valid MAKEINTRESOURCEW integer ID; LR_SHARED is system-owned.
+            // Use LR_DEFAULTCOLOR (not LR_SHARED) so big and small requests do not alias one cached size.
+            // SAFETY: `APP_ICON_ID` is a valid MAKEINTRESOURCEW integer ID; caller caches the handle once.
             let handle = unsafe {
                 LoadImageW(
                     module,
@@ -79,19 +80,19 @@ mod imp {
                     IMAGE_ICON,
                     width,
                     height,
-                    LR_SHARED,
+                    LR_DEFAULTCOLOR,
                 )
             };
             (handle != 0).then_some(handle)
         }
 
-        fn resolve_icon(width: i32, height: i32, fallback_slot: &OnceLock<isize>) -> Option<isize> {
-            if let Some(handle) = load_resource_icon(width, height) {
-                return Some(handle);
-            }
-            let target_px = width.max(height).max(16) as u32;
-            let cached = *fallback_slot
-                .get_or_init(|| create_icon_from_ico(ICON_ICO, target_px).unwrap_or(0));
+        fn resolve_icon(width: i32, height: i32, slot: &OnceLock<isize>) -> Option<isize> {
+            let cached = *slot.get_or_init(|| {
+                let target_px = width.max(height).max(16) as u32;
+                load_resource_icon(width, height)
+                    .or_else(|| create_icon_from_ico(ICON_ICO, target_px))
+                    .unwrap_or(0)
+            });
             (cached != 0).then_some(cached)
         }
 
@@ -117,13 +118,13 @@ mod imp {
         // SAFETY: GetSystemMetrics takes constant metric IDs with no pointer arguments.
         let small_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
 
-        if let Some(big_icon) = resolve_icon(big_w, big_h, &FALLBACK_BIG) {
+        if let Some(big_icon) = resolve_icon(big_w, big_h, &CACHED_BIG_ICON) {
             // SAFETY: `hwnd` is a live top-level window on this thread and `big_icon` is a valid HICON.
             unsafe {
                 SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big_icon as LPARAM);
             }
         }
-        if let Some(small_icon) = resolve_icon(small_w, small_h, &FALLBACK_SMALL) {
+        if let Some(small_icon) = resolve_icon(small_w, small_h, &CACHED_SMALL_ICON) {
             // SAFETY: `hwnd` is a live top-level window on this thread and `small_icon` is a valid HICON.
             unsafe {
                 SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small_icon as LPARAM);
