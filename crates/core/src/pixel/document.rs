@@ -228,9 +228,13 @@ impl Document {
                 height,
                 target_width,
                 target_height,
+                delete_cropped_pixels,
                 fill_background,
                 ..
-            } if fill_background.is_some() && *width > 0.0 && *height > 0.0 => {
+            } if (*delete_cropped_pixels || fill_background.is_some())
+                && *width > 0.0
+                && *height > 0.0 =>
+            {
                 let final_w = target_width.unwrap_or(*width);
                 let final_h = target_height.unwrap_or(*height);
                 if final_w > 0.0
@@ -244,9 +248,12 @@ impl Document {
                         || final_w < 1.0
                         || final_h < 1.0)
                 {
-                    return Err(err(
-                        "applyCrop with fill_background requires integral positive output dimensions",
-                    ));
+                    let reason = if fill_background.is_some() {
+                        "applyCrop with fill_background requires integral positive output dimensions"
+                    } else {
+                        "applyCrop with delete_cropped_pixels requires integral positive output dimensions"
+                    };
+                    return Err(err(reason));
                 }
                 Ok(())
             }

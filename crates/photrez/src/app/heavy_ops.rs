@@ -290,6 +290,7 @@ impl App {
             .layers
             .iter()
             .find(|layer| layer.id == outcome.layer_id)
+            .filter(|layer| layer.visible && !layer.locked)
             .map(|layer| {
                 (
                     layer.transform.clone(),

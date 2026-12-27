@@ -29,6 +29,36 @@ pub(super) fn e_invalid(msg: &str) -> ProtocolError {
     }
 }
 
+fn effective_crop_layer_size(layer: &PtzLayer) -> (f64, f64) {
+    match layer.layer_type {
+        LayerType::Shape => layer
+            .shape_params
+            .as_ref()
+            .and_then(crate::render::shape_raster_dimensions)
+            .map(|(width, height)| (f64::from(width), f64::from(height)))
+            .unwrap_or((layer.width, layer.height)),
+        LayerType::Text => layer
+            .text_data
+            .as_ref()
+            .map(|data| match data.box_mode {
+                crate::document::layer_params::TextBoxMode::Area => {
+                    (data.box_width.max(1.0), data.box_height.max(1.0))
+                }
+                crate::document::layer_params::TextBoxMode::Point => {
+                    if data.content.is_empty() {
+                        (layer.width, layer.height)
+                    } else {
+                        crate::render::rasterize_text_preview(data, Some(crate::INTER))
+                            .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                            .unwrap_or((layer.width, layer.height))
+                    }
+                }
+            })
+            .unwrap_or((layer.width, layer.height)),
+        _ => (layer.width, layer.height),
+    }
+}
+
 /// Normalize degrees to (-180, 180]: `angle % 360`, then fold the excess.
 /// -270 -> 90, 360 -> 0, 181 -> -179.
 pub(super) fn normalize_rotation(angle_deg: f64) -> f64 {
@@ -237,12 +267,20 @@ impl DocumentCore {
                 continue;
             }
             let transform = &layer.transform;
-            let lw = layer.width;
-            let lh = layer.height;
+            let (lw, lh) = effective_crop_layer_size(layer);
             // The pixel bake needs a real layer box; the non-destructive path
             // keeps its finite-coordinate check below.
             let bakes_pixels = delete_cropped_pixels || fill_background.is_some();
-            if bakes_pixels && (!lw.is_finite() || !lh.is_finite() || lw < 0.0 || lh < 0.0) {
+            if bakes_pixels
+                && (!layer.width.is_finite()
+                    || !layer.height.is_finite()
+                    || layer.width < 0.0
+                    || layer.height < 0.0
+                    || !lw.is_finite()
+                    || !lh.is_finite()
+                    || lw < 0.0
+                    || lh < 0.0)
+            {
                 return Err(e_invalid(
                     "applyCrop requires finite non-negative layer dimensions",
                 ));

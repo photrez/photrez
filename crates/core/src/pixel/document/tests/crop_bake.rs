@@ -557,3 +557,222 @@ fn fill_background_bakes_background_opacity_and_adjustment_over_fill() {
     assert_eq!(layer.opacity, 0.5);
     assert!(layer.basic_adjustment.is_some());
 }
+
+#[test]
+fn fractional_destructive_crop_without_fill_background_is_rejected() {
+    let mut reg = seeded_store_with(255);
+    let result = reg.apply_command(envelope(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 4.5,
+        height: 4.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert!(
+        result.is_err(),
+        "destructive crop with fractional width must be rejected before baking"
+    );
+    assert_eq!(
+        reg.history.doc_size,
+        Some((8.0, 8.0)),
+        "rejected fractional destructive crop must leave document untouched"
+    );
+}
+
+#[test]
+fn rotated_crop_uses_actual_frame_for_edited_point_text_and_shape() {
+    use crate::document::content::{LayerType, Transform2D};
+    use crate::document::layer_params::{
+        ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextAlign, TextBoxMode,
+        TextData, TextFontStyle, TextStroke,
+    };
+
+    let mut reg = seeded_store_with(255);
+    reg.history.doc_size = Some((200.0, 200.0));
+
+    let initial_shape = ShapeParams {
+        kind: ShapeKind::Rect,
+        width: 40.0,
+        height: 20.0,
+        fill: ShapeFill {
+            kind: ShapeFillKind::Solid,
+            color: "#ff0000".to_string(),
+            gradient: None,
+        },
+        stroke: ShapeStroke {
+            enabled: false,
+            color: "#000000".to_string(),
+            width: 2.0,
+        },
+        radius: 0.0,
+        arrow_head: false,
+    };
+    let (init_sw, init_sh) =
+        crate::render::shape_raster_dimensions(&initial_shape).expect("initial shape dims");
+    reg.apply_command(envelope(Command::AddLayerWithState {
+        id: "shape-1".to_string(),
+        name: "Shape".to_string(),
+        width: f64::from(init_sw),
+        height: f64::from(init_sh),
+        index: 0,
+        transform: Transform2D {
+            x: 80.0,
+            y: 90.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        },
+        opacity: 1.0,
+        blend_mode: crate::document::content::BlendMode::Normal,
+        visible: true,
+        locked: false,
+        layer_type: Some(LayerType::Shape),
+        shape_params: Some(initial_shape.clone()),
+        text_data: None,
+    }))
+    .expect("add shape");
+
+    let mut stroked_shape = initial_shape;
+    stroked_shape.stroke.enabled = true;
+    stroked_shape.stroke.width = 20.0;
+    let (stroked_sw, stroked_sh) =
+        crate::render::shape_raster_dimensions(&stroked_shape).expect("stroked shape dims");
+    reg.apply_command(envelope(Command::SetLayerParams {
+        id: "shape-1".to_string(),
+        shape_params: Some(stroked_shape),
+        text_data: None,
+        name: None,
+    }))
+    .expect("update shape stroke");
+
+    let shape_after_edit = reg
+        .history
+        .layers
+        .iter()
+        .find(|layer| layer.id == "shape-1")
+        .expect("shape exists");
+    assert_eq!(
+        (shape_after_edit.width, shape_after_edit.height),
+        (f64::from(stroked_sw), f64::from(stroked_sh)),
+        "SetLayerParams must sync shape layer dimensions to rasterized size"
+    );
+    let shape_center_x = shape_after_edit.transform.x
+        + shape_after_edit.width * shape_after_edit.transform.scale_x.abs() / 2.0;
+    let shape_center_y = shape_after_edit.transform.y
+        + shape_after_edit.height * shape_after_edit.transform.scale_y.abs() / 2.0;
+    assert!(
+        (shape_center_x - (80.0 + f64::from(init_sw) / 2.0)).abs() < 1e-6
+            && (shape_center_y - (90.0 + f64::from(init_sh) / 2.0)).abs() < 1e-6,
+        "changing shape stroke margin must preserve visual center"
+    );
+
+    let initial_text = TextData {
+        content: "Hi".to_string(),
+        font_family: "Inter".to_string(),
+        font_size: 20.0,
+        font_weight: 400.0,
+        font_style: TextFontStyle::Normal,
+        underline: Some(false),
+        strikethrough: Some(false),
+        uppercase: Some(false),
+        color: "#ffffff".to_string(),
+        align: TextAlign::Left,
+        line_height: 1.2,
+        letter_spacing: 0.0,
+        box_mode: TextBoxMode::Point,
+        box_width: 0.0,
+        box_height: 0.0,
+        stroke: TextStroke::default(),
+    };
+    let (init_tw, init_th, _) =
+        crate::render::rasterize_text_preview(&initial_text, Some(crate::INTER))
+            .expect("initial text rasterizes");
+    reg.apply_command(envelope(Command::AddLayerWithState {
+        id: "text-1".to_string(),
+        name: "Text".to_string(),
+        width: f64::from(init_tw),
+        height: f64::from(init_th),
+        index: 0,
+        transform: Transform2D {
+            x: 50.0,
+            y: 60.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        },
+        opacity: 1.0,
+        blend_mode: crate::document::content::BlendMode::Normal,
+        visible: true,
+        locked: false,
+        layer_type: Some(LayerType::Text),
+        shape_params: None,
+        text_data: Some(initial_text.clone()),
+    }))
+    .expect("add point text");
+
+    let mut longer_text = initial_text;
+    longer_text.content = "Much Longer Point Text String".to_string();
+    let (new_tw, new_th, _) =
+        crate::render::rasterize_text_preview(&longer_text, Some(crate::INTER))
+            .expect("longer text rasterizes");
+    assert!(new_tw > init_tw + 40, "edited text must grow wider");
+    reg.apply_command(envelope(Command::SetLayerParams {
+        id: "text-1".to_string(),
+        shape_params: None,
+        text_data: Some(longer_text),
+        name: None,
+    }))
+    .expect("update point text");
+
+    let text_before_crop = reg
+        .history
+        .layers
+        .iter()
+        .find(|layer| layer.id == "text-1")
+        .expect("text exists")
+        .clone();
+    assert_eq!(
+        (text_before_crop.width, text_before_crop.height),
+        (f64::from(new_tw), f64::from(new_th)),
+        "SetLayerParams must sync Point Text dimensions"
+    );
+
+    reg.apply_command(envelope(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 200.0,
+        rotation: Some(90.0),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .expect("rotated crop applies");
+
+    let text_after_crop = reg
+        .history
+        .layers
+        .iter()
+        .find(|layer| layer.id == "text-1")
+        .expect("text exists after crop");
+    let expected_center_x = 100.0 + (60.0 + f64::from(new_th) / 2.0 - 100.0);
+    let expected_center_y = 100.0 - (50.0 + f64::from(new_tw) / 2.0 - 100.0);
+    let actual_center_x = text_after_crop.transform.x
+        + f64::from(new_tw) * text_after_crop.transform.scale_x.abs() / 2.0;
+    let actual_center_y = text_after_crop.transform.y
+        + f64::from(new_th) * text_after_crop.transform.scale_y.abs() / 2.0;
+    assert!(
+        (actual_center_x - expected_center_x).abs() < 1e-3
+            && (actual_center_y - expected_center_y).abs() < 1e-3,
+        "rotated crop must rotate edited Point Text around its actual center: actual=({actual_center_x}, {actual_center_y}) expected=({expected_center_x}, {expected_center_y})"
+    );
+}

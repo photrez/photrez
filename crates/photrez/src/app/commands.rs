@@ -409,8 +409,18 @@ impl App {
         }
     }
 
+    fn save_in_flight(&self, cx: &Context<Self>) -> bool {
+        matches!(
+            self.state.read(cx).save_progress.phase,
+            crate::state::SaveProgressPhase::Encoding | crate::state::SaveProgressPhase::Writing
+        )
+    }
+
     /// Save then close. A failure keeps the document open and dirty.
     pub(crate) fn dirty_close_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_in_flight(cx) {
+            return;
+        }
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
@@ -594,6 +604,9 @@ impl App {
     }
 
     pub(crate) fn save_document_action(&mut self, _: &SaveDocument, cx: &mut Context<Self>) {
+        if self.save_in_flight(cx) {
+            return;
+        }
         if !self.commit_text_before_io("Save", cx) {
             return;
         }
@@ -684,6 +697,9 @@ impl App {
     }
 
     pub(crate) fn save_document_as_action(&mut self, _: &SaveDocumentAs, cx: &mut Context<Self>) {
+        if self.save_in_flight(cx) {
+            return;
+        }
         if !self.commit_text_before_io("Save As", cx) {
             return;
         }

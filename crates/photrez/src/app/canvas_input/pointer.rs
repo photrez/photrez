@@ -36,11 +36,8 @@ impl App {
         doc_size: (u32, u32),
     ) -> Option<(f64, f64)> {
         let camera = self.active_camera();
-        let pending_crop_free_coordinates = self
-            .pending_gesture
-            .as_ref()
-            .is_some_and(|pending| pending.crop_pasteboard || pending.crop_modern_create);
-        if pending_crop_free_coordinates {
+        let active_free_drag = self.pending_gesture.is_some() || self.input.has_active_brush();
+        if active_free_drag {
             canvas_doc_coords_free(position, bounds, doc_size, camera)
         } else {
             canvas_doc_coords(position, bounds, doc_size, camera)
@@ -792,6 +789,7 @@ impl App {
             self.state.update(cx, |state, _| {
                 crate::app::crop::restore_crop_snapshot(state, update)
             });
+            self.track_edge_scroll(event.position, cx);
             cx.notify();
             return;
         }
@@ -933,7 +931,12 @@ impl App {
                         .flatten(),
                 )
             } else {
-                let (x, y, width, height) = gesture_rect(pending);
+                let rect = gesture_rect(pending);
+                let (x, y, width, height) = if pending.tool == ToolId::Selection {
+                    clamp_selection_rect(rect, f64::from(doc_size.0), f64::from(doc_size.1))
+                } else {
+                    rect
+                };
                 [x, y, width, height]
             };
             match pending.tool {

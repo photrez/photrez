@@ -713,6 +713,7 @@ impl App {
             autosave_interval_secs,
             autosave_in_flight: false,
             autosave_superseded: false,
+            autosave_cancel: None,
             tab_hover_task: None,
             tab_hover_doc: None,
             autosave_cache_root: None,
@@ -763,7 +764,7 @@ impl App {
         register_modal_guarded_action::<SaveDocument>(cx, App::save_document_action);
         register_modal_guarded_action::<NewDocumentAction>(cx, App::new_document_action);
         register_global_action::<ToggleSidePanelsAction>(cx, App::toggle_side_panels_action);
-        register_global_action::<canvas_input::ToggleChromeAction>(cx, App::toggle_chrome_action);
+        register_guarded_action::<canvas_input::ToggleChromeAction>(cx, App::toggle_chrome_action);
         register_modal_guarded_action::<SaveDocumentAs>(cx, App::save_document_as_action);
         register_modal_guarded_action::<OpenDocument>(cx, App::open_document_action);
         register_modal_guarded_action::<ExportDocument>(cx, App::export_document_action);
@@ -867,7 +868,7 @@ impl App {
         register_guarded_action::<layers::FlattenDocumentAction>(cx, App::flatten_document_action);
         register_global_action::<selection::SelectAllAction>(cx, App::select_all_action);
         register_guarded_action::<selection::DeselectAction>(cx, App::deselect_action);
-        register_global_action::<selection::ToggleSelectionEditModeAction>(
+        register_guarded_action::<selection::ToggleSelectionEditModeAction>(
             cx,
             App::toggle_selection_edit_mode_action,
         );

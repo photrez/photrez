@@ -433,15 +433,15 @@ fn the_copies_row_is_a_typed_field_not_a_stepper(cx: &mut gpui_kit::TestAppConte
         let typed = content.read(cx).state_for_test().read(cx).print.copies;
         assert_eq!(typed, 12, "typing 12 commits twelve copies");
 
-        // Over the ceiling: the field clamps to 99 rather than accepting 999.
+        // Over the ceiling: the field clamps to 999.
         window.click("print-copies", cx);
-        for key in ["9", "9", "9"] {
+        for key in ["1", "5", "0", "0"] {
             window.press(key, cx);
         }
         window.press("enter", cx);
         window.render_frame(cx);
         let ceiling = content.read(cx).state_for_test().read(cx).print.copies;
-        assert_eq!(ceiling, 99, "the typed count keeps the 99-copy ceiling");
+        assert_eq!(ceiling, 999, "the typed count keeps the 999-copy ceiling");
 
         // Under the floor: a zero commits one copy, not zero.
         window.click("print-copies", cx);
@@ -551,7 +551,7 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
                 .expect("size basis recorded")
                 .0
         });
-        let expected = (height_seed / basis_w * 100.0).round().clamp(10.0, 400.0) as u32;
+        let expected = (height_seed / basis_w * 100.0).round().clamp(1.0, 1000.0) as u32;
         for key in height_seed.to_string().chars() {
             window.press(&key.to_string(), cx);
         }

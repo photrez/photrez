@@ -120,10 +120,12 @@ impl App {
         {
             let bounds = &self.state.read(cx).bounds;
             bounds.slider_capture.set(None);
+            bounds.print_preview_capture.set(None);
             bounds.brush_menu_capture.set(None);
             bounds.nav_zoom_capture.set(None);
             bounds.nav_pan_capture.set(None);
         }
+        crate::views::dialogs::print::clear_preview_drag();
         window.release_pointer();
         self.clear_layer_drag_and_hover(cx);
         self.cancel_canvas_gesture(cx);
@@ -263,6 +265,11 @@ impl App {
                     self.deselect(cx)
                 } else {
                     let rect = gesture_rect(&pending);
+                    let rect = if let Ok((doc_w, doc_h)) = self.active_document_size() {
+                        clamp_selection_rect(rect, doc_w, doc_h)
+                    } else {
+                        rect
+                    };
                     self.apply_selection(rect, cx)
                 }
             }
@@ -1148,6 +1155,22 @@ pub(crate) fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, 
     let y = start.1.min(end.1);
     let width = (start.0 - end.0).abs().max(1.0);
     let height = (start.1 - end.1).abs().max(1.0);
+    (x, y, width, height)
+}
+
+fn clamp_selection_rect(
+    rect: (f64, f64, f64, f64),
+    doc_w: f64,
+    doc_h: f64,
+) -> (f64, f64, f64, f64) {
+    let left = rect.0.clamp(0.0, doc_w);
+    let top = rect.1.clamp(0.0, doc_h);
+    let right = (rect.0 + rect.2).clamp(0.0, doc_w);
+    let bottom = (rect.1 + rect.3).clamp(0.0, doc_h);
+    let width = (right - left).max(1.0).min(doc_w.max(1.0));
+    let height = (bottom - top).max(1.0).min(doc_h.max(1.0));
+    let x = left.min((doc_w - width).max(0.0));
+    let y = top.min((doc_h - height).max(0.0));
     (x, y, width, height)
 }
 

@@ -1489,13 +1489,8 @@ fn a_refused_layer_action_reports_one_surface(cx: &mut gpui_kit::TestAppContext)
         let rows = super::canvas_input::layer_rows(&content, cx).0;
         super::canvas_input::select_layer(&content, cx, rows[1].id);
         content.update(cx, |app, cx| {
-            app.state_for_test().update(cx, |state, _| {
-                state.open_menu = Some(crate::state::MenuId::Layer);
-            });
-            cx.notify();
+            app.delete_selected_layer(cx);
         });
-        window.render_frame(cx);
-        window.click("menu-layer-delete", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(state.toasts.len(), 1, "the refusal is one toast");

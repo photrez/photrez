@@ -375,7 +375,7 @@ impl App {
         if basis <= 0.0 || !basis.is_finite() {
             return;
         }
-        let percent = (value / basis * 100.0).round().clamp(10.0, 400.0) as u32;
+        let percent = (value / basis * 100.0).round().clamp(1.0, 1000.0) as u32;
         self.state.update(cx, |state, _| {
             state.print.scale_to_fit = false;
             state.print.scale_percent = percent;
@@ -779,7 +779,7 @@ impl App {
                 self.set_transform_field(id, value, cx)
             }
             "print-copies" => {
-                let copies = value.round().clamp(1.0, 99.0) as u32;
+                let copies = value.round().clamp(1.0, 999.0) as u32;
                 self.state
                     .update(cx, |state, _| state.print.copies = copies);
                 Ok(())
@@ -797,9 +797,12 @@ impl App {
                 Ok(())
             }
             "print-scale" => {
-                let percent = value.round().clamp(10.0, 400.0) as u32;
-                // Cancel re-applies the opening value: keep Scale to Fit unless it changed.
-                if self.state.read(cx).print.scale_percent != percent {
+                let percent = value.round().clamp(1.0, 1000.0) as u32;
+                let (scale_to_fit, current_scale) = {
+                    let state = self.state.read(cx);
+                    (state.print.scale_to_fit, state.print.scale_percent)
+                };
+                if scale_to_fit || current_scale != percent {
                     self.state.update(cx, |state, _| {
                         state.print.scale_percent = percent;
                         state.print.scale_to_fit = false;
@@ -859,8 +862,8 @@ pub(crate) fn clamp_num_field_step(id: &str, value: f64, print_unit: &str) -> f6
         "opt-stroke-width" => value.clamp(1.0, 200.0),
         "opt-crop-angle" => value.clamp(-45.0, 45.0),
         "sel-w" | "sel-h" | "prop-w" | "prop-h" => value.max(1.0),
-        "print-copies" => value.clamp(1.0, 99.0),
-        "print-scale" => value.clamp(10.0, 400.0),
+        "print-copies" => value.clamp(1.0, 999.0),
+        "print-scale" => value.clamp(1.0, 1000.0),
         "print-margins" => value.max(0.0),
         "print-width" | "print-height" => {
             let min = if print_unit == "px" { 1.0 } else { 0.1 };
@@ -1051,7 +1054,9 @@ mod tests {
         assert_eq!(clamp_num_field_step("layers-opacity", -5.0, "mm"), 0.0);
         assert_eq!(clamp_num_field_step("layers-opacity", 105.0, "mm"), 100.0);
         assert_eq!(clamp_num_field_step("print-copies", 0.0, "mm"), 1.0);
-        assert_eq!(clamp_num_field_step("print-copies", 120.0, "mm"), 99.0);
+        assert_eq!(clamp_num_field_step("print-copies", 1200.0, "mm"), 999.0);
+        assert_eq!(clamp_num_field_step("print-scale", 0.0, "mm"), 1.0);
+        assert_eq!(clamp_num_field_step("print-scale", 1500.0, "mm"), 1000.0);
         assert_eq!(clamp_num_field_step("print-width", 0.0, "px"), 1.0);
         assert_eq!(clamp_num_field_step("print-width", 0.0, "mm"), 0.1);
     }
