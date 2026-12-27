@@ -4,28 +4,35 @@ All notable changes to Photrez will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once stable releases begin.
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-27
 
-**0.2.0 - The Native Update.** The editor is one native Rust application: GPUI draws the window, the menus, the canvas and the panels.
+**0.2.0 - The Native Update.** The editor is one native Rust application: GPUI draws the window, menus, canvas and panels, while `photrez-core` owns the document, pixels and history.
 
 ### Added
 
-- **Text layers** - live, re-editable text with styles and alignment, persisted as non-destructive metadata.
-- **Shape layers** - parametric rectangle, ellipse, line, triangle, star, arrow, heart, diamond, speech bubble and hexagon, ten kinds in the option bar, with fill and stroke controls.
-- **All 12 blend modes** - identical preview and export output.
+- **Tiled engine architecture** - sparse 256 px copy-on-write `TileGrid` (0 B for empty tiles), lazy per-tile mipmap pyramid (LOD 1/2, 1/4, 1/8), parallel CPU compositing, and async heavy-operation dispatch with version, epoch and generation guards.
+- **Windows Direct3D 11 GPU viewport** - `Auto (GPU)` default on Windows with automatic CPU fallback and a live `CPU Only` toggle in Settings; macOS and Linux use exact CPU compositing.
+- **Performance settings** - `Settings -> Performance` adds Viewport Renderer, Smart Auto Memory Limit (`Auto` = 50% RAM clamped to 512 MiB to 16 GiB, plus manual presets), History States, Async Autosave interval (`Off`, `1`, `3`, `5` min) with cancellation on manual save, Clear Cache, and a live `History + Cache` memory readout.
+- **15 UI languages** - English (`en`), Indonesian (`id`), 7 international locales (`de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`), and 6 Indonesian regional locales (`ban`, `bjn`, `jv`, `min`, `nij`, `su`), with CJK font fallbacks (`zh-CN`, `ja`, `ko`).
+- **Text layers** - live, re-editable point and area text persisted as non-destructive metadata in `.ptz`, with 1-step undo, clean `Escape`, live draft style rollback, 9 CSS font weights (`100..900`), corner-handle glyph scaling, stroke slider drag batching, searchable Rich Font Picker (Recent, Favorites and live hover preview), and `Rasterize Layer` in the `Layer` menu and layer context menu.
+- **Shape layers** - 10 parametric shape kinds and 11 option-bar presets (including directional `Arrow` alongside `Block Arrow`), unified Fill popover (Solid, Linear and Radial Gradient, None), directional Line/Arrow with `Shift` 45-degree snap and `Alt` centered drag, click-to-select, and a 3 px accidental-click guard.
+- **Save, Save As and Export** - multi-format Save and Save As (`.ptz`, `.png`, `.jpg`/`.jpeg`, `.webp`), in-place `Ctrl+S` for single-layer flat images, multi-layer flatten confirmation with an optional sibling `.ptz` backup, per-format JPEG quality dialog, async off-thread save progress bar with Cancel, and Quick Export direct save picker.
+- **Print dialog and Windows print engine** - live composited preview with paper drag reposition, `Top`/`Left` offsets when uncentered, printer-reported paper sizes, 300 PPI physical `Scale 100%`, `Copies` (`1..=999`), `Scale` (`1..=1000%`), editable margins, native Windows `DocumentPropertiesW` (`Print Settings...`), and async print status feedback (`Preparing...` to `Sent to printer`).
+- **All 12 blend modes** - identical preview, save, print and export output.
+- **Whole-canvas transforms and workspace UX** - whole-canvas Rotate (`90 CW`, `90 CCW`, `180`) and Flip (`H`, `V`), rebuilt Brush Context Menu (live tip preview and editable value badges), Layers header `Opacity 100%` popover, editable HSB/RGB/HEX Color Picker with non-modal canvas sampling and live canvas preview for Text and Shape, paint confirmation prompts for live adjustments (`Apply & Paint` vs WYSIWYG `Paint as-is`) and visible unlocked Text/Shape layers, destructive Crop bake with `Fill BG` and Modern/Classic modes, global canvas shortcut routing with macOS `Cmd` primary shortcut normalization, dual-tone native Windows cursors (`OpenHand`/`Grabbing`, 16-angle Rotate, tool icons), and a click-through Brush Ring overlay.
 - **Per-OS release archives** - Windows `.zip`, macOS and Linux `.tar.gz`, each containing the executable plus `LICENSE`, `NOTICE` and `THIRD_PARTY.md`, with `SHA256SUMS` attached to the release.
 
 ### Changed
 
 - **Native application shell.** The window, menus, dialogs, canvas, panels and tool bars are Rust (GPUI) code; there is no embedded browser engine, no JavaScript runtime and no IPC bridge in the product path.
-- Rust `photrez-core` is the canonical document, pixel, and history authority.
+- Rust `photrez-core` is the canonical document, pixel and history authority.
 - `.ptz` files are written by the Rust core; current format version is v3 and remains backward-compatible from v0.1.0.
+- **Release binary size tuning.** `[profile.dist]` enables `strip`, fat LTO, and `opt-level = "s"` on the UI shell while keeping pixel and engine crates at `opt-level = 3`.
 - **Fewer Linux runtime dependencies.** A Linux build needs an X11 or Wayland session, fontconfig/freetype, and a Vulkan or GL driver. It needs no WebKitGTK, appindicator or CUPS packages.
 - Version numbers are derived from the crate manifest only.
-- **Keyboard access.** Every inline numeric field and every dialog field is now a tab stop with one shared focus treatment, Tab cannot leave an open dialog, and closing a dialog returns focus to whatever held it beforehand.
+- **Keyboard access.** Every inline numeric field and every dialog field is a tab stop with one shared focus treatment, Tab cannot leave an open dialog, and closing a dialog returns focus to whatever held it beforehand.
 - **Tooltips on the tool rail.** Hovering a tool button shows its name and shortcut key, including the variant suffix on tools that offer right-click options; the foreground colour swatch shows its name.
-- **Print paper sizes come from the printer.** The Paper Size field lists the sizes the selected printer reports and only offers the unlisted value when the driver returns none, instead of assuming every printer's list is empty.
-- **Transform frame only where it has work to do.** With one layer selected under Move, the canvas no longer paints the eight-handle frame. It appears for a multi-layer selection, and a drawn shape keeps its handles because selecting it is part of drawing it.
+- **Transform frame behavior.** Under Move, a selected layer shows the eight-handle transform frame and rotate pin at rest, and hides the frame during active Move drags to keep the canvas unobstructed. Multi-layer selections and drawn shapes show the same frame.
 - **Focus and page edges painted as borders.** The text-edit band and the artboard page edge are drawn as border lines, a 1px page border with a 1px outer ring. A drop shadow in this paint path fills its whole rectangle, so the shadow version would have darkened the surface the user types into.
 
 ### Fixed
@@ -41,9 +48,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Known limitations
 
-- **Print is Windows-only.** On macOS and Linux the print dialog reports an unsupported-platform error instead of printing. PNG/JPEG/WebP export works on all three platforms.
-- Release archives are **unsigned**: the operating system may warn on first launch, and `SHA256SUMS` is the only integrity check. There is no auto-updater.
-- Windows archives contain a bare executable rather than an installed application, so the OS does not register file associations or a Start Menu entry automatically.
+- **Print is Windows-only.** On macOS and Linux the print dialog returns a typed unsupported-platform error instead of printing. PNG/JPEG/WebP export works on all three platforms.
+- **WebP export is lossless-only.** The quality slider in the Export dialog does not change WebP output.
+- **GPU viewport is Windows Direct3D 11 only.** macOS and Linux use the CPU compositor. Users on older Windows GPUs (such as Intel HD 4600, not yet physically verified on the final build) can switch to `Settings -> Performance -> CPU Only`.
+- **Release archives are unsigned.** The operating system may warn on first launch, and `SHA256SUMS` is the only integrity check. There is no installer, file-association registration, Start Menu entry or auto-updater.
+- **No screen-reader accessibility tree.** The current GPUI runtime exposes no platform accessibility provider.
 
 ### Performance and quality
 

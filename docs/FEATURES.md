@@ -15,12 +15,12 @@ because it has not been built yet.
 
 | Status | Capability |
 | --- | --- |
-| Shipped | The native window renders the document composited by `photrez-core` through one display pass, with the transparent checkerboard behind the page. |
-| Shipped | Open and save layered `.ptz` projects carrying raster, shape and text layers. The writer emits `version: 3`. Opening a project reads the header version and accepts 1 through 3, so a file from the earliest release opens and is written back at the current version. A missing number or one outside that range is refused as an invalid or unsupported document version. |
-| Shipped | Import PNG, JPEG, WebP and BMP images, with dimensions and memory checked against the 16384 px / 1 GiB product bounds before decoding. |
-| Shipped | Pan and zoom the camera: wheel zoom anchored at the pointer, Space and middle-drag pan, Fit to Screen (`Ctrl+0`), Actual Size (`Ctrl+1`), `Ctrl+=`/`Ctrl+-`. |
-| Shipped | Multiple documents in a tab strip; each tab keeps its own camera; closing the last document shows the welcome card with quick presets. |
-| Shipped | Moving a raster layer shows a full-resolution, region-composited live preview while dragging. |
+| Shipped | Sparse 256 px copy-on-write `TileGrid` storage (0 B for empty tiles) with a lazy per-tile mipmap pyramid (LOD 1/2, 1/4, 1/8) and parallel CPU compositing in `photrez-core`. On Windows the viewport defaults to Direct3D 11 `Auto (GPU)` with automatic CPU fallback and a live `CPU Only` toggle in Settings; macOS and Linux render through exact CPU compositing with the transparent checkerboard behind the page. |
+| Shipped | Open and save layered `.ptz` projects carrying raster, shape and text layers, plus multi-format Save and Save As for `.ptz`, `.png`, `.jpg`/`.jpeg` and `.webp`. The `.ptz` writer emits `version: 3`, and opening accepts versions 1 through 3 so files from the earliest release open and write back at the current version. A missing or out-of-range version is refused. |
+| Shipped | Import PNG, JPEG, WebP and BMP images (applying EXIF orientation on JPEG and valid WebP imports; PNG ignores EXIF orientation), with dimensions and memory checked against the 16384 px / 1 GiB product bounds before decoding. |
+| Shipped | Pan and zoom the camera: wheel zoom anchored at the pointer, Space and middle-drag pan, Fit to Screen (`Ctrl+0`), Actual Size (`Ctrl+1`), `Ctrl+=`/`Ctrl+-` (with `Cmd` primary shortcuts on macOS). |
+| Shipped | Multiple documents in a tab strip (up to 16 open tabs); each tab keeps its own camera; closing the last document shows the welcome card with quick presets. |
+| Shipped | Whole-canvas Rotate (`90 CW`, `90 CCW`, `180`) and Flip (`H`, `V`) as one undoable core step, plus moving a raster layer with a live region-composited preview while dragging. |
 | Not implemented | Adjustment layers and group layers: the production loader refuses them with a typed error; per-layer Basic Adjustments on raster layers are available. |
 | Not implemented | PSD import/export. |
 
@@ -29,17 +29,18 @@ because it has not been built yet.
 | Status | Capability |
 | --- | --- |
 | Shipped | Ten-tool rail: Move (`V`), Selection (`M`), Crop (`C`), Eyedropper (`I`), Brush (`B`), Eraser (`E`), Paint Bucket (`G`), Gradient (`Shift+G`), Shape (`U`), Text (`T`), with an option bar for the active tool. |
-| Shipped | Brush and eraser with separate size/hardness/strength plus flow and smoothing, six presets, a calibrated soft-edge profile, `[`/`]` size steps, Shift+`[`/`]` hardness steps, Shift-click straight lines, Shift-drag axis lock, Alt-hold colour sampling, and a right-click brush menu over the canvas. A 20% alpha size ring follows the pointer and keeps a centre crosshair for the brush. On Windows the ring is a separate click-through layered window, so moving it does not repaint the shell and the system pointer is hidden; other platforms paint the ring and hide the system pointer, and very large rings use the painted ring. On the Background layer the eraser paints the background swatch instead of erasing to transparent. |
-| Shipped | Paint Bucket with tolerance, contiguous toggle and selection-aware fill; Gradient with linear/radial types, presets, reverse, and a live distance/angle overlay during the drag. |
-| Shipped | Shape tool with ten kinds (rectangle, ellipse, line, triangle, star, block arrow, heart, diamond, speech bubble, hexagon) kept parametric, with fill and stroke popovers for colour and width. A shape layer saved with a linear or radial gradient fill renders from that definition (closed shapes; a Line renders its stroke instead); the popover edits solid colour only. |
-| Shipped | Eyedropper samples the composited canvas and shows the hex value, with an optional auto-copy preference. |
-| Partial | Crop with a Modern mode that tracks picture offset in screen pixels and renders nonzero offset and straighten rotation through a derived viewport raster; preview rebuilding is asynchronous. The bar supports handle resize, frame move, ratio presets and locking, Size mode at a 300 PPI base, delete-cropped-pixels and fill-background options, straighten and quarter-turn controls, five composition guides, arrow-key nudge and per-crop undo. Apply, Enter, the bar button and double-click share one region resolver; Classic mode moves the frame over a still picture. Gaps: low-zoom memory qualification, remaining lifecycle cases, snap and rotation ring, rotated Classic frame, hidden preview, and rendered shield or handle styling. |
+| Shipped | Brush and eraser with separate size, hardness and strength plus flow and smoothing, six presets, a calibrated soft-edge profile, `[`/`]` size steps, Shift+`[`/`]` hardness steps, `Alt+RightDrag` size/hardness HUD, Shift-click straight lines, Shift-drag axis lock, Alt-hold Eyedropper sampling, and a rebuilt right-click brush menu over the canvas (live tip preview and editable value badges). A 20% alpha size ring follows the pointer and keeps a centre crosshair for the brush, with live GPU and CPU large-brush previews. On Windows the ring is a separate click-through layered window so moving it does not repaint the shell; other platforms paint the ring, and very large rings use the painted ring. On the Background layer the eraser paints the background swatch instead of erasing to transparent. |
+| Shipped | Paint protection and confirmation prompts: `lock_transparency` blocks the eraser on non-Background layers and preserves alpha for Brush, Paint Bucket, Gradient and Fill; hidden layers block paint writes; painting on a layer with live Basic Adjustments prompts `Apply & Paint` (core bake) or session-remembered WYSIWYG `Paint as-is`; painting or filling on visible unlocked Text or Shape layers prompts to rasterize. |
+| Shipped | Paint Bucket with tolerance, contiguous toggle and selection-aware fill; Gradient with linear/radial types, presets, reverse, Shift 45-degree angle snapping and a live distance/angle overlay during the drag. |
+| Shipped | Shape tool with 10 parametric shape kinds and 11 option-bar presets (rectangle, ellipse, line, directional arrow, triangle, star, block arrow, heart, diamond, speech bubble, hexagon), a unified Fill popover (Solid, Linear and Radial Gradient, None), stroke controls, directional Line/Arrow with `Shift` 45-degree snap and `Alt` centered drag, click-to-select, and a 3 px accidental-click guard. |
+| Shipped | Eyedropper samples the composited canvas on click or click-and-drag, shows the hex value, and offers an optional auto-copy preference. |
+| Shipped | Crop with Modern and Classic interaction modes, destructive pixel bake (`Delete Cropped Pixels`) and `Fill BG`, handle resize, frame move, ratio presets and locking, Size mode at a 300 PPI base, straighten and quarter-turn controls, five composition guides (none, thirds, grid, diagonal, golden), arrow-key nudge (including rotated Modern nudge), `Ctrl+0` Modern-mode frame recenter, and per-crop undo. Apply, Enter, the bar button and double-click share one region resolver, and large destructive crops run asynchronously. |
 
 ## Layers and history
 
 | Status | Capability |
 | --- | --- |
-| Shipped | Layers panel: add, delete, inline rename (double-click the name or `F2`; Enter or an outside click commits, Escape cancels), duplicate, merge down, merge selected, flatten, stamp visible, reorder, visibility eye on the row's leading edge, lock toggle, opacity, blend mode and live row thumbnails. New layers are numbered like Photoshop (`Layer 1`, `Layer 2`); duplicates use the copy suffix (`Layer 1 copy`). Merge down keeps the lower layer's name; merge selected keeps the topmost selected name. A dragged row carries a compact pill with its thumbnail or `T` badge and a multi-selection count, and the drop paints one accent insertion edge on the valid side. |
+| Shipped | Layers panel: add, delete, inline rename (double-click the name or `F2`; Enter or an outside click commits, Escape cancels), duplicate, merge down, merge selected, flatten, stamp visible, reorder, visibility eye on the row's leading edge, lock toggles (lock all and lock transparency), header `Opacity 100%` slider popover, blend mode and live row thumbnails. New layers are numbered sequentially (`Layer 1`, `Layer 2`); duplicates use the copy suffix (`Layer 1 copy`). Merge down keeps the lower layer's name; merge selected keeps the topmost selected name. A dragged row carries a compact pill with its thumbnail or `T` badge and a multi-selection count, and the drop paints one accent insertion edge on the valid side. |
 | Shipped | Twelve blend modes (normal, multiply, screen, overlay, darken, lighten, colour dodge/burn, soft/hard light, difference, exclusion) composite identically on screen, save, print and export. |
 | Shipped | Multi-layer selection by Ctrl-toggle and Shift-range in the panel or by marquee drag on empty canvas; batch delete/duplicate/merge and simultaneous canvas drag. |
 | Shipped | Background-layer rules: pinned to the bottom, position/rotation locked, delete refused, renaming converts it to a normal layer. |
@@ -55,25 +56,25 @@ because it has not been built yet.
 | Shipped | Selection option bar reads the committed selection and edits X/Y/W/H/angle through core history; a rotate pin turns the selection with Shift snapping to 15 degrees; `Ctrl+T` toggles the transform chrome. |
 | Shipped | Cut/copy/paste/delete pixels of a selection (`Ctrl+X`/`Ctrl+C`/`Ctrl+V`/`Delete`); paste creates a new layer, and a copied selection can be pasted into another document. |
 | Shipped | Move-tool layer drag with snapping to layer and canvas edges/centres plus guide lines, Alt to disable, arrow-key nudge (1 px, 10 px with Shift). |
-| Shipped | Layer transform frame with eight resize handles, rotation, flip, reset and a distance/size HUD that follows the pointer at fixed screen scale. The frame shows for the selected layer under the Move tool, including at rest and while dragging, and for several layers selected together. |
+| Shipped | Layer transform frame with eight resize handles, a fixed-screen rotate pin, flip, reset and a distance/size HUD that follows the pointer at fixed screen scale. Under the Move tool, the frame shows at rest for a selected layer or multi-layer selection, and hides during active Move drags to keep the canvas unobstructed. |
 | Shipped | Opacity-aware hit testing: clicking a transparent corner falls through to the layer beneath; text and shape layers select by their box. |
 
 ## Text
 
 | Status | Capability |
 | --- | --- |
-| Shipped | Text tool (`T`): click starts an empty point-text session; typing is WYSIWYG through the document's own rasterizer; `Ctrl+Enter` commits one core history entry and names the layer from its content; Escape cancels; click-away commits; an empty buffer is discarded. |
-| Shipped | Text option bar and Properties typography branch carry a live font-family selector over the system and bundled faces, size, alignment, colour, and a stroke popover (width, colour, outside/center/inside); line height and tracking appear in edit mode. |
-| Shipped | Text rendering covers point and area text with fill, stroke, weight, italic, underline and strikethrough; golden PNGs pin the measured cases. |
+| Shipped | Text tool (`T`): click starts an empty point-text session (drag creates an area-text box); typing is WYSIWYG through the document's own rasterizer; `Ctrl+Enter` or click-away commits one core history entry and names the layer from its content; Escape cancels cleanly with live draft style rollback; an empty buffer is discarded. |
+| Shipped | Text option bar and Properties typography branch carry a shared searchable Rich Font Picker (system and bundled faces, Recent, Favorites and live hover preview), size, 9 CSS font weights (`100..900`), alignment, colour, and a stroke popover (width with slider drag batching, colour, outside/center/inside); line height and tracking appear in edit mode. |
+| Shipped | Text rendering covers point and area text with fill, stroke, weight, italic, underline, strikethrough and direct corner-handle glyph scaling in one history entry; golden PNGs pin the measured cases. |
 | Shipped | Text layers persist as re-editable metadata in `.ptz` and stay parametric across document boundaries. |
-| Shipped | Rasterize a text layer from its option bar: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text. Text that fails validation, such as a non-finite size, is refused with a typed error and stays a text layer. |
+| Shipped | Rasterize a text or shape layer from `Layer > Rasterize Layer` or the layer context menu: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text or a parametric shape. Invalid text parameters (such as a non-finite size) are refused with a typed error. |
 
 ## Colour
 
 | Status | Capability |
 | --- | --- |
-| Shipped | Foreground/background swatches on the tool rail with swap. |
-| Shipped | Colour picker: saturation/value box and hue strip with pointer capture (a drag released outside keeps tracking), six-digit hex entry, Cancel/Escape/outside-click revert and Enter/OK commit. |
+| Shipped | Foreground/background swatches on the tool rail with swap (`X`) and reset (`D`). |
+| Shipped | Colour picker: saturation/value box and hue strip with pointer capture (a drag released outside keeps tracking), six editable HSB/RGB fields plus six-digit HEX entry, non-modal canvas sampling, live canvas preview for Text and Shape layers, 1-step OK/Enter commit, and clean Cancel/Escape/outside-click revert with 0 history entries. |
 | Shipped | The picker targets the right thing by context: the paint foreground/background, the selected text layer's colour in edit mode, or a shape's fill/stroke colour. |
 
 ## Dialogs and export
@@ -84,20 +85,19 @@ because it has not been built yet.
 | Shipped | New Document dialog with category tabs (Paper, Social Media, Web & Video, Photography), a preset grid, and a Name/Width/Height/Unit/Background form; defaults to 1080x1080 white. |
 | Shipped | Unit-aware dimension fields (px/in/cm/mm/pt at 96 DPI) shared by New Document and Resize Canvas, with the aspect lock deriving the linked dimension. |
 | Shipped | Resize Canvas dialog with unit selects, Keep-proportions lock and maximum-dimension warning. |
-| Shipped | Settings dialog chooses the UI language and persists it; About dialog shows the native stack, version and locale line. |
-| Shipped | Save (`Ctrl+S`) and Save As (`Ctrl+Shift+S`) write `.ptz` projects; an imported flat image routes Save to Save As. |
-| Shipped | Export dialog (`Ctrl+Alt+E`) writes the composite as PNG, JPEG or WebP with a quality slider for lossy formats; WebP export is currently the lossless path (quality is ignored), a documented deviation. |
-| Shipped | Autosave writes dirty documents to the app cache on a 60-second timer, and a startup recovery pass offers them again after an abnormal exit. An archive is skipped when it belongs to the document already open and is no newer than the file on disk; anything uncertain still offers. Discard removes only the archives the prompt listed, so a skipped one survives a Discard aimed at another document, and a row whose document is already open says so instead of opening a second copy. |
+| Shipped | Settings dialog chooses among the 15 shipped UI languages and configures Performance: Viewport Renderer (`Auto (GPU)` / `CPU Only` on Windows), Smart Auto Memory Limit (`Auto` = 50% RAM clamped to 512 MiB to 16 GiB, plus manual presets), History States, Async Autosave Interval (`Off`, `1`, `3`, `5` min), Clear Cache, and a live `History + Cache` memory readout. About dialog shows the native stack, live renderer, version and locale line. |
+| Shipped | Save (`Ctrl+S`) and Save As (`Ctrl+Shift+S`) support `.ptz`, `.png`, `.jpg`/`.jpeg` and `.webp`. Single-layer flat images save in place on `Ctrl+S`; saving a multi-layer document to a flat format shows a flatten confirmation with an optional sibling `.ptz` backup; JPEG Save As always opens a quality dialog, while `Ctrl+S` on a single-layer JPEG opens it only when no quality is saved yet (reusing the stored quality otherwise); saves run asynchronously off the UI thread with a status-bar progress bar and Cancel. |
+| Shipped | Export dialog (`Ctrl+Alt+E`) writes the composite as PNG, JPEG or WebP with progress/done feedback and a quality slider for JPEG (WebP export uses the lossless path, so quality is ignored); Quick Export opens the direct save picker and shows a completion toast. |
+| Shipped | Async autosave writes dirty documents to the app cache on a configurable timer (`Off`, `1`, `3`, `5` min; default 1 minute), cancels pending work on manual save, and offers startup recovery after an abnormal exit. An archive is skipped when it belongs to the document already open and is no newer than the file on disk; anything uncertain still offers. Discard removes only the archives the prompt listed, and a row whose document is already open says so instead of opening a second copy. |
 
 ## Print
 
 | Status | Capability |
 | --- | --- |
-| Shipped | Print dialog and inspector (`Ctrl+P`): paper preview with dashed page, Printer Setup / Color Management / Position and Size sections, 10-400% scale track and Show Paper White option. |
-| Shipped | On Windows the composite is sent through the platform print service to the printer chosen in the dialog, with the copies, orientation and paper size selected there. |
-| Partial | The printer list comes from the system spooler, and a failed enumeration is reported with its reason instead of an empty list. Paper sizes come from a built-in table, and margins are typed rather than read from the driver. |
+| Shipped | Print dialog and inspector (`Ctrl+P`): live composited document preview with paper click-drag reposition, `Top`/`Left` offset controls when uncentered, Printer Setup / Color Management / Position and Size sections, `Copies` (`1..=999`), `Scale` (`1..=1000%`, track `10..=400%`), 300 PPI physical `Scale 100%`, Scale to Fit with prior-scale restore, editable margins, and Show Paper White. |
+| Shipped | On Windows the printer list and paper sizes come from the system spooler (failed enumeration reports its reason), native `DocumentPropertiesW` (`Print Settings...`) runs off the UI thread, and async printing sends the composite through GDI with `Preparing...` to `Sent to printer` feedback. |
+| Partial | Margins are editable in the dialog rather than read from the printer driver's hardware minimum margins. |
 | Not implemented | Printing on macOS and Linux returns a typed unsupported-platform error instead of spooling. |
-| Not implemented | Print-properties (device-mode) UI, the selected printer's own paper list, and its hardware minimum margins. |
 
 ## Shell and input
 
@@ -106,7 +106,7 @@ because it has not been built yet.
 | Shipped | Title bar and eight top-level menus that open at fixed origins, dismiss on outside click, and enable/disable rows from live document state; the canvas and layer context menus follow the same gates. |
 | Shipped | Right dock with Properties, Adjustments, Layers and History panels plus the Navigator, filling the window at any size. |
 | Partial | The Navigator shows the page thumbnail and the viewport frame inside it, collapses to its header, fits the view from its header button, and carries a zoom row (minus, track, plus, percent) spanning 5 % to 400 %; with no document open the preview shows a no-image state and the row answers nothing. The track has no drag-free keyboard path and the row's range is narrower than the camera's own 1 % to 10000 % (`CAMERA_MIN_ZOOM` and `CAMERA_MAX_ZOOM` in `crates/photrez/src/display/canvas_bridge/camera.rs`); the `View` menu and `Ctrl+=` / `Ctrl+-` step zoom outside it. |
-| Shipped | Status bar reads canvas size, zoom percent, active tool, hint, selected layer and frame timing, marks the autosave state with its colour dot beside the words, and opens the dock's History panel from its History trigger. |
+| Shipped | Status bar reads canvas size, zoom percent, active tool, hint, selected layer (including multi-layer count), Shift 45-degree gradient angle sync and frame timing, marks the autosave state with its colour dot beside the words, and opens the dock's History panel from its History trigger (disabled when no image is open; History shows a `"No image open"` empty state). |
 | Shipped | Tool option bars reflow against their real width, and the Move, Selection, Brush, Crop, Text, Paint Bucket and Gradient bars open an overflow panel holding the controls they fold away, while Crop's Cancel and Apply stay pinned. The Move bar's transform cells read the selected layer: X, Y and rotation are editable and commit through core history, W and H show its scaled frame, and a locked layer answers no edit. |
 | Shipped | The wide crop bar shows advanced controls inline; the narrow layout puts them under More. These controls include straighten angle, quarter-turn buttons, five composition guides (none, thirds, grid, diagonal, golden), and the Modern/Classic interaction selector. |
 | Shipped | The right dock's Properties transform rows read the selected layer: X, Y, W, H and R show its frame and commit through core history, Scale shows the percentage that produced that frame, and the link decides whether a size edit moves one axis or both. |
@@ -115,9 +115,10 @@ because it has not been built yet.
 | Shipped | An open dialog holds the keyboard: Tab cannot walk out to the canvas or the bars behind it, and when the dialog closes focus returns to the element that held it beforehand. Escape closing the dropdown before the dialog was already tested. |
 | Partial | Nothing is focused when a dialog opens, so no control shows the focus band until the first Tab. The limit is cosmetic, not blocked: one Space press confirms an open New Document dialog with no prior focus step, and Escape dismisses it, because the dialog's own key context answers both. A dialog's primary action is not a focus target on open. Making it one needs a focus handle for a button, which the toolkit does not expose and which the test harness cannot observe, so the change would ship unverifiable. |
 | Partial | The Move bar's W and H fields show the selected layer's scaled frame and take no typed size. A typed size belongs to the Properties panel's transform rows, which commit through core history. |
-| Partial | The tab strip's Export button opens the Export dialog, which takes format, quality and the path before it writes. There is no quick-export menu that writes a PNG, JPG or WebP without the dialog. The tab strip's dock-layout toggle switches the right dock between side-by-side and stacked layouts. |
-| Shipped | Document tabs: create from the strip's plus button or the File menu, switch, reorder, and close through a Save/Discard/Cancel prompt when dirty; the strip's Export button opens the Export dialog. |
-| Shipped | Tooltips on controls, including every tool-rail button and the foreground colour swatch. Each tool shows its shortcut key; the swatch shows its name, which has no key. Also a toast host for warnings such as a locked background layer, a canvas size above the maximum, and a layer drag between documents that a guard refuses. |
+| Shipped | The tab strip's Export menu offers Quick Export (direct save picker for PNG, JPEG or WebP) alongside the Export dialog (`Ctrl+Alt+E`). The tab strip and `View` menu toggle the right dock between Side-by-Side and Stacked layouts. |
+| Shipped | Global canvas shortcut routing with strict focus isolation across panels, sliders, numeric fields and modals, macOS `Cmd` primary shortcut normalization, and layer shortcuts (`0`-`9` quick opacity, `Ctrl+]`/`[` reorder, `Ctrl+Shift+]`/`[` top/above-Background, `Ctrl+G`/`Ctrl+Shift+G` flip). |
+| Shipped | Document tabs: create from the strip's plus button or the File menu, switch, reorder, and close through a Save/Discard/Cancel prompt when dirty; dropping an image onto the tab bar opens it in a new tab. |
+| Shipped | Tooltips on controls, including every tool-rail button and the foreground colour swatch, dual-tone `Space` pan hand cursors (`OpenHand`/`Grabbing`) and native Windows tool/rotate cursors, plus a toast host with severity border colors for warnings and refusals. |
 | Shipped | The window reopens at the remembered position, size and maximized state; a record that no longer lands on a connected display falls back to the centered default. |
 | Shipped | Image files dropped onto the window open as documents. |
 | Not implemented | A screen-reader accessibility tree: the current GPUI runtime exposes no platform accessibility provider. |
@@ -134,10 +135,8 @@ because it has not been built yet.
 
 | Status | Capability |
 | --- | --- |
-| Shipped | English, Indonesian, and Banjar catalogs drive the interface; the language choice persists in settings and startup detects the OS locale. |
-| Partial | 140 rendered strings in the view and component trees are written as literals beside the catalog, each carrying a written exemption reason, so they stay in English whatever the language choice. Localizing any of them needs a new catalog key in every locale, and the catalog rule below names each new key. |
-| Shipped | The `en`, `id`, and `bjn` key sets are held equal by a test, so a key cannot exist in one language and not the other. Deliberately-untranslated literals carry an explicit exemption reason, and the pre-commit guard rejects new hardcoded UI strings in the view and component trees. |
-| Not implemented | Languages beyond English, Indonesian, and Banjar. |
+| Shipped | 15 shipped UI locales: English (`en`), Indonesian (`id`), 7 international locales (`de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`), and 6 Indonesian regional locales (`ban`, `bjn`, `jv`, `min`, `nij`, `su`), with CJK font fallbacks (`zh-CN`, `ja`, `ko`). The language choice persists in settings and startup detects the OS locale. |
+| Shipped | Key-set parity across all 15 catalogs is enforced by a test, so a key cannot exist in one locale and not the others. Deliberately-untranslated literals (such as axis labels, units and format abbreviations) carry an explicit exemption reason, and the pre-commit guard rejects new hardcoded UI strings in the view and component trees. |
 
 ## Packaging
 
