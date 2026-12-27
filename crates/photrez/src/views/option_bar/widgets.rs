@@ -727,19 +727,21 @@ pub(super) fn numeric_field_with_target(
         .child(value_child)
         .when(!suffix.is_empty(), |el| el.child(dim_span(suffix)));
     if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    id,
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        open(app, id, window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
+        field = ui::tabbable_focus(field, &handle)
+            .key_context("NumField")
+            .on_key_down(
+                cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    app.num_field_key_in_row(
+                        id,
+                        event,
+                        window,
+                        move |app, window, cx| {
+                            open(app, id, window, cx);
+                        },
+                        cx,
+                    );
+                }),
+            );
     }
     field
 }

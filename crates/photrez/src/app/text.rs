@@ -32,6 +32,29 @@ enum TextEditStartMode {
 }
 
 impl App {
+    pub(crate) fn begin_new_text_edit(
+        &mut self,
+        layer_id: String,
+        insert_index: usize,
+        doc_x: f64,
+        doc_y: f64,
+        data: TextData,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.ensure_canvas_current(cx) {
+            self.set_status_error(Some(format!("Text: {error}")), cx);
+        }
+        self.start_text_edit(
+            layer_id,
+            Some(insert_index),
+            (doc_x, doc_y),
+            data,
+            TextEditStartMode::NewLayer,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn begin_text_edit(
         &mut self,
         layer_id: String,
@@ -45,6 +68,7 @@ impl App {
         }
         self.start_text_edit(
             layer_id,
+            None,
             (doc_x, doc_y),
             data,
             TextEditStartMode::NewLayer,
@@ -120,6 +144,7 @@ impl App {
     ) {
         self.start_text_edit(
             layer_id,
+            None,
             (doc_x, doc_y),
             data,
             TextEditStartMode::ExistingAtEnd,
@@ -138,6 +163,7 @@ impl App {
     ) {
         self.start_text_edit(
             layer_id,
+            None,
             (doc_x, doc_y),
             data,
             TextEditStartMode::ExistingSelectAll,
@@ -148,6 +174,7 @@ impl App {
     fn start_text_edit(
         &mut self,
         layer_id: String,
+        insert_index: Option<usize>,
         doc_origin: (f64, f64),
         data: TextData,
         mode: TextEditStartMode,
@@ -170,6 +197,7 @@ impl App {
                 .map(|(width, height, _)| (width, height))
                 .unwrap_or((0, 0))
         };
+        let original_data = data.clone();
         self.state.update(cx, |state, _| {
             state.text_edit = Some(TextEditSession {
                 layer_id,
@@ -177,6 +205,8 @@ impl App {
                 doc_y,
                 content,
                 data,
+                original_data,
+                insert_index,
                 caret,
                 selection_anchor: (select_all && caret > 0).then_some(0),
                 preview,
@@ -572,6 +602,9 @@ impl App {
         let left = {
             let state = self.state.read(cx);
             state.text_edit.as_ref().is_some_and(|session| {
+                if session.insert_index.is_some() {
+                    return false;
+                }
                 let text_row = state
                     .layers
                     .iter()
@@ -601,14 +634,52 @@ impl App {
         let doc_id = self.active_doc_id()?;
         let mut data = session.data.clone();
         data.content = session.content.clone();
-        if data == session.data {
+        if session.insert_index.is_none() && data == session.original_data {
             self.discard_text_preview();
             self.state.update(cx, |state, _| state.text_edit = None);
             return Ok(());
         }
         // A recorded edit must be drawable: keep the draft when it produces no ink.
-        if photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER)).is_none() {
+        let Some((raster_w, raster_h, _)) =
+            photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
+        else {
             return Err("Text: the text has no drawable ink".to_string());
+        };
+        if let Some(insert_index) = session.insert_index {
+            let line = session.content.trim().lines().next().unwrap_or("Text");
+            let name: String = if line.chars().count() > 24 {
+                format!("{}...", line.chars().take(24).collect::<String>())
+            } else {
+                line.to_string()
+            };
+            let (layer_width, layer_height) =
+                if data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area {
+                    (data.box_width.max(1.0), data.box_height.max(1.0))
+                } else {
+                    (f64::from(raster_w), f64::from(raster_h))
+                };
+            let layer_id = session.layer_id.clone();
+            self.apply_core_command(
+                &doc_id,
+                Command::AddLayer {
+                    id: layer_id.clone(),
+                    name,
+                    width: layer_width,
+                    height: layer_height,
+                    index: insert_index,
+                    x: Some(session.doc_x),
+                    y: Some(session.doc_y),
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(data),
+                },
+                true,
+                cx,
+            )?;
+            self.project_layers_with_selection(Some(layer_id.as_str()), cx);
+            self.discard_text_preview();
+            self.state.update(cx, |state, _| state.text_edit = None);
+            return Ok(());
         }
         // Auto-rename only newly created text layers; re-editing keeps custom names.
         let name = if session.delete_on_cancel {
@@ -638,18 +709,20 @@ impl App {
         Ok(())
     }
 
-    /// Escape / cancel: drop the session and remove the temporary layer.
+    /// Escape / cancel: drop the session, revert draft style, and avoid polluting history.
     pub(crate) fn cancel_text_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         self.text_edit_drag_anchor = None;
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return Ok(());
         };
-        let doc_id = self.active_doc_id()?;
         self.discard_text_preview();
         self.state.update(cx, |state, _| state.text_edit = None);
-        if !session.delete_on_cancel {
+        self.sync_text_defaults(&session.original_data, cx);
+        if !session.delete_on_cancel || session.insert_index.is_some() {
+            cx.notify();
             return Ok(());
         }
+        let doc_id = self.active_doc_id()?;
         self.apply_core_command(
             &doc_id,
             Command::DeleteLayer {
@@ -765,8 +838,17 @@ impl App {
         if self.gpu_viewport.healthy() {
             // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
             self.discard_text_preview();
+        } else if let Some(insert_index) = session.insert_index {
+            self.refresh_new_text_draft_cpu(
+                &session.layer_id,
+                insert_index,
+                (session.doc_x, session.doc_y),
+                &session.original_data,
+                &data,
+                cx,
+            );
         } else {
-            self.refresh_layer_draft_cpu(&session.layer_id, &session.data, &data, cx);
+            self.refresh_layer_draft_cpu(&session.layer_id, &session.original_data, &data, cx);
         }
         self.state.update(cx, |state, _| {
             if let Some(session) = state.text_edit.as_mut() {
@@ -774,6 +856,111 @@ impl App {
             }
         });
         cx.notify();
+    }
+
+    fn refresh_new_text_draft_cpu(
+        &mut self,
+        layer_id: &str,
+        insert_index: usize,
+        origin: (f64, f64),
+        committed: &TextData,
+        draft: &TextData,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale);
+        if stale && let Err(error) = self.refresh_active_canvas(cx) {
+            self.set_status_error(Some(format!("Text preview: {error}")), cx);
+            return;
+        }
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.clone())
+        else {
+            return;
+        };
+        let (canvas, tile_size) = self
+            .active_document
+            .as_ref()
+            .map(|active| (active.canvas.dimensions(), active.canvas.tile_size()))
+            .unwrap_or_default();
+        let transform = Transform2D {
+            x: origin.0,
+            y: origin.1,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let composite = text_preview_region(&transform, committed, draft, canvas, tile_size)
+            .and_then(|region| {
+                let loaded = self.sessions.get(&doc_id)?.loaded_document();
+                let snapshot = loaded.content_snapshot();
+                let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
+                let mut preview_text = draft.clone();
+                if preview_text.content.trim().is_empty() {
+                    preview_text.content.clear();
+                }
+                let synthetic = PtzLayer {
+                    id: layer_id.to_string(),
+                    name: "Text".to_string(),
+                    width: 1.0,
+                    height: 1.0,
+                    transform,
+                    opacity: 1.0,
+                    blend_mode: photrez_core::document::content::BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                    is_background: None,
+                    layer_type: LayerType::Text,
+                    shape_params: None,
+                    text_data: Some(preview_text),
+                    has_adjustments: None,
+                    basic_adjustment: None,
+                    resource_id: None,
+                };
+                let pos = insert_index.min(layers.len());
+                layers.insert(pos, Arc::new(synthetic));
+                let view = DocumentView {
+                    id: snapshot.id,
+                    name: snapshot.name,
+                    width: snapshot.width,
+                    height: snapshot.height,
+                    layers: &layers,
+                    selection: snapshot.selection,
+                };
+                photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                    view,
+                    &loaded.document,
+                    Some(crate::INTER),
+                    region,
+                )
+                .ok()
+            });
+        let Some(active) = self.active_document.as_mut() else {
+            return;
+        };
+        let retired = active.canvas.discard_preview_patches();
+        self.retired_textures.extend(retired);
+        let Some(composite) = composite else {
+            return;
+        };
+        if let Ok(retired) = active.canvas.upsert_preview_patch(
+            composite.region.x,
+            composite.region.y,
+            composite.region.width,
+            composite.region.height,
+            &composite.pixels,
+        ) {
+            self.retired_textures.extend(retired);
+        }
     }
 
     /// Composite a draft in one tile-aligned region and push it as a preview patch.
@@ -1181,6 +1368,8 @@ mod tests {
             doc_y: 0.0,
             content: content.to_string(),
             data: TextData::default(),
+            original_data: TextData::default(),
+            insert_index: None,
             caret: content.len(),
             selection_anchor: None,
             preview: (0, 0),

@@ -158,6 +158,16 @@ impl GpuViewport {
         )
     }
 
+    /// Build the frame with a transient new text draft inserted before it exists in core.
+    pub(crate) fn frame_with_new_text_draft(
+        &mut self,
+        content: &DocumentView<'_>,
+        document: &Document,
+        draft: NewTextDraft<'_>,
+    ) -> Option<GpuDocumentFrame> {
+        GpuDocumentFrame::with_new_text_draft(content, document, &mut self.shape_text, draft)
+    }
+
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
         self.shape_text.evict_document(doc_id);
@@ -529,6 +539,15 @@ fn preview_key(doc_id: &str, layer_id: &str, content_hash: u64) -> u64 {
     fnv(&bytes)
 }
 
+/// Transient text draft for a newly clicked text layer not yet committed to core.
+pub(crate) struct NewTextDraft<'a> {
+    pub layer_id: &'a str,
+    pub insert_index: usize,
+    pub doc_x: f64,
+    pub doc_y: f64,
+    pub data: &'a TextData,
+}
+
 /// A frame that owns everything it reads, so it outlives the document borrow.
 pub(crate) struct GpuDocumentFrame {
     layers: Vec<GpuLayer>,
@@ -554,6 +573,53 @@ impl GpuDocumentFrame {
         text_draft: (&str, &TextData),
     ) -> Option<Self> {
         Self::build(content, document, cache, Some(text_draft))
+    }
+
+    /// The frame with a transient new text layer rasterized at its planned stack position.
+    pub(crate) fn with_new_text_draft(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+        draft: NewTextDraft<'_>,
+    ) -> Option<Self> {
+        let mut frame = Self::build(content, document, cache, None)?;
+        if draft.data.content.trim().is_empty() {
+            return Some(frame);
+        }
+        let hash = fnv(&serde_json::to_vec(draft.data).ok()?);
+        let (width, height, state) =
+            cache.cached(content.id, draft.layer_id, hash, false, || {
+                photrez_core::render::rasterize_text_preview(draft.data, Some(crate::INTER))
+            })?;
+        let draft_layer = GpuLayer {
+            desc: LayerDesc {
+                uid: layer_uid(draft.layer_id),
+                width,
+                height,
+                opacity: 255,
+                blend: BlendMode::Normal,
+                adjustment: adjustment(None),
+                transform: layer_transform(&Transform2D {
+                    x: draft.doc_x,
+                    y: draft.doc_y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                }),
+            },
+            state,
+            preview_key: Some(preview_key(content.id, draft.layer_id, hash)),
+        };
+        let top_index = draft.insert_index.min(content.layers.len());
+        let visible_above = content.layers[..top_index]
+            .iter()
+            .filter(|layer| layer.visible)
+            .count();
+        let paint_pos = frame.layers.len().saturating_sub(visible_above);
+        frame.layers.insert(paint_pos, draft_layer);
+        Some(frame)
     }
 
     fn build(

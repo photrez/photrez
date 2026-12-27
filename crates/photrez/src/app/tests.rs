@@ -359,6 +359,7 @@ mod picker_eyedropper;
 
 mod properties;
 
+mod canvas_shortcuts_and_transform;
 mod combined_workflows;
 mod io_parity;
 mod keyboard;

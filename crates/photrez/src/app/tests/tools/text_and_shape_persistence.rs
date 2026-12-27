@@ -1030,11 +1030,6 @@ fn gpu_healthy_text_typing_skips_the_sync_cpu_composite(cx: &mut gpui_kit::TestA
         set_tool(&content, cx, ToolId::Text, 1.0);
         let (width, height, _) = pixels(&content, cx);
         drag_doc(window, (width, height), (0.5, 0.5), (0.5, 0.5), cx);
-        assert_eq!(
-            content.read(cx).canvas_stale_for_test(),
-            Some(true),
-            "the GPU-healthy layer add leaves the CPU base stale"
-        );
         tab_to_canvas(window, cx);
         let before = content.read(cx).full_composites_for_test();
         window.press("h", cx);
@@ -1047,6 +1042,12 @@ fn gpu_healthy_text_typing_skips_the_sync_cpu_composite(cx: &mut gpui_kit::TestA
             content.read(cx).full_composites_for_test(),
             before,
             "live text typing never rebuilds the CPU base under a healthy GPU"
+        );
+        content.update(cx, |app, cx| app.commit_text_edit(cx).unwrap());
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(true),
+            "the GPU-healthy text commit leaves the CPU base stale"
         );
     })
     .expect("test window remains open");

@@ -347,7 +347,7 @@ fn canvas_tool_shortcuts_require_canvas_focus_and_variants(cx: &mut gpui_kit::Te
 
         window.press("t", cx);
         content.update(cx, |app, cx| {
-            assert_eq!(app.state_for_test().read(cx).active_tool, ToolId::Move);
+            assert_eq!(app.state_for_test().read(cx).active_tool, ToolId::Text);
         });
 
         tab_to_canvas(window, cx);

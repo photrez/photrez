@@ -767,18 +767,41 @@ impl App {
         )
     }
 
-    /// The text bar's edit mode: a text layer is selected.
+    /// The text bar's edit mode: an active text edit session or a selected text layer.
     fn is_text_layer_selected(&self, cx: &Context<Self>) -> bool {
         let state = self.state.read(cx);
-        !state.selected_layers.is_empty() && state.selected_layer_type.as_deref() == Some("text")
+        state.text_edit.is_some()
+            || (!state.selected_layers.is_empty()
+                && state.selected_layer_type.as_deref() == Some("text"))
     }
 
-    /// Edits the selected text layer and syncs the next-text defaults.
+    /// Edits the selected text layer (or active text edit draft) and syncs next-text defaults.
     pub(crate) fn edit_selected_text(
         &mut self,
         cx: &mut Context<Self>,
         mutate: impl FnOnce(&mut photrez_core::document::layer_params::TextData),
     ) -> Result<(), String> {
+        if let Some(mut draft) = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .map(|session| session.data.clone())
+        {
+            let before = draft.clone();
+            mutate(&mut draft);
+            self.sync_text_defaults(&draft, cx);
+            if draft == before {
+                return Ok(());
+            }
+            self.state.update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data = draft.clone();
+                }
+            });
+            self.refresh_text_preview(cx);
+            return Ok(());
+        }
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         if layer.locked {
             return Err("the selected layer is locked".to_string());
@@ -795,14 +818,6 @@ impl App {
         if data == before {
             return Ok(());
         }
-        let committed = data.clone();
-        // Keep the live editor on the same style snapshot as the layer.
-        let session_targets_layer = self
-            .state
-            .read(cx)
-            .text_edit
-            .as_ref()
-            .is_some_and(|session| session.layer_id == layer.id);
         self.apply_core_command(
             &doc_id,
             Command::SetLayerParams {
@@ -814,18 +829,10 @@ impl App {
             true,
             cx,
         )?;
-        if session_targets_layer {
-            self.state.update(cx, |state, _| {
-                if let Some(session) = state.text_edit.as_mut() {
-                    session.data = committed.clone();
-                }
-            });
-            self.refresh_text_preview(cx);
-        }
         Ok(())
     }
 
-    fn sync_text_defaults(
+    pub(crate) fn sync_text_defaults(
         &mut self,
         data: &photrez_core::document::layer_params::TextData,
         cx: &mut Context<Self>,
@@ -841,6 +848,8 @@ impl App {
             state.text_strikethrough = data.strikethrough.unwrap_or(false);
             state.text_uppercase = data.uppercase.unwrap_or(false);
             state.text_stroke_width = data.stroke.width;
+            state.selected_text_stroke_width = data.stroke.width;
+            state.selected_text_box_mode = data.box_mode.clone();
             state.text_stroke_align = data
                 .stroke
                 .align

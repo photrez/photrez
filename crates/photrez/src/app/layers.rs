@@ -116,6 +116,34 @@ pub(crate) struct FlattenDocumentAction;
 #[action(namespace = photrez, no_json)]
 pub(crate) struct StampVisibleAction;
 
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct SetLayerOpacityDigit(pub u8);
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct MoveLayerUpAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct MoveLayerDownAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct MoveLayerToTopAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct MoveLayerToBottomAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct FlipLayerHorizontalAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct FlipLayerVerticalAction;
+
 fn next_new_layer_name(names: &[String]) -> String {
     let mut highest = 0u32;
     for name in names {
@@ -167,6 +195,133 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.select_all_layers(cx);
+    }
+
+    pub(crate) fn set_layer_opacity_digit_action(
+        &mut self,
+        action: &SetLayerOpacityDigit,
+        cx: &mut Context<Self>,
+    ) {
+        let opacity = if action.0 == 0 {
+            1.0
+        } else {
+            f64::from(action.0) / 10.0
+        };
+        let Ok((_, layer)) = self.selected_layer(cx) else {
+            return;
+        };
+        if layer.locked || (layer.opacity - opacity).abs() < 1e-6 {
+            return;
+        }
+        let result = self.set_selected_layer_opacity(opacity, cx);
+        self.report_layer_op(result, cx);
+    }
+
+    fn move_active_layer_to(
+        &mut self,
+        target: fn(usize, usize, bool) -> Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok((doc_id, layer)) = self.selected_layer(cx) else {
+            return;
+        };
+        if layer.is_background == Some(true) {
+            return;
+        }
+        let Some(session) = self.sessions.get(&doc_id) else {
+            return;
+        };
+        let snapshot = session.loaded_document().content_snapshot();
+        let len = snapshot.layers.len();
+        let Some(from_index) = snapshot.layers.iter().position(|item| item.id == layer.id) else {
+            return;
+        };
+        let has_background = snapshot
+            .layers
+            .last()
+            .is_some_and(|item| item.is_background == Some(true));
+        let Some(to_index) = target(from_index, len, has_background) else {
+            return;
+        };
+        if to_index == from_index {
+            return;
+        }
+        let result = self.apply_core_command(
+            &doc_id,
+            Command::Reorder {
+                id: layer.id,
+                to: to_index,
+            },
+            true,
+            cx,
+        );
+        self.report_layer_op(result, cx);
+    }
+
+    pub(crate) fn move_layer_up_action(&mut self, _: &MoveLayerUpAction, cx: &mut Context<Self>) {
+        self.move_active_layer_to(|from, _, _| from.checked_sub(1), cx);
+    }
+
+    pub(crate) fn move_layer_down_action(
+        &mut self,
+        _: &MoveLayerDownAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_active_layer_to(
+            |from, len, has_bg| {
+                let max = if has_bg {
+                    len.saturating_sub(2)
+                } else {
+                    len.saturating_sub(1)
+                };
+                (from < max).then_some(from + 1)
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn move_layer_to_top_action(
+        &mut self,
+        _: &MoveLayerToTopAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_active_layer_to(|from, _, _| (from > 0).then_some(0), cx);
+    }
+
+    pub(crate) fn move_layer_to_bottom_action(
+        &mut self,
+        _: &MoveLayerToBottomAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_active_layer_to(
+            |from, len, has_bg| {
+                let max = if has_bg {
+                    len.saturating_sub(2)
+                } else {
+                    len.saturating_sub(1)
+                };
+                (from < max).then_some(max)
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn flip_layer_horizontal_action(
+        &mut self,
+        _: &FlipLayerHorizontalAction,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.flip_selected_layer(true, cx);
+        self.report_layer_op(result, cx);
+    }
+
+    pub(crate) fn flip_layer_vertical_action(
+        &mut self,
+        _: &FlipLayerVerticalAction,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.flip_selected_layer(false, cx);
+        self.report_layer_op(result, cx);
     }
 
     /// Composite every visible layer into a new top raster layer, keeping the sources.

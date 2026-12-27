@@ -470,17 +470,8 @@ fn committing_text_and_its_name_is_one_undo_step(cx: &mut gpui_kit::TestAppConte
         });
         assert_eq!(
             content.read(cx).text_layer_content_for_test(&layer_id),
-            Some(String::new()),
-            "one undo reverts the committed text"
-        );
-        assert!(
-            content
-                .read(cx)
-                .active_core_layer_names_for_test()
-                .expect("layers exist")
-                .first()
-                .is_some_and(|name| name.starts_with("Text at")),
-            "one undo reverts the default name too"
+            None,
+            "one undo removes the newly added text layer completely"
         );
     })
     .expect("test window remains open");
@@ -730,13 +721,14 @@ fn a_text_style_edit_reaches_the_live_session(cx: &mut gpui_kit::TestAppContext)
             session.data.font_weight, 700.0,
             "the live session takes the same style mutation"
         );
+        content.update(cx, |app, cx| app.commit_text_edit(cx).unwrap());
         assert_eq!(
             content
                 .read(cx)
                 .text_layer_data_for_test()
                 .map(|data| data.font_weight),
             Some(700.0),
-            "the layer keeps it too"
+            "committing persists the style edit to the layer"
         );
     })
     .expect("test window remains open");

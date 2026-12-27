@@ -982,9 +982,17 @@ impl App {
         let Some(rect) = self.state.read(cx).crop.rect else {
             return;
         };
+        const CROP_NUDGE_BURST_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+        let now = std::time::Instant::now();
+        let in_burst = self
+            .crop_nudge_burst
+            .is_some_and(|last| now.duration_since(last) <= CROP_NUDGE_BURST_WINDOW);
+        self.crop_nudge_burst = Some(now);
         if self.state.read(cx).crop.interaction == crate::crop_geometry::CropInteraction::Modern {
             self.state.update(cx, |state, _| {
-                push_crop_history(state);
+                if !in_burst {
+                    push_crop_history(state);
+                }
                 let (rotated_dx, rotated_dy) =
                     crate::crop_geometry::inverse_rotate_delta((dx, dy), state.crop.rotation);
                 state.crop.offset = (
@@ -1007,7 +1015,9 @@ impl App {
             rect[3],
         ];
         self.state.update(cx, |state, _| {
-            push_crop_history(state);
+            if !in_burst {
+                push_crop_history(state);
+            }
             state.crop.rect = Some(next);
         });
         cx.notify();

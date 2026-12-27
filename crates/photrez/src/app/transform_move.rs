@@ -91,6 +91,7 @@ pub(crate) struct GroupTransformDrag {
     pub snapped_x: bool,
     pub snapped_y: bool,
     pub rotated_from_pin: bool,
+    pub alt_duplicate_pending: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,7 @@ pub(crate) struct TransformDrag {
     pub snapped_x: bool,
     pub snapped_y: bool,
     pub rotated_from_pin: bool,
+    pub alt_duplicate_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -848,8 +850,18 @@ impl App {
             snapped_x: false,
             snapped_y: false,
             rotated_from_pin,
+            alt_duplicate_pending: false,
         });
         true
+    }
+
+    pub(crate) fn mark_active_transform_alt_duplicate(&mut self) {
+        if let Some(drag) = self.transform_drag.as_mut() {
+            drag.alt_duplicate_pending = true;
+        }
+        if let Some(drag) = self.group_transform_drag.as_mut() {
+            drag.alt_duplicate_pending = true;
+        }
     }
 
     /// The handle a press hits on the active frame: group frame or primary layer.
@@ -1048,6 +1060,7 @@ impl App {
             snapped_x: false,
             snapped_y: false,
             rotated_from_pin,
+            alt_duplicate_pending: false,
         });
         true
     }
@@ -1209,10 +1222,7 @@ impl App {
         self.snap_guides.clear();
         let mut snapped_x = false;
         let mut snapped_y = false;
-        if matches!(drag.mode, TransformMode::Move)
-            && !bypass_snap
-            && self.state.read(cx).snap_enabled
-        {
+        if !bypass_snap && self.state.read(cx).snap_enabled {
             let snap_targets = {
                 let state = self.state.read(cx);
                 SnapTargets {
@@ -1226,20 +1236,105 @@ impl App {
                 .effective_camera()
                 .map(|camera| camera.zoom as f64)
                 .unwrap_or(1.0);
-            if let Some(outcome) = self.snap_offsets(
-                &drag.layer_id,
-                &next,
-                camera_zoom,
-                snap_targets,
-                (drag.snapped_x, drag.snapped_y),
-            ) {
-                let (dx, dy, guides, hit_x, hit_y) =
-                    resolve_snap_outcome(outcome, constrained_axis);
-                next.x += dx;
-                next.y += dy;
-                self.snap_guides = guides;
-                snapped_x = hit_x;
-                snapped_y = hit_y;
+            match drag.mode {
+                TransformMode::Move => {
+                    if let Some(outcome) = self.snap_offsets(
+                        &drag.layer_id,
+                        &next,
+                        camera_zoom,
+                        snap_targets,
+                        (drag.snapped_x, drag.snapped_y),
+                    ) {
+                        let (dx, dy, guides, hit_x, hit_y) =
+                            resolve_snap_outcome(outcome, constrained_axis);
+                        next.x += dx;
+                        next.y += dy;
+                        self.snap_guides = guides;
+                        snapped_x = hit_x;
+                        snapped_y = hit_y;
+                    }
+                }
+                TransformMode::Resize(handle) => {
+                    let candidate_aabb =
+                        crate::app::transform_geometry::layer_aabb(&next, drag.width, drag.height);
+                    if let Some(outcome) = self.snap_bounds_offsets(
+                        &[drag.layer_id.as_str()],
+                        candidate_aabb,
+                        camera_zoom,
+                        snap_targets,
+                        (drag.snapped_x, drag.snapped_y),
+                    ) {
+                        let moves_x = matches!(
+                            handle,
+                            Handle::Nw
+                                | Handle::W
+                                | Handle::Sw
+                                | Handle::Ne
+                                | Handle::E
+                                | Handle::Se
+                        );
+                        let moves_y = matches!(
+                            handle,
+                            Handle::Nw
+                                | Handle::N
+                                | Handle::Ne
+                                | Handle::Sw
+                                | Handle::S
+                                | Handle::Se
+                        );
+                        let snap_dx = if moves_x { outcome.dx } else { 0.0 };
+                        let snap_dy = if moves_y { outcome.dy } else { 0.0 };
+                        let hit_x = moves_x && !outcome.x_guides.is_empty();
+                        let hit_y = moves_y && !outcome.y_guides.is_empty();
+                        if hit_x || hit_y {
+                            let is_area_text_side = !handle.is_corner()
+                                && self.selected_layer(cx).is_ok_and(|(_, layer)| {
+                                    layer.layer_type == LayerType::Text
+                                        && layer.text_data.as_ref().is_some_and(|data| {
+                                            data.box_mode
+                                                == photrez_core::document::layer_params::TextBoxMode::Area
+                                        })
+                                });
+                            let aspect_lock = if is_area_text_side {
+                                AspectLock::Free
+                            } else {
+                                resize_aspect_lock(self.state.read(cx).constrain_ratio, shift)
+                            };
+                            next = apply_resize_handle(
+                                &drag.start,
+                                drag.width,
+                                drag.height,
+                                handle,
+                                doc.x - drag.start_doc.x + snap_dx,
+                                doc.y - drag.start_doc.y + snap_dy,
+                                aspect_lock,
+                                alt,
+                            );
+                            if drag.lock_position {
+                                next.x = drag.start.x;
+                                next.y = drag.start.y;
+                            }
+                            if is_area_text_side {
+                                match handle {
+                                    Handle::E | Handle::W => next.scale_y = drag.start.scale_y,
+                                    Handle::N | Handle::S => next.scale_x = drag.start.scale_x,
+                                    _ => {}
+                                }
+                            }
+                            let mut guides = Vec::new();
+                            if hit_x {
+                                guides.extend(outcome.x_guides);
+                            }
+                            if hit_y {
+                                guides.extend(outcome.y_guides);
+                            }
+                            self.snap_guides = guides;
+                            snapped_x = hit_x;
+                            snapped_y = hit_y;
+                        }
+                    }
+                }
+                TransformMode::Rotate => {}
             }
         }
         if let Some(state) = self.transform_drag.as_mut() {
@@ -1264,7 +1359,7 @@ impl App {
                 a: drag.width * next.scale_x.abs(),
                 b: drag.height * next.scale_y.abs(),
                 scale_percent: next.scale_x.abs() * 100.0,
-                snap: false,
+                snap: !self.snap_guides.is_empty(),
             },
             TransformMode::Rotate => crate::state::HudInfo {
                 mode: crate::state::HudMode::Rotate,
@@ -1406,16 +1501,90 @@ impl App {
                     flip_v: false,
                 };
                 let aspect_lock = resize_aspect_lock(self.state.read(cx).constrain_ratio, shift);
-                let res = apply_resize_handle(
+                let raw_dx = doc.x - drag.start_doc.x;
+                let raw_dy = doc.y - drag.start_doc.y;
+                let mut res = apply_resize_handle(
                     &group_transform,
                     gw,
                     gh,
                     handle,
-                    doc.x - drag.start_doc.x,
-                    doc.y - drag.start_doc.y,
+                    raw_dx,
+                    raw_dy,
                     aspect_lock,
                     alt,
                 );
+                if !bypass_snap && self.state.read(cx).snap_enabled {
+                    let snap_targets = {
+                        let state = self.state.read(cx);
+                        SnapTargets {
+                            layers: state.snap_to_layers,
+                            canvas: state.snap_to_canvas,
+                        }
+                    };
+                    let camera_zoom = self
+                        .effective_camera()
+                        .map(|camera| camera.zoom as f64)
+                        .unwrap_or(1.0);
+                    let excluded_ids: Vec<&str> = drag
+                        .members
+                        .iter()
+                        .map(|member| member.id.as_str())
+                        .collect();
+                    let candidate_aabb =
+                        (res.x, res.y, gw * res.scale_x.abs(), gh * res.scale_y.abs());
+                    if let Some(outcome) = self.snap_bounds_offsets(
+                        &excluded_ids,
+                        candidate_aabb,
+                        camera_zoom,
+                        snap_targets,
+                        (drag.snapped_x, drag.snapped_y),
+                    ) {
+                        let moves_x = matches!(
+                            handle,
+                            Handle::Nw
+                                | Handle::W
+                                | Handle::Sw
+                                | Handle::Ne
+                                | Handle::E
+                                | Handle::Se
+                        );
+                        let moves_y = matches!(
+                            handle,
+                            Handle::Nw
+                                | Handle::N
+                                | Handle::Ne
+                                | Handle::Sw
+                                | Handle::S
+                                | Handle::Se
+                        );
+                        let snap_dx = if moves_x { outcome.dx } else { 0.0 };
+                        let snap_dy = if moves_y { outcome.dy } else { 0.0 };
+                        let hit_x = moves_x && !outcome.x_guides.is_empty();
+                        let hit_y = moves_y && !outcome.y_guides.is_empty();
+                        if hit_x || hit_y {
+                            res = apply_resize_handle(
+                                &group_transform,
+                                gw,
+                                gh,
+                                handle,
+                                raw_dx + snap_dx,
+                                raw_dy + snap_dy,
+                                aspect_lock,
+                                alt,
+                            );
+                            let mut guides = Vec::new();
+                            if hit_x {
+                                guides.extend(outcome.x_guides);
+                            }
+                            if hit_y {
+                                guides.extend(outcome.y_guides);
+                            }
+                            self.snap_guides = guides;
+                            snapped_x = hit_x;
+                            snapped_y = hit_y;
+                        }
+                    }
+                }
                 let factor_x = res.scale_x.abs();
                 let factor_y = res.scale_y.abs();
                 drag.members
@@ -1517,7 +1686,7 @@ impl App {
                     a: (max_x - min_x).max(0.0),
                     b: (max_y - min_y).max(0.0),
                     scale_percent: 0.0,
-                    snap: false,
+                    snap: !self.snap_guides.is_empty(),
                 })
             }
         };
@@ -1652,6 +1821,41 @@ impl App {
                 cx.notify();
                 return true;
             }
+            if drag.alt_duplicate_pending {
+                let result = self.duplicate_selected_layer_id(cx).and_then(|_| {
+                    let dup_ids = self.selected_core_ids(cx);
+                    let dup_patches: Vec<photrez_core::protocol::TransformLayerEntry> = patches
+                        .into_iter()
+                        .zip(dup_ids)
+                        .map(|(mut entry, new_id)| {
+                            entry.id = new_id;
+                            entry
+                        })
+                        .collect();
+                    self.apply_core_command(
+                        &doc_id,
+                        Command::GroupTransformLayers {
+                            patches: dup_patches,
+                        },
+                        true,
+                        cx,
+                    )?;
+                    if let Some(session) = self.sessions.get_mut(&doc_id) {
+                        session
+                            .loaded_document_mut()
+                            .document
+                            .coalesce_last_native_entry();
+                    }
+                    self.project_history(cx);
+                    Ok(())
+                });
+                match result {
+                    Ok(()) => self.set_status_error(None, cx),
+                    Err(error) => self.set_status_error(Some(format!("Alt-copy: {error}")), cx),
+                }
+                cx.notify();
+                return true;
+            }
             let result = self.apply_core_command(
                 &doc_id,
                 Command::GroupTransformLayers { patches },
@@ -1697,6 +1901,36 @@ impl App {
             return true;
         };
         let transform = patch_of(&drag.preview);
+        if drag.alt_duplicate_pending {
+            let result = self.duplicate_selected_layer_id(cx).and_then(|new_id| {
+                self.apply_core_command(
+                    &doc_id,
+                    Command::TransformLayer {
+                        id: new_id,
+                        transform,
+                    },
+                    true,
+                    cx,
+                )?;
+                if let Some(session) = self.sessions.get_mut(&doc_id) {
+                    session
+                        .loaded_document_mut()
+                        .document
+                        .coalesce_last_native_entry();
+                }
+                self.project_history(cx);
+                Ok(())
+            });
+            match result {
+                Ok(()) => self.set_status_error(None, cx),
+                Err(error) => {
+                    self.set_status_error(Some(format!("Alt-copy: {error}")), cx);
+                    let _ = self.refresh_after_edit(cx);
+                }
+            }
+            cx.notify();
+            return true;
+        }
         let result = self.apply_core_command(
             &doc_id,
             Command::TransformLayer {
@@ -1778,15 +2012,17 @@ impl App {
         )
     }
 
-    /// Arrow-key nudge of the selected layer(s); one history entry per key.
+    /// Arrow-key nudge of the selected layer(s); rapid repeat bursts coalesce into one undo step.
     pub(crate) fn nudge_selected_layer(
         &mut self,
         dx: f64,
         dy: f64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        const NUDGE_BURST_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+        let now = std::time::Instant::now();
         let selected_ids = self.selected_core_ids(cx);
-        if selected_ids.len() > 1 {
+        let (doc_id, target_ids, result) = if selected_ids.len() > 1 {
             let doc_id = self.active_doc_id()?;
             let content = self
                 .sessions
@@ -1818,7 +2054,8 @@ impl App {
             if transforms.is_empty() {
                 return Ok(());
             }
-            return self.apply_core_command(
+            let ids: Vec<String> = transforms.iter().map(|entry| entry.id.clone()).collect();
+            let res = self.apply_core_command(
                 &doc_id,
                 Command::GroupTransformLayers {
                     patches: transforms,
@@ -1826,28 +2063,57 @@ impl App {
                 true,
                 cx,
             );
-        }
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
-        if layer.locked || effective_lock_position(&layer) {
-            return Ok(());
-        }
-        self.apply_core_command(
-            &doc_id,
-            Command::TransformLayer {
-                id: layer.id,
-                transform: TransformPatch {
-                    x: layer.transform.x + dx,
-                    y: layer.transform.y + dy,
-                    scale_x: layer.transform.scale_x,
-                    scale_y: layer.transform.scale_y,
-                    rotation: layer.transform.rotation,
-                    flip_h: Some(layer.transform.flip_h),
-                    flip_v: Some(layer.transform.flip_v),
+            (doc_id, ids, res)
+        } else {
+            let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+            if layer.locked || effective_lock_position(&layer) {
+                return Ok(());
+            }
+            let id = layer.id.clone();
+            let res = self.apply_core_command(
+                &doc_id,
+                Command::TransformLayer {
+                    id: layer.id,
+                    transform: TransformPatch {
+                        x: layer.transform.x + dx,
+                        y: layer.transform.y + dy,
+                        scale_x: layer.transform.scale_x,
+                        scale_y: layer.transform.scale_y,
+                        rotation: layer.transform.rotation,
+                        flip_h: Some(layer.transform.flip_h),
+                        flip_v: Some(layer.transform.flip_v),
+                    },
                 },
+                true,
+                cx,
+            );
+            (doc_id, vec![id], res)
+        };
+        result?;
+        let new_version = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().document.history_version())
+            .unwrap_or(0);
+        let should_coalesce = self.move_nudge_burst.as_ref().is_some_and(
+            |(last_time, last_doc, last_ids, last_version)| {
+                now.duration_since(*last_time) <= NUDGE_BURST_WINDOW
+                    && last_doc == &doc_id
+                    && last_ids == &target_ids
+                    && new_version == last_version.wrapping_add(1)
             },
-            true,
-            cx,
-        )
+        );
+        if should_coalesce
+            && let Some(session) = self.sessions.get_mut(&doc_id)
+            && session
+                .loaded_document_mut()
+                .document
+                .coalesce_last_native_entry()
+        {
+            self.project_history(cx);
+        }
+        self.move_nudge_burst = Some((now, doc_id, target_ids, new_version));
+        Ok(())
     }
 
     /// True when an active drag targets `layer_id`; the live bridge uses this to

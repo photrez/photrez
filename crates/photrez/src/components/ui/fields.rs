@@ -151,10 +151,13 @@ pub fn live_num_field(
     // The band lives on the box that paints the fill, so inset stays visible.
     inner = inner.shadow(super::ring_cue(editing.is_some()));
     if let Some(handle) = focus.as_ref() {
-        inner = inner.track_focus(handle).focus_visible(|mut style| {
-            style.box_shadow = Some(vec![super::focus_band(color::ACCENT.opacity(0.7))]);
-            style
-        });
+        inner = inner
+            .track_focus(handle)
+            .key_context("NumField")
+            .focus_visible(|mut style| {
+                style.box_shadow = Some(vec![super::focus_band(color::ACCENT.opacity(0.7))]);
+                style
+            });
     }
 
     if let Some(l) = label {

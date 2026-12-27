@@ -156,6 +156,14 @@ impl App {
         self.slider_drag_opacity = false;
         self.crop_straighten_document_id = None;
         self.crop_straighten_history_taken = false;
+        if let Some((_, draft, original_width)) = self.text_stroke_drag.take() {
+            self.discard_text_preview();
+            if (draft.stroke.width - original_width).abs() > f64::EPSILON {
+                let result = self.set_text_stroke_width(draft.stroke.width, cx);
+                self.report_slider_write("Text", result, cx);
+            }
+            cx.notify();
+        }
         let pending = self.pending_slider_update.take();
         let last = self.last_slider_preview_update.take();
         self.slider_preview_next = None;
@@ -300,7 +308,15 @@ impl App {
     pub(crate) fn cancel_slider_preview(&mut self, cx: &mut Context<Self>) {
         let had_preview = self.slider_preview.is_some()
             || self.gpu_slider_preview
-            || self.last_slider_preview_update.is_some();
+            || self.last_slider_preview_update.is_some()
+            || self.text_stroke_drag.is_some();
+        if let Some((_, _, orig_width)) = self.text_stroke_drag.take() {
+            self.discard_text_preview();
+            self.state.update(cx, |state, _| {
+                state.text_stroke_width = orig_width;
+                state.selected_text_stroke_width = orig_width;
+            });
+        }
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
         self.pending_slider_update = None;
@@ -986,8 +1002,35 @@ impl App {
                 self.report_slider_write("Tolerance", result, cx);
             }
             SliderTarget::TextStrokeWidth => {
-                let result = self.set_text_stroke_width(1.0 + fraction * 99.0, cx);
-                self.report_slider_write("Text", result, cx);
+                let width = (1.0 + fraction * 99.0).clamp(1.0, 100.0);
+                if self.state.read(cx).text_edit.is_some() {
+                    let result = self.set_text_stroke_width(width, cx);
+                    self.report_slider_write("Text", result, cx);
+                } else if let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+                    && !layer.locked
+                    && let Some(committed) = layer.text_data.clone()
+                {
+                    let original_width = self
+                        .text_stroke_drag
+                        .as_ref()
+                        .filter(|(id, _, _)| id == &layer.id)
+                        .map(|(_, _, orig)| *orig)
+                        .unwrap_or(committed.stroke.width);
+                    let mut draft = committed.clone();
+                    draft.stroke.width = width;
+                    self.text_stroke_drag = Some((layer.id.clone(), draft.clone(), original_width));
+                    self.state.update(cx, |state, _| {
+                        state.text_stroke_width = width;
+                        state.selected_text_stroke_width = width;
+                    });
+                    if !self.gpu_viewport.healthy() {
+                        self.refresh_layer_draft_cpu(&layer.id, &committed, &draft, cx);
+                    }
+                    cx.notify();
+                } else {
+                    let result = self.set_text_stroke_width(width, cx);
+                    self.report_slider_write("Text", result, cx);
+                }
             }
             SliderTarget::BrushMenuSize
             | SliderTarget::BrushBarSize

@@ -896,18 +896,34 @@ fn text_stroke_popover_edits_the_layer_and_the_next_text_defaults(
 fn empty_text_rasterizes_to_a_transparent_one_by_one_bitmap(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Text, 1.0);
-        window.render_frame(cx);
-        let (w, h, _) = pixels(&content, cx);
-        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_doc_id().unwrap();
+            let id = app.next_unused_layer_id(&doc_id).unwrap();
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::AddLayer {
+                    id,
+                    name: "Text".to_string(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: Some(0.5),
+                    y: Some(0.5),
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(photrez_core::document::layer_params::TextData::default()),
+                },
+                true,
+                cx,
+            )
+            .unwrap();
+        });
         let layer_id = content
             .read(cx)
             .text_layer_id_for_test()
-            .expect("the text tool created a layer");
+            .expect("the text layer exists");
         content.update(cx, |app, cx| {
-            app.state_for_test()
-                .update(cx, |state, _| state.text_edit = None);
             app.rasterize_selected_layer(cx)
                 .expect("empty text rasterizes to a transparent bitmap");
         });

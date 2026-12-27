@@ -323,6 +323,15 @@ impl Document {
         Ok(result)
     }
 
+    /// Fold the two newest native history entries into one undo step.
+    pub fn coalesce_last_native_entry(&mut self) -> bool {
+        let merged = self.history.coalesce_last_native_entry();
+        if merged {
+            self.gc_unreachable_layers();
+        }
+        merged
+    }
+
     /// Materialize the host bitmap as the layer's buffer. No pixel-history
     /// entry: the metadata entry is the undo unit.
     fn apply_rasterize_pixels(&mut self, plan: crate::engine::rasterize_bake::RasterizePlan) {

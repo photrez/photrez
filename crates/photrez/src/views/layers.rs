@@ -310,20 +310,22 @@ fn opacity_popover(
         )
         .child(badge_child);
     if let Some(handle) = badge_focus {
-        badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
-            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    "layers-opacity",
-                    event,
-                    window,
-                    |app, window, cx| {
-                        let value = (app.state.read(cx).layer_opacity * 100.0).round();
-                        app.begin_num_field("layers-opacity", value, window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
+        badge = ui::tabbable_focus(badge, &handle)
+            .key_context("NumField")
+            .on_key_down(
+                cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    app.num_field_key_in_row(
+                        "layers-opacity",
+                        event,
+                        window,
+                        |app, window, cx| {
+                            let value = (app.state.read(cx).layer_opacity * 100.0).round();
+                            app.begin_num_field("layers-opacity", value, window, cx);
+                        },
+                        cx,
+                    );
+                }),
+            );
     }
     let track = div()
         .id("layer-opacity-slider")

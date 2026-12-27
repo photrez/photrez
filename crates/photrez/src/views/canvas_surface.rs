@@ -136,6 +136,9 @@ impl Element for CanvasPointerSurface {
             down_capture.set(Some(down_hitbox.id));
             if let Some(app) = down_app.upgrade() {
                 app.update(cx, |app, cx| {
+                    if app.state.read(cx).color_picker.is_none() {
+                        window.focus(&app.canvas_focus_handle, cx);
+                    }
                     app.canvas_pointer_down(event, &down_bounds, doc_size, cx);
                 });
             }

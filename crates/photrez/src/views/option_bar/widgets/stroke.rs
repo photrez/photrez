@@ -391,19 +391,21 @@ pub(super) fn stroke_width_field(
         .child(value_child)
         .child(dim_span("px")); // i18n-exempt: technical token (unit)
     if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    id,
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        begin(app, window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
+        field = ui::tabbable_focus(field, &handle)
+            .key_context("NumField")
+            .on_key_down(
+                cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    app.num_field_key_in_row(
+                        id,
+                        event,
+                        window,
+                        move |app, window, cx| {
+                            begin(app, window, cx);
+                        },
+                        cx,
+                    );
+                }),
+            );
     }
     field
 }
