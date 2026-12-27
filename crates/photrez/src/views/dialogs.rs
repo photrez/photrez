@@ -158,6 +158,8 @@ fn chrome_escape_dialog(dialog: DialogId) -> bool {
             | DialogId::Export
             | DialogId::SaveFlattenConfirm
             | DialogId::SaveQuality
+            | DialogId::PaintAdjustmentPrompt
+            | DialogId::RasterizeLayerPrompt
             | DialogId::Print
             | DialogId::Recovery
     );

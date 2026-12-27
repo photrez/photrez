@@ -2333,6 +2333,8 @@ impl App {
             Some(DialogId::Settings) => self.close_settings(cx),
             Some(DialogId::About)
             | Some(DialogId::Export)
+            | Some(DialogId::PaintAdjustmentPrompt)
+            | Some(DialogId::RasterizeLayerPrompt)
             | Some(DialogId::Print)
             | Some(DialogId::Recovery) => self.close_active_dialog(cx),
             // Escape on the consent prompt is a denial, like its Deny button.

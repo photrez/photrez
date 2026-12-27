@@ -30,7 +30,7 @@ fn adjustment_key(
     )
 }
 
-fn apply_adjustment_rgb(
+fn apply_adjustment_rgb_unclipped(
     red: f64,
     green: f64,
     blue: f64,
@@ -57,9 +57,9 @@ fn apply_adjustment_rgb(
     let luminance = r * 0.2126 + g * 0.7152 + b * 0.0722;
     let sat_factor = 1.0 + saturation / 100.0;
     [
-        (luminance + (r - luminance) * sat_factor).clamp(0.0, 1.0),
-        (luminance + (g - luminance) * sat_factor).clamp(0.0, 1.0),
-        (luminance + (b - luminance) * sat_factor).clamp(0.0, 1.0),
+        luminance + (r - luminance) * sat_factor,
+        luminance + (g - luminance) * sat_factor,
+        luminance + (b - luminance) * sat_factor,
     ]
 }
 
@@ -93,7 +93,7 @@ fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
     [matrix[0][3], matrix[1][3], matrix[2][3]]
 }
 
-/// Invert a layer's basic adjustment for WYSIWYG painting on an unbaked adjusted layer.
+/// Invert a layer's basic adjustment analytically (unclipped affine solve) for WYSIWYG painting.
 pub(crate) fn inverse_basic_adjustment_color(
     color: [u8; 4],
     adjustment: &photrez_core::document::content::BasicAdjustment,
@@ -106,35 +106,46 @@ pub(crate) fn inverse_basic_adjustment_color(
         f64::from(color[1]) / 255.0,
         f64::from(color[2]) / 255.0,
     ];
-    let mut guess = target;
-    let step = 1e-4;
-    for _ in 0..16 {
-        let out = apply_adjustment_rgb(guess[0], guess[1], guess[2], adjustment);
-        let err = [out[0] - target[0], out[1] - target[1], out[2] - target[2]];
-        if err.iter().all(|v| v.abs() < 1e-7) {
-            break;
-        }
-        let mut aug = [[0.0; 4]; 3];
-        for j in 0..3 {
-            let mut probe = guess;
-            probe[j] += step;
-            let shifted = apply_adjustment_rgb(probe[0], probe[1], probe[2], adjustment);
-            for i in 0..3 {
-                aug[i][j] = (shifted[i] - out[i]) / step;
-            }
-        }
-        for i in 0..3 {
-            aug[i][3] = -err[i];
-        }
-        let delta = solve_3x3(aug);
-        for i in 0..3 {
-            guess[i] = (guess[i] + delta[i]).clamp(0.0, 1.0);
-        }
-    }
+    let sat_factor = 1.0 + adjustment.saturation.clamp(-100.0, 100.0) / 100.0;
+    let solved = if sat_factor.abs() < 1e-6 {
+        // Grayscale saturation collapses chroma; invert contrast and brightness on luminance.
+        let zero = apply_adjustment_rgb_unclipped(0.0, 0.0, 0.0, adjustment)[0];
+        let one = apply_adjustment_rgb_unclipped(1.0, 1.0, 1.0, adjustment)[0];
+        let slope = (one - zero).max(1e-9);
+        let lum = target[0] * 0.2126 + target[1] * 0.7152 + target[2] * 0.0722;
+        let gray = ((lum - zero) / slope).clamp(0.0, 1.0);
+        [gray, gray, gray]
+    } else {
+        let origin = apply_adjustment_rgb_unclipped(0.0, 0.0, 0.0, adjustment);
+        let col0 = apply_adjustment_rgb_unclipped(1.0, 0.0, 0.0, adjustment);
+        let col1 = apply_adjustment_rgb_unclipped(0.0, 1.0, 0.0, adjustment);
+        let col2 = apply_adjustment_rgb_unclipped(0.0, 0.0, 1.0, adjustment);
+        let aug = [
+            [
+                col0[0] - origin[0],
+                col1[0] - origin[0],
+                col2[0] - origin[0],
+                target[0] - origin[0],
+            ],
+            [
+                col0[1] - origin[1],
+                col1[1] - origin[1],
+                col2[1] - origin[1],
+                target[1] - origin[1],
+            ],
+            [
+                col0[2] - origin[2],
+                col1[2] - origin[2],
+                col2[2] - origin[2],
+                target[2] - origin[2],
+            ],
+        ];
+        solve_3x3(aug)
+    };
     [
-        (guess[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-        (guess[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-        (guess[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (solved[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (solved[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (solved[2].clamp(0.0, 1.0) * 255.0).round() as u8,
         color[3],
     ]
 }
@@ -1151,6 +1162,9 @@ impl App {
             && content.layers.first().is_some_and(|layer| {
                 matches!(layer.layer_type, LayerType::Raster)
                     && is_identity_transform(&layer.transform)
+                    && layer.basic_adjustment.as_ref().is_none_or(|adj| {
+                        adj.brightness == 0.0 && adj.contrast == 0.0 && adj.saturation == 0.0
+                    })
             })
     }
 

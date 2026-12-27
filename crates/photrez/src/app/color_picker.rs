@@ -615,6 +615,9 @@ impl App {
             Some(color) => {
                 self.release_color_picker_pointer(window);
                 self.state.update(cx, |state, _| state.color_picker = None);
+                if self.color_picker_layer_preview.take().is_some() {
+                    self.discard_text_preview();
+                }
                 let force = session.last_committed != Some(color) && color != session.original;
                 self.apply_color(session.target, color, force, cx);
                 window.focus(&self.canvas_focus_handle, cx);
