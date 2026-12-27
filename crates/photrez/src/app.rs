@@ -492,6 +492,7 @@ pub struct App {
     /// The next-shape radius default before the open radius edit.
     shape_radius_before_edit: Option<f64>,
     print_margins_before_edit: Option<f64>,
+    print_scale_before_edit: Option<(bool, u32)>,
     /// The drag targets layer opacity. A live write only supersedes this
     /// property; a pending brightness drag must still commit on release.
     slider_drag_opacity: bool,
@@ -528,6 +529,7 @@ pub struct App {
     autosave_in_flight: bool,
     /// The quit flush owns the store: a returning sweep must not record or drop.
     autosave_superseded: bool,
+    autosave_cancel: Option<crate::state::CancelSlot>,
     /// Hover-to-switch while dragging a layer across document tabs: a
     /// one-shot 500 ms timer, dropped (cancelled) on any exit.
     tab_hover_task: Option<gpui_kit::Task<()>>,

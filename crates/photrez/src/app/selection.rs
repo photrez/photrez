@@ -879,7 +879,7 @@ impl App {
                 .iter()
                 .filter(|layer| selected_ids.contains(&layer.id))
             {
-                if cut && !layer.visible {
+                if !layer.visible {
                     hidden_count += 1;
                     continue;
                 }
@@ -1047,7 +1047,8 @@ impl App {
                                 else {
                                     return false;
                                 };
-                                if layer.locked
+                                if !layer.visible
+                                    || layer.locked
                                     || layer.lock_transparency == Some(true)
                                     || &layer.transform != expected_transform
                                 {

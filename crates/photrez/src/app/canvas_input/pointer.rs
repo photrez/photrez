@@ -29,6 +29,94 @@ fn gradient_badge_for(
 }
 
 impl App {
+    pub(crate) fn update_crop_drag_at(
+        &mut self,
+        position: Point<Pixels>,
+        shift: bool,
+        alt: bool,
+        bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        doc_size: (u32, u32),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = self.crop_drag.clone() else {
+            return false;
+        };
+        let camera = self.active_camera();
+        let Some((x, y)) = canvas_doc_coords_free(position, bounds, doc_size, camera) else {
+            return true;
+        };
+        let (mode, ratio, snap_enabled) = {
+            let state = self.state.read(cx);
+            (
+                state.crop.mode,
+                crate::app::crop::crop_resize_ratio(state),
+                state.snap_enabled,
+            )
+        };
+        let snap_zoom = bounds
+            .get()
+            .and_then(|viewport| {
+                crate::display::canvas_bridge::camera_placement(
+                    viewport.size.width.into(),
+                    viewport.size.height.into(),
+                    doc_size.0 as f32,
+                    doc_size.1 as f32,
+                    camera,
+                )
+            })
+            .map(|(_, _, page_width, _)| f64::from(page_width) / f64::from(doc_size.0))
+            .filter(|zoom| zoom.is_finite() && *zoom > 0.0)
+            .unwrap_or(1.0)
+            .max(0.01);
+        let zoom = self
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom))
+            .unwrap_or(1.0);
+        let mut update = crate::app::crop::crop_drag_update(
+            &drag,
+            crate::app::crop::CropDragInput {
+                doc: (x, y),
+                screen: (f64::from(position.x), f64::from(position.y)),
+                mode,
+                ratio,
+                zoom,
+                doc_size: self.active_document_size().unwrap_or((1.0, 1.0)),
+                shift,
+                alt,
+            },
+        );
+        self.snap_guides.clear();
+        if drag.interaction == crate::crop_geometry::CropInteraction::Classic
+            && !drag.rotate
+            && !alt
+            && snap_enabled
+            && let Some(targets) = drag.snap_targets.as_deref()
+        {
+            let (frame, guides) = crate::crop_geometry::snap_classic_crop(
+                update.frame,
+                drag.handle,
+                targets,
+                12.0 / snap_zoom,
+            );
+            update.frame = frame;
+            self.snap_guides = guides
+                .into_iter()
+                .map(|(vertical, position)| {
+                    crate::display::canvas_bridge::SmartGuide::axis(
+                        vertical,
+                        position,
+                        crate::display::canvas_bridge::SmartGuideKind::Canvas,
+                    )
+                })
+                .collect();
+        }
+        self.state.update(cx, |state, _| {
+            crate::app::crop::restore_crop_snapshot(state, update)
+        });
+        cx.notify();
+        true
+    }
+
     fn pointer_doc_coords(
         &self,
         position: Point<Pixels>,
@@ -36,11 +124,8 @@ impl App {
         doc_size: (u32, u32),
     ) -> Option<(f64, f64)> {
         let camera = self.active_camera();
-        let pending_crop_free_coordinates = self
-            .pending_gesture
-            .as_ref()
-            .is_some_and(|pending| pending.crop_pasteboard || pending.crop_modern_create);
-        if pending_crop_free_coordinates {
+        let active_free_drag = self.pending_gesture.is_some() || self.input.has_active_brush();
+        if active_free_drag {
             canvas_doc_coords_free(position, bounds, doc_size, camera)
         } else {
             canvas_doc_coords(position, bounds, doc_size, camera)
@@ -718,81 +803,15 @@ impl App {
             self.track_edge_scroll(event.position, cx);
             return;
         }
-        if let Some(drag) = self.crop_drag.clone() {
-            let camera = self.active_camera();
-            let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
-            else {
-                return;
-            };
-            let (mode, ratio, snap_enabled) = {
-                let state = self.state.read(cx);
-                (
-                    state.crop.mode,
-                    crate::app::crop::crop_resize_ratio(state),
-                    state.snap_enabled,
-                )
-            };
-            let snap_zoom = bounds
-                .get()
-                .and_then(|viewport| {
-                    crate::display::canvas_bridge::camera_placement(
-                        viewport.size.width.into(),
-                        viewport.size.height.into(),
-                        doc_size.0 as f32,
-                        doc_size.1 as f32,
-                        self.active_camera(),
-                    )
-                })
-                .map(|(_, _, page_width, _)| f64::from(page_width) / f64::from(doc_size.0))
-                .filter(|zoom| zoom.is_finite() && *zoom > 0.0)
-                .unwrap_or(1.0)
-                .max(0.01);
-            let zoom = self
-                .effective_camera()
-                .map(|camera| f64::from(camera.zoom))
-                .unwrap_or(1.0);
-            let mut update = crate::app::crop::crop_drag_update(
-                &drag,
-                crate::app::crop::CropDragInput {
-                    doc: (x, y),
-                    screen: (f64::from(event.position.x), f64::from(event.position.y)),
-                    mode,
-                    ratio,
-                    zoom,
-                    doc_size: self.active_document_size().unwrap_or((1.0, 1.0)),
-                    shift: event.modifiers.shift,
-                    alt: event.modifiers.alt,
-                },
-            );
-            self.snap_guides.clear();
-            if drag.interaction == crate::crop_geometry::CropInteraction::Classic
-                && !drag.rotate
-                && !event.modifiers.alt
-                && snap_enabled
-                && let Some(targets) = drag.snap_targets.as_deref()
-            {
-                let (frame, guides) = crate::crop_geometry::snap_classic_crop(
-                    update.frame,
-                    drag.handle,
-                    targets,
-                    12.0 / snap_zoom,
-                );
-                update.frame = frame;
-                self.snap_guides = guides
-                    .into_iter()
-                    .map(|(vertical, position)| {
-                        crate::display::canvas_bridge::SmartGuide::axis(
-                            vertical,
-                            position,
-                            crate::display::canvas_bridge::SmartGuideKind::Canvas,
-                        )
-                    })
-                    .collect();
-            }
-            self.state.update(cx, |state, _| {
-                crate::app::crop::restore_crop_snapshot(state, update)
-            });
-            cx.notify();
+        if self.update_crop_drag_at(
+            event.position,
+            event.modifiers.shift,
+            event.modifiers.alt,
+            bounds,
+            doc_size,
+            cx,
+        ) {
+            self.track_edge_scroll(event.position, cx);
             return;
         }
         if self.picker_canvas_sampling {
@@ -933,7 +952,12 @@ impl App {
                         .flatten(),
                 )
             } else {
-                let (x, y, width, height) = gesture_rect(pending);
+                let rect = gesture_rect(pending);
+                let (x, y, width, height) = if pending.tool == ToolId::Selection {
+                    clamp_selection_rect(rect, f64::from(doc_size.0), f64::from(doc_size.1))
+                } else {
+                    rect
+                };
                 [x, y, width, height]
             };
             match pending.tool {

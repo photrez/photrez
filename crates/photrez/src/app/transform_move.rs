@@ -6,13 +6,22 @@ use photrez_core::document::content::{LayerType, Transform2D};
 use photrez_core::protocol::{Command, TransformPatch};
 
 use crate::app::transform_geometry::{
-    Handle, Point, apply_resize_handle, apply_rotation_drag, detect_press_handle,
+    AspectLock, Handle, Point, apply_resize_handle, apply_rotation_drag, detect_press_handle,
     effective_lock_position, effective_lock_rotation, layer_center,
 };
 use crate::display::canvas_bridge::{SmartGuide, SmartGuideKind};
 use crate::state::LayerTransformReadout;
 
 use super::App;
+
+fn resize_aspect_lock(constrain_ratio: bool, shift: bool) -> AspectLock {
+    let keep = if constrain_ratio { !shift } else { shift };
+    if keep {
+        AspectLock::Keep
+    } else {
+        AspectLock::Free
+    }
+}
 
 /// Axis-aligned document-space bounds: (x, y, width, height).
 pub(super) type LayerBounds = (f64, f64, f64, f64);
@@ -1143,10 +1152,18 @@ impl App {
                 }
             }
             TransformMode::Resize(handle) => {
-                let keep_aspect = if self.state.read(cx).constrain_ratio {
-                    !shift
+                let is_area_text_side = !handle.is_corner()
+                    && self.selected_layer(cx).is_ok_and(|(_, layer)| {
+                        layer.layer_type == LayerType::Text
+                            && layer.text_data.as_ref().is_some_and(|data| {
+                                data.box_mode
+                                    == photrez_core::document::layer_params::TextBoxMode::Area
+                            })
+                    });
+                let aspect_lock = if is_area_text_side {
+                    AspectLock::Free
                 } else {
-                    shift
+                    resize_aspect_lock(self.state.read(cx).constrain_ratio, shift)
                 };
                 apply_resize_handle(
                     &drag.start,
@@ -1155,7 +1172,7 @@ impl App {
                     handle,
                     doc.x - drag.start_doc.x,
                     doc.y - drag.start_doc.y,
-                    keep_aspect,
+                    aspect_lock,
                     alt,
                 )
             }
@@ -1388,6 +1405,7 @@ impl App {
                     flip_h: false,
                     flip_v: false,
                 };
+                let aspect_lock = resize_aspect_lock(self.state.read(cx).constrain_ratio, shift);
                 let res = apply_resize_handle(
                     &group_transform,
                     gw,
@@ -1395,7 +1413,7 @@ impl App {
                     handle,
                     doc.x - drag.start_doc.x,
                     doc.y - drag.start_doc.y,
-                    shift,
+                    aspect_lock,
                     alt,
                 );
                 let factor_x = res.scale_x.abs();

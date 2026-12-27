@@ -186,9 +186,55 @@ impl DocumentCore {
                 {
                     let _e = self.begin_forward("Set Layer Params");
                     if let Some(p) = shape_params {
+                        if layer.layer_type == LayerType::Shape {
+                            let old_margin = layer
+                                .shape_params
+                                .as_ref()
+                                .map(crate::render::shape_render_margin);
+                            let old_dims = layer
+                                .shape_params
+                                .as_ref()
+                                .and_then(crate::render::shape_raster_dimensions);
+                            let new_margin = crate::render::shape_render_margin(&p);
+                            let new_dims = crate::render::shape_raster_dimensions(&p);
+                            if let Some((new_w, new_h)) = new_dims {
+                                layer.width = f64::from(new_w);
+                                layer.height = f64::from(new_h);
+                                if let (Some(old_m), Some((old_w, old_h))) = (old_margin, old_dims)
+                                    && (new_margin - old_m).abs() > 1e-9
+                                {
+                                    layer.transform.x -= (f64::from(new_w) - f64::from(old_w))
+                                        * layer.transform.scale_x.abs()
+                                        / 2.0;
+                                    layer.transform.y -= (f64::from(new_h) - f64::from(old_h))
+                                        * layer.transform.scale_y.abs()
+                                        / 2.0;
+                                }
+                            }
+                        }
                         layer.shape_params = Some(p);
                     }
                     if let Some(t) = text_data {
+                        if layer.layer_type == LayerType::Text {
+                            match t.box_mode {
+                                crate::document::layer_params::TextBoxMode::Area => {
+                                    layer.width = t.box_width.max(1.0);
+                                    layer.height = t.box_height.max(1.0);
+                                }
+                                crate::document::layer_params::TextBoxMode::Point => {
+                                    if !t.content.is_empty()
+                                        && let Some((width, height, _)) =
+                                            crate::render::rasterize_text_preview(
+                                                &t,
+                                                Some(crate::INTER),
+                                            )
+                                    {
+                                        layer.width = f64::from(width);
+                                        layer.height = f64::from(height);
+                                    }
+                                }
+                            }
+                        }
                         layer.text_data = Some(t);
                     }
                     if let Some(name) = name {

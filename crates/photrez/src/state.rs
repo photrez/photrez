@@ -608,6 +608,8 @@ pub struct MeasuredBounds {
     pub layers_opacity_slider: BoundsCell,
     /// Pointer capture held by the bar slider while dragging.
     pub slider_capture: SliderCaptureCell,
+    /// Pointer capture held by the Print preview reposition surface while dragging.
+    pub print_preview_capture: CaptureCell,
     /// The open option-bar dropdown panel (click-away).
     pub select_panel: BoundsCell,
     /// The open Print dialog dropdown (printer, paper or unit).
@@ -656,6 +658,7 @@ impl Default for MeasuredBounds {
             layers_opacity_slider: BoundsCell::default(),
             layers_opacity_panel: BoundsCell::default(),
             slider_capture: SliderCaptureCell::default(),
+            print_preview_capture: CaptureCell::default(),
             select_panel: BoundsCell::default(),
             print_select_panel: BoundsCell::default(),
             more_panel: BoundsCell::default(),

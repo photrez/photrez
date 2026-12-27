@@ -545,13 +545,33 @@ fn image_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     menu_shell(menu_entries(entries))
 }
 
+fn can_delete_selected_layers(state: &AppState) -> bool {
+    let total_layers = state.layers.len();
+    if !state.has_document || total_layers <= 1 || state.selected_layers.is_empty() {
+        return false;
+    }
+    let deletable_count = state
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            state.selected_layers.contains(&row.id)
+                && !state
+                    .layer_flags
+                    .get(*index)
+                    .is_some_and(|flags| flags.is_background)
+        })
+        .count();
+    deletable_count > 0 && deletable_count < total_layers
+}
+
 fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     use crate::app::{DuplicateLayerAction, FlattenDocumentAction, MergeLayerDownAction};
     let (has_document, has_selected, can_delete, can_merge_down, can_flatten) = {
         let current = state.read(cx);
         let has_selected = current.has_document && !current.selected_layers.is_empty();
         let layer_count = current.layers.len();
-        let can_delete = has_selected && layer_count > 1;
+        let can_delete = can_delete_selected_layers(current);
         let can_merge_down = has_selected
             && (current.selected_layers.len() > 1
                 || current
@@ -1215,14 +1235,16 @@ pub fn render_layer_context(
             ));
         }
         rows.push(ui::menu_separator().into_any_element());
+        let can_delete_ctx = can_delete_selected_layers(state.read(cx));
         if multi {
             let count = selected.len().to_string();
             let delete_label = t_args("layers.deleteCount", &[("count", count.as_str())]);
-            rows.push(command_row(
+            rows.push(command_row_enabled(
                 state,
                 &delete_label,
                 Some("Delete"),
                 "ctx-layer-delete",
+                can_delete_ctx,
                 cx,
                 |app, cx| {
                     app.delete_selected_layer(cx);
@@ -1234,7 +1256,7 @@ pub fn render_layer_context(
                 &t("layers.deleteLayer"),
                 Some("Delete"),
                 "ctx-layer-delete",
-                !(background || layers.len() <= 1),
+                can_delete_ctx,
                 cx,
                 |app, cx| {
                     app.delete_selected_layer(cx);

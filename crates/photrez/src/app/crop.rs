@@ -985,7 +985,12 @@ impl App {
         if self.state.read(cx).crop.interaction == crate::crop_geometry::CropInteraction::Modern {
             self.state.update(cx, |state, _| {
                 push_crop_history(state);
-                state.crop.offset = (state.crop.offset.0 + dx, state.crop.offset.1 + dy);
+                let (rotated_dx, rotated_dy) =
+                    crate::crop_geometry::inverse_rotate_delta((dx, dy), state.crop.rotation);
+                state.crop.offset = (
+                    state.crop.offset.0 + rotated_dx,
+                    state.crop.offset.1 + rotated_dy,
+                );
             });
             cx.notify();
             return;

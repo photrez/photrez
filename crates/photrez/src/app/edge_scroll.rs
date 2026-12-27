@@ -173,6 +173,22 @@ impl App {
         };
         camera.pan(pan_x, pan_y);
         self.set_camera(camera, cx);
+        if self.crop_drag.is_some()
+            && let Some(doc_size) = self
+                .active_document
+                .as_ref()
+                .map(|document| document.canvas.dimensions())
+        {
+            let bounds = std::rc::Rc::clone(&self.canvas_bounds);
+            self.update_crop_drag_at(
+                position,
+                self.pointer_modify,
+                self.pointer_alt,
+                &bounds,
+                doc_size,
+                cx,
+            );
+        }
         true
     }
 }

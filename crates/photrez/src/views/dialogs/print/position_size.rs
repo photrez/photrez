@@ -552,7 +552,7 @@ pub(super) fn position_size(
                         focus: state.read(cx).num_field_focus_for("print-scale"),
                     },
                     move |app, window, cx| {
-                        app.begin_num_field("print-scale", scale as f64, window, cx);
+                        app.begin_num_field("print-scale", displayed_scale as f64, window, cx);
                     },
                     cx,
                 ))

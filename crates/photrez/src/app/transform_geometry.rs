@@ -381,9 +381,13 @@ fn detect_handle_with_rotate(
     None
 }
 
-/// Resize from one handle. `shift_key` is the "break aspect
-/// ratio" arg; `alt_key` resizes around the centre.
-#[allow(clippy::too_many_arguments)] // the handle record is positional; a struct would only rename it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AspectLock {
+    Keep,
+    Free,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_resize_handle(
     transform: &Transform2D,
     width: f64,
@@ -391,7 +395,7 @@ pub(crate) fn apply_resize_handle(
     handle: Handle,
     screen_dx: f64,
     screen_dy: f64,
-    shift_key: bool,
+    aspect_lock: AspectLock,
     alt_key: bool,
 ) -> Transform2D {
     let rad = -transform.rotation * DEG;
@@ -410,14 +414,14 @@ pub(crate) fn apply_resize_handle(
     let old_w = visual_w;
     let old_h = visual_h;
     let corner = handle.is_corner();
-    let keep_aspect = !shift_key;
+    let keep_aspect = aspect_lock == AspectLock::Keep;
 
     if !keep_aspect {
         if handle.contains_east() {
             visual_w = (visual_w + local_dx).max(1.0);
         }
         if handle.contains_west() {
-            let dw = (visual_w - 1.0).min(-local_dx);
+            let dw = (-local_dx).max(1.0 - visual_w);
             visual_x -= dw;
             visual_w += dw;
         }
@@ -425,7 +429,7 @@ pub(crate) fn apply_resize_handle(
             visual_h = (visual_h + local_dy).max(1.0);
         }
         if handle.contains_north() {
-            let dh = (visual_h - 1.0).min(-local_dy);
+            let dh = (-local_dy).max(1.0 - visual_h);
             visual_y -= dh;
             visual_h += dh;
         }
@@ -984,8 +988,16 @@ mod tests {
     #[test]
     fn resize_keeps_flip_and_updates_scale() {
         let transform = base(|t| t.flip_h = true);
-        let resized =
-            apply_resize_handle(&transform, 200.0, 100.0, Handle::Se, 50.0, 0.0, true, false);
+        let resized = apply_resize_handle(
+            &transform,
+            200.0,
+            100.0,
+            Handle::Se,
+            50.0,
+            0.0,
+            AspectLock::Free,
+            false,
+        );
         assert!(resized.scale_x > 0.0);
         assert!(resized.flip_h);
         let resized = apply_resize_handle(
@@ -995,11 +1007,44 @@ mod tests {
             Handle::Se,
             50.0,
             0.0,
-            false,
+            AspectLock::Keep,
             false,
         );
         assert!(resized.scale_x > 0.0);
         assert!(resized.flip_h);
+    }
+
+    #[test]
+    fn free_resize_west_and_north_clamps_to_minimum_one_pixel() {
+        let transform = base(|_| {});
+        let shrunk_w = apply_resize_handle(
+            &transform,
+            100.0,
+            100.0,
+            Handle::W,
+            150.0,
+            0.0,
+            AspectLock::Free,
+            false,
+        );
+        assert!(
+            (100.0 * shrunk_w.scale_x.abs() - 1.0).abs() < 1e-6,
+            "west free resize must clamp width to 1px"
+        );
+        let shrunk_n = apply_resize_handle(
+            &transform,
+            100.0,
+            100.0,
+            Handle::N,
+            0.0,
+            150.0,
+            AspectLock::Free,
+            false,
+        );
+        assert!(
+            (100.0 * shrunk_n.scale_y.abs() - 1.0).abs() < 1e-6,
+            "north free resize must clamp height to 1px"
+        );
     }
 
     #[test]
@@ -1018,7 +1063,7 @@ mod tests {
                 Handle::Se,
                 d,
                 d / 2.0,
-                false,
+                AspectLock::Keep,
                 false,
             );
             let w = 200.0 * resized.scale_x.abs();
@@ -1052,8 +1097,16 @@ mod tests {
         // keep the size of the layer.
         let transform = base(|_| {});
         for (dx, dy) in [(40.0, -40.0), (-40.0, 40.0)] {
-            let resized =
-                apply_resize_handle(&transform, 200.0, 100.0, Handle::Se, dx, dy, false, false);
+            let resized = apply_resize_handle(
+                &transform,
+                200.0,
+                100.0,
+                Handle::Se,
+                dx,
+                dy,
+                AspectLock::Keep,
+                false,
+            );
             assert!(
                 (resized.scale_x - 1.0).abs() < 1e-9,
                 "NE/SW must not change the width scale"

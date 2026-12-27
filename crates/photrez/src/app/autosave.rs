@@ -214,6 +214,7 @@ impl App {
         let cancel_flag = cancel_slot.flag();
         self.autosave_in_flight = true;
         self.autosave_superseded = false;
+        self.autosave_cancel = Some(cancel_slot.clone());
         self.state.update(cx, |state, _| {
             state.autosave_cancel = Some(cancel_slot);
             state.autosave_status = AutosaveStatus::Saving;
@@ -259,6 +260,9 @@ impl App {
             return;
         }
         self.autosave_superseded = true;
+        if let Some(cancel) = self.autosave_cancel.as_ref() {
+            cancel.cancel();
+        }
         self.state.update(cx, |state, _| {
             if let Some(cancel) = state.autosave_cancel.as_ref() {
                 cancel.cancel();
@@ -321,6 +325,7 @@ impl App {
         let was_superseded = self.autosave_superseded;
         self.autosave_in_flight = false;
         self.autosave_superseded = false;
+        self.autosave_cancel = None;
         self.state.update(cx, |state, _| {
             state.autosave_cancel = None;
         });
@@ -339,6 +344,9 @@ impl App {
     pub(crate) fn flush_autosaves_for_quit(&mut self, cache_root: &Path) {
         if self.autosave_in_flight {
             self.autosave_superseded = true;
+            if let Some(cancel) = self.autosave_cancel.as_ref() {
+                cancel.cancel();
+            }
         }
         let deadline = std::time::Instant::now() + QUIT_FLUSH_TIMEOUT;
         loop {

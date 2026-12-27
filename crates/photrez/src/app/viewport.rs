@@ -177,20 +177,41 @@ impl App {
         else {
             return;
         };
-        if let Some(camera) = Camera::fit(viewport_w, viewport_h, doc_w, doc_h) {
+        let fitted_camera = Camera::fit(viewport_w, viewport_h, doc_w, doc_h);
+        if let Some(camera) = fitted_camera {
             self.animate_zoom_to(camera, cx);
         }
-        let recenter_modern_crop = {
-            let state = self.state.read(cx);
-            state.active_tool == crate::state::ToolId::Crop
-                && state.crop.interaction == crate::crop_geometry::CropInteraction::Modern
-                && state.crop.offset != (0.0, 0.0)
-        };
-        if recenter_modern_crop {
+        let recentered = if let Some(camera) = fitted_camera {
+            let doc_center_x =
+                (f64::from(viewport_w) / 2.0 - f64::from(camera.x)) / f64::from(camera.zoom);
+            let doc_center_y =
+                (f64::from(viewport_h) / 2.0 - f64::from(camera.y)) / f64::from(camera.zoom);
             self.state.update(cx, |state, _| {
+                if state.active_tool != crate::state::ToolId::Crop
+                    || state.crop.interaction != crate::crop_geometry::CropInteraction::Modern
+                {
+                    return false;
+                }
+                let next_rect = state.crop.rect.map(|[_, _, w, h]| {
+                    [
+                        (doc_center_x - w / 2.0).round(),
+                        (doc_center_y - h / 2.0).round(),
+                        w,
+                        h,
+                    ]
+                });
+                if next_rect == state.crop.rect && state.crop.offset == (0.0, 0.0) {
+                    return false;
+                }
                 crate::app::crop::push_crop_history(state);
+                state.crop.rect = next_rect;
                 state.crop.offset = (0.0, 0.0);
-            });
+                true
+            })
+        } else {
+            false
+        };
+        if recentered {
             cx.notify();
         }
     }
