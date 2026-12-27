@@ -838,24 +838,45 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
-            state.text_font_family = data.font_family.clone();
-            state.text_font_size = data.font_size;
-            state.text_font_weight = data.font_weight;
-            state.text_italic =
+            let italic =
                 data.font_style == photrez_core::document::layer_params::TextFontStyle::Italic;
-            state.text_align = data.align;
-            state.text_underline = data.underline.unwrap_or(false);
-            state.text_strikethrough = data.strikethrough.unwrap_or(false);
-            state.text_uppercase = data.uppercase.unwrap_or(false);
-            state.text_stroke_width = data.stroke.width;
-            state.selected_text_stroke_width = data.stroke.width;
-            state.selected_text_box_mode = data.box_mode.clone();
-            state.text_stroke_align = data
+            let underline = data.underline.unwrap_or(false);
+            let strikethrough = data.strikethrough.unwrap_or(false);
+            let uppercase = data.uppercase.unwrap_or(false);
+            let stroke_align = data
                 .stroke
                 .align
                 .unwrap_or(photrez_core::document::layer_params::TextStrokeAlign::Outside);
-            if let Some(color) = crate::palette::parse_hex(&data.stroke.color) {
+            let stroke_color = crate::palette::parse_hex(&data.stroke.color);
+            let text_color = crate::palette::parse_hex(&data.color);
+            state.text_font_family = data.font_family.clone();
+            state.text_font_size = data.font_size;
+            state.text_font_weight = data.font_weight;
+            state.text_italic = italic;
+            state.text_align = data.align;
+            state.text_underline = underline;
+            state.text_strikethrough = strikethrough;
+            state.text_uppercase = uppercase;
+            state.text_stroke_width = data.stroke.width;
+            state.text_stroke_align = stroke_align;
+            if let Some(color) = stroke_color {
                 state.text_stroke_color = color;
+            }
+            // Mirror into selected_text_* so the text option bar reflects active draft edits live.
+            state.selected_text_font_family = Some(data.font_family.clone());
+            state.selected_text_font_size = data.font_size;
+            state.selected_text_font_weight = data.font_weight;
+            state.selected_text_italic = italic;
+            state.selected_text_align = data.align;
+            state.selected_text_underline = underline;
+            state.selected_text_strikethrough = strikethrough;
+            state.selected_text_uppercase = uppercase;
+            state.selected_text_box_mode = data.box_mode.clone();
+            state.selected_text_stroke_width = data.stroke.width;
+            state.selected_text_stroke_align = stroke_align;
+            state.selected_text_stroke_color = stroke_color;
+            if text_color.is_some() {
+                state.selected_text_color = text_color;
             }
         });
     }

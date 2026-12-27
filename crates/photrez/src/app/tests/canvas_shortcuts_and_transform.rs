@@ -378,10 +378,16 @@ fn transform_resize_snaps_to_canvas_for_single_and_group(cx: &mut gpui_kit::Test
                 .hud
                 .expect("resize HUD present");
             assert!(hud.snap, "single-layer resize HUD must report snap=true");
+            let drag = app.transform_drag_for_test().expect("drag active");
+            let right_edge = drag.preview.x + drag.width * drag.preview.scale_x.abs();
+            assert!(
+                (right_edge - 2.0).abs() < 1e-6,
+                "single-layer resize right edge must snap to 2.0, got {right_edge}"
+            );
             app.finish_transform_drag(cx);
         });
 
-        // Multi-selection group resize: snapping must also engage and report snap=true.
+        // Multi-selection group resize: snapping must also engage and land on the canvas edge.
         content.update(cx, |app, cx| {
             let state = app.state_for_test().clone();
             let ids: Vec<u64> = state
@@ -407,6 +413,11 @@ fn transform_resize_snaps_to_canvas_for_single_and_group(cx: &mut gpui_kit::Test
                 .hud
                 .expect("group resize HUD present");
             assert!(hud.snap, "group resize HUD must report snap=true");
+            assert!(
+                (hud.a - 2.0).abs() < 1e-6,
+                "group resize width must snap back to 2.0, got {}",
+                hud.a
+            );
             app.finish_transform_drag(cx);
         });
     })

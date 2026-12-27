@@ -210,7 +210,7 @@ impl App {
         let Ok((_, layer)) = self.selected_layer(cx) else {
             return;
         };
-        if layer.locked || (layer.opacity - opacity).abs() < 1e-6 {
+        if layer.locked {
             return;
         }
         let result = self.set_selected_layer_opacity(opacity, cx);
@@ -225,7 +225,7 @@ impl App {
         let Ok((doc_id, layer)) = self.selected_layer(cx) else {
             return;
         };
-        if layer.is_background == Some(true) {
+        if layer.locked || layer.is_background == Some(true) {
             return;
         }
         let Some(session) = self.sessions.get(&doc_id) else {

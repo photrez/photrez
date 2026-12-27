@@ -118,6 +118,7 @@ impl DocumentCore {
         let Some(last) = self.entries.pop() else {
             return false;
         };
+        let last_seq = last.seq;
         let EntryPayload::Native {
             after: last_after,
             doc_size_after: last_doc_size_after,
@@ -133,6 +134,7 @@ impl DocumentCore {
                 ..
             } = &mut prev.payload
         {
+            prev.seq = last_seq;
             *after = last_after;
             *doc_size_after = last_doc_size_after;
             self.cursor = self.entries.len();

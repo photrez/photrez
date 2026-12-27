@@ -425,10 +425,14 @@ impl App {
             return None;
         }
         let zoom = page_w / doc_w as f32;
-        let transform = self
-            .selected_layer_for_cursor(cx)
-            .ok()
-            .map(|(_, layer)| layer.transform);
+        let transform = if session.insert_index.is_some() {
+            None
+        } else {
+            self.selected_layer_for_cursor(cx)
+                .ok()
+                .filter(|(_, layer)| layer.id == session.layer_id)
+                .map(|(_, layer)| layer.transform)
+        };
         let doc_x = f64::from((f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom);
         let doc_y = f64::from((f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom);
         if let Some(transform) = transform.as_ref() {
@@ -858,7 +862,7 @@ impl App {
         cx.notify();
     }
 
-    fn refresh_new_text_draft_cpu(
+    pub(crate) fn refresh_new_text_draft_cpu(
         &mut self,
         layer_id: &str,
         insert_index: usize,

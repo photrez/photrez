@@ -127,6 +127,67 @@ fn axis_points(origin: f64, extent: f64) -> [f64; 3] {
     [origin, origin + extent, origin + extent / 2.0]
 }
 
+fn resize_snap_probe(aabb: LayerBounds, handle: Handle, alt: bool) -> LayerBounds {
+    if alt {
+        return aabb;
+    }
+    let (x, y, w, h) = aabb;
+    let (px, pw) = match handle {
+        Handle::E | Handle::Ne | Handle::Se => (x + w, 0.0),
+        Handle::W | Handle::Nw | Handle::Sw => (x, 0.0),
+        _ => (x, w),
+    };
+    let (py, ph) = match handle {
+        Handle::S | Handle::Se | Handle::Sw => (y + h, 0.0),
+        Handle::N | Handle::Ne | Handle::Nw => (y, 0.0),
+        _ => (y, h),
+    };
+    (px, py, pw, ph)
+}
+
+struct ResizeSnapInput {
+    handle: Handle,
+    aspect_lock: AspectLock,
+    size: (f64, f64),
+    raw_delta: (f64, f64),
+    snap_delta: (f64, f64),
+    hits: (bool, bool),
+}
+
+fn resize_snapped_deltas(input: ResizeSnapInput) -> (f64, f64) {
+    let (width, height) = input.size;
+    let (raw_dx, raw_dy) = input.raw_delta;
+    let (snap_dx, snap_dy) = input.snap_delta;
+    let (hit_x, hit_y) = input.hits;
+    if input.aspect_lock == AspectLock::Keep
+        && input.handle.is_corner()
+        && width > 0.0
+        && height > 0.0
+    {
+        let sign_x = if matches!(input.handle, Handle::E | Handle::Ne | Handle::Se) {
+            1.0
+        } else {
+            -1.0
+        };
+        let sign_y = if matches!(input.handle, Handle::S | Handle::Se | Handle::Sw) {
+            1.0
+        } else {
+            -1.0
+        };
+        if hit_x && !hit_y {
+            let eff_dx = raw_dx + snap_dx;
+            let eff_dy = raw_dy + sign_y * (snap_dx * sign_x) * (height / width);
+            return (eff_dx, eff_dy);
+        }
+        if hit_y && !hit_x {
+            let eff_dy = raw_dy + snap_dy;
+            let eff_dx = raw_dx + sign_x * (snap_dy * sign_y) * (width / height);
+            return (eff_dx, eff_dy);
+        }
+    }
+    (raw_dx + snap_dx, raw_dy + snap_dy)
+}
+
 fn format_gap_label(gap: f64) -> String {
     format!("{}px", gap.round() as i64)
 }
@@ -1257,9 +1318,10 @@ impl App {
                 TransformMode::Resize(handle) => {
                     let candidate_aabb =
                         crate::app::transform_geometry::layer_aabb(&next, drag.width, drag.height);
+                    let probe = resize_snap_probe(candidate_aabb, handle, alt);
                     if let Some(outcome) = self.snap_bounds_offsets(
                         &[drag.layer_id.as_str()],
-                        candidate_aabb,
+                        probe,
                         camera_zoom,
                         snap_targets,
                         (drag.snapped_x, drag.snapped_y),
@@ -1300,13 +1362,24 @@ impl App {
                             } else {
                                 resize_aspect_lock(self.state.read(cx).constrain_ratio, shift)
                             };
+                            let (eff_dx, eff_dy) = resize_snapped_deltas(ResizeSnapInput {
+                                handle,
+                                aspect_lock,
+                                size: (
+                                    drag.width * drag.start.scale_x.abs(),
+                                    drag.height * drag.start.scale_y.abs(),
+                                ),
+                                raw_delta: (doc.x - drag.start_doc.x, doc.y - drag.start_doc.y),
+                                snap_delta: (snap_dx, snap_dy),
+                                hits: (hit_x, hit_y),
+                            });
                             next = apply_resize_handle(
                                 &drag.start,
                                 drag.width,
                                 drag.height,
                                 handle,
-                                doc.x - drag.start_doc.x + snap_dx,
-                                doc.y - drag.start_doc.y + snap_dy,
+                                eff_dx,
+                                eff_dy,
                                 aspect_lock,
                                 alt,
                             );
@@ -1532,9 +1605,10 @@ impl App {
                         .collect();
                     let candidate_aabb =
                         (res.x, res.y, gw * res.scale_x.abs(), gh * res.scale_y.abs());
+                    let probe = resize_snap_probe(candidate_aabb, handle, alt);
                     if let Some(outcome) = self.snap_bounds_offsets(
                         &excluded_ids,
-                        candidate_aabb,
+                        probe,
                         camera_zoom,
                         snap_targets,
                         (drag.snapped_x, drag.snapped_y),
@@ -1562,13 +1636,21 @@ impl App {
                         let hit_x = moves_x && !outcome.x_guides.is_empty();
                         let hit_y = moves_y && !outcome.y_guides.is_empty();
                         if hit_x || hit_y {
+                            let (eff_dx, eff_dy) = resize_snapped_deltas(ResizeSnapInput {
+                                handle,
+                                aspect_lock,
+                                size: (gw, gh),
+                                raw_delta: (raw_dx, raw_dy),
+                                snap_delta: (snap_dx, snap_dy),
+                                hits: (hit_x, hit_y),
+                            });
                             res = apply_resize_handle(
                                 &group_transform,
                                 gw,
                                 gh,
                                 handle,
-                                raw_dx + snap_dx,
-                                raw_dy + snap_dy,
+                                eff_dx,
+                                eff_dy,
                                 aspect_lock,
                                 alt,
                             );
@@ -1822,14 +1904,16 @@ impl App {
                 return true;
             }
             if drag.alt_duplicate_pending {
+                let source_ids = self.selected_core_ids(cx);
                 let result = self.duplicate_selected_layer_id(cx).and_then(|_| {
                     let dup_ids = self.selected_core_ids(cx);
+                    let id_map: std::collections::HashMap<String, String> =
+                        source_ids.into_iter().zip(dup_ids).collect();
                     let dup_patches: Vec<photrez_core::protocol::TransformLayerEntry> = patches
                         .into_iter()
-                        .zip(dup_ids)
-                        .map(|(mut entry, new_id)| {
-                            entry.id = new_id;
-                            entry
+                        .filter_map(|mut entry| {
+                            entry.id = id_map.get(&entry.id)?.clone();
+                            Some(entry)
                         })
                         .collect();
                     self.apply_core_command(

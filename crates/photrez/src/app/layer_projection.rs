@@ -253,10 +253,11 @@ impl App {
         let text_layer_missing = {
             let state = self.state.read(cx);
             state.text_edit.as_ref().is_some_and(|session| {
-                !state
-                    .layers
-                    .iter()
-                    .any(|row| row.core_id.as_deref() == Some(session.layer_id.as_str()))
+                session.insert_index.is_none()
+                    && !state
+                        .layers
+                        .iter()
+                        .any(|row| row.core_id.as_deref() == Some(session.layer_id.as_str()))
             })
         };
         if text_layer_missing {

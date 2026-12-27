@@ -816,7 +816,9 @@ impl App {
         }
         // The GPU owned the live Crop preview; hand it back before the frame.
         self.maybe_schedule_crop_preview(cx);
-        if (self.state.read(cx).text_edit.is_some() || self.state.read(cx).font_preview.is_some())
+        if (self.state.read(cx).text_edit.is_some()
+            || self.state.read(cx).font_preview.is_some()
+            || self.text_stroke_drag.is_some())
             && !self.gpu_viewport.healthy()
         {
             // The draft lives only in UI state; reinstall its CPU patch after fallback.
