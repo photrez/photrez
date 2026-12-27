@@ -1045,7 +1045,7 @@ fn text_option_controls_reach_the_created_layer(cx: &mut gpui_kit::TestAppContex
         window.press("enter", cx);
         window.click("opt-weight", cx);
         window.render_frame(cx);
-        window.click("opt-weight-option-5", cx);
+        window.click("opt-weight-option-6", cx);
         window.click("opt-italic", cx);
         window.click("opt-align-center", cx);
         window.render_frame(cx);

@@ -180,6 +180,18 @@ impl App {
         if let Some(camera) = Camera::fit(viewport_w, viewport_h, doc_w, doc_h) {
             self.animate_zoom_to(camera, cx);
         }
+        let recenter_modern_crop = {
+            let state = self.state.read(cx);
+            state.active_tool == crate::state::ToolId::Crop
+                && state.crop.interaction == crate::crop_geometry::CropInteraction::Modern
+                && state.crop.offset != (0.0, 0.0)
+        };
+        if recenter_modern_crop {
+            self.state.update(cx, |state, _| {
+                state.crop.offset = (0.0, 0.0);
+            });
+            cx.notify();
+        }
     }
 
     /// Set the zoom outright, keeping the viewport's centre point anchored.

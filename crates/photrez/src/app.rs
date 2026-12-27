@@ -98,7 +98,6 @@ pub(crate) use canvas_input::{FillBackgroundAction, FillForegroundAction};
 pub(crate) use commands::{
     PRINT_PAPERS, active_print_papers, max_print_margin_mm, oriented_paper_mm, selected_print_paper,
 };
-pub(crate) use history::{RedoDocument, UndoDocument};
 pub(crate) use layers::{
     BLEND_MODES, DuplicateLayerAction, FlattenDocumentAction, MergeLayerDownAction, NewLayerAction,
     SelectAllLayersAction, StampVisibleAction, blend_label,

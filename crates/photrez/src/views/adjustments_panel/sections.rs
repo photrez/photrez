@@ -205,7 +205,12 @@ pub(super) fn basic_section(
                         .text_color(color::TEXT_DIM)
                         .child(String::from(t!("adjustments.dragToPreview"))),
                 )
-                .when(!has_pixels, |col| {
+                .when(locked, |col| {
+                    col.child(status_hint(&String::from(t!(
+                        "properties.layerLockedTransform"
+                    ))))
+                })
+                .when(!locked && !has_pixels, |col| {
                     col.child(status_hint(&String::from(t!("adjustments.noPixels"))))
                 }),
         )
@@ -426,6 +431,7 @@ pub(super) fn coming_soon_section(
                 .items_center()
                 .justify_between()
                 .px(px(COLLAPSE_PX))
+                .hover(|s| s.bg(color::WHITE_45))
                 .on_click(
                     cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                         app.toggle_adjustment_section(id, cx);
@@ -516,7 +522,18 @@ fn in_development_card(id: &'static str) -> impl IntoElement {
                         .font_family(ui::FONT_UI)
                         .line_height(relative(1.625))
                         .text_color(color::TEXT_DIM)
-                        .child(String::from(t!("adjustments.defaultInDevDesc"))),
+                        .child(in_dev_description(id)),
                 ),
         )
+}
+
+fn in_dev_description(id: &'static str) -> String {
+    match id {
+        "adj-tone-curve" => String::from(t!("adjustments.toneCurveDesc")),
+        "adj-hsl-color" => String::from(t!("adjustments.hslColorDesc")),
+        "adj-color-grading" => String::from(t!("adjustments.colorGradingDesc")),
+        "adj-detail" => String::from(t!("adjustments.detailDesc")),
+        "adj-lens-corrections" => String::from(t!("adjustments.lensCorrectionsDesc")),
+        _ => String::from(t!("adjustments.defaultInDevDesc")),
+    }
 }

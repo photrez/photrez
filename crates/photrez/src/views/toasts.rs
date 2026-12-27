@@ -64,7 +64,7 @@ pub fn render_live(
     let animate = entrance_animates(cx.reduce_motion(), cfg!(test));
     let stack: Vec<AnyElement> = toasts
         .into_iter()
-        .map(|toast| render_toast(toast.id, &toast.message, animate))
+        .map(|toast| render_toast(toast.id, &toast.message, toast.severity, animate))
         .collect();
     host(stack, right_inset, bottom_inset)
 }
@@ -90,8 +90,20 @@ fn host(stack: Vec<AnyElement>, right_inset: f32, bottom_inset: f32) -> Div {
         .child(v_flex().items_stretch().gap(px(TOAST_GAP)).children(stack))
 }
 
-/// One toast: neutral border, panel fill, 16px/8px padding, large shadow.
-fn render_toast(id: u64, message: &str, animate: bool) -> AnyElement {
+fn toast_border_color(severity: crate::state::ToastSeverity) -> gpui_kit::Hsla {
+    match severity {
+        crate::state::ToastSeverity::Error => color::ACCENT,
+        crate::state::ToastSeverity::Warn => color::YELLOW_500,
+        crate::state::ToastSeverity::Info => color::BORDER,
+    }
+}
+
+fn render_toast(
+    id: u64,
+    message: &str,
+    severity: crate::state::ToastSeverity,
+    animate: bool,
+) -> AnyElement {
     let toast = div()
         .id(format!("toast-{id}"))
         .test_support()
@@ -100,7 +112,7 @@ fn render_toast(id: u64, message: &str, animate: bool) -> AnyElement {
         .whitespace_nowrap()
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(color::BORDER)
+        .border_color(toast_border_color(severity))
         .bg(color::PANEL)
         .px(px(PAD_X))
         .py(px(PAD_Y))

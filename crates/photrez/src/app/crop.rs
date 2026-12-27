@@ -982,6 +982,14 @@ impl App {
         let Some(rect) = self.state.read(cx).crop.rect else {
             return;
         };
+        if self.state.read(cx).crop.interaction == crate::crop_geometry::CropInteraction::Modern {
+            self.state.update(cx, |state, _| {
+                push_crop_history(state);
+                state.crop.offset = (state.crop.offset.0 + dx, state.crop.offset.1 + dy);
+            });
+            cx.notify();
+            return;
+        }
         let Ok((doc_w, doc_h)) = self.active_document_size() else {
             return;
         };
