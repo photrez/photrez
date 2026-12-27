@@ -520,7 +520,10 @@ impl App {
                 }
             }
             ToolId::PaintBucket => self.fill_bucket(x, y, cx),
-            ToolId::Eyedropper => self.sample_eyedropper(x, y, cx),
+            ToolId::Eyedropper => {
+                self.alt_sampling = true;
+                self.sample_eyedropper(x, y, cx);
+            }
             ToolId::Move => {
                 let modify = event.modifiers.shift
                     || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
@@ -690,6 +693,7 @@ impl App {
                     snap: false,
                 });
             });
+            self.refresh_brush_ring(cx);
             cx.notify();
             return;
         }
@@ -1028,7 +1032,9 @@ impl App {
         self.pointer_modify = event.modifiers.shift
             || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         let tool = self.state.read(cx).active_tool;
-        let effective_tool = if self.state.read(cx).color_picker.is_some() {
+        let effective_tool = if self.state.read(cx).color_picker.is_some()
+            || (self.pointer_alt && matches!(tool, ToolId::Brush | ToolId::Eraser))
+        {
             ToolId::Eyedropper
         } else {
             tool
@@ -1468,7 +1474,14 @@ impl App {
             let local = self.brush_local_point(smooth_x, smooth_y);
             if let Some((local_x, local_y)) = local {
                 let produced = self.input.update_brush(local_x, local_y);
-                self.stamp_active_brush(produced);
+                if produced > 0 {
+                    self.stamp_active_brush(produced);
+                } else {
+                    let terminal = self.input.force_terminal_dab(local_x, local_y);
+                    if terminal > 0 {
+                        self.stamp_active_brush(terminal);
+                    }
+                }
             }
         }
         if let Some(pending) = self.pending_gesture.take() {

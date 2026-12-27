@@ -767,11 +767,17 @@ impl App {
             .as_ref()
             .map(|(_, layer)| matches!(layer.layer_type, LayerType::Raster))
             .unwrap_or(true);
+        let layer_hidden = selected.as_ref().is_some_and(|(_, layer)| !layer.visible);
+        let eraser_transparency_blocked = selected.as_ref().is_some_and(|(_, layer)| {
+            layer.is_background != Some(true) && layer.lock_transparency == Some(true)
+        });
         crate::input_policy::cursor_policy_for_context(CursorContext {
             tool: self.state.read(cx).active_tool,
             phase: self.input.phase(),
             layer_locked,
             layer_paintable,
+            layer_hidden,
+            eraser_transparency_blocked,
             dragging: self.transform_drag.is_some(),
             cloning: self.pointer_alt,
         })
@@ -807,6 +813,9 @@ impl App {
             .ok_or_else(|| "no raster layer is available".to_string())?
             .as_ref()
             .clone();
+        if !layer.visible {
+            return Err("the selected layer is hidden".to_string());
+        }
         if !allow_locked && layer.locked {
             return Err("the selected layer is locked".to_string());
         }

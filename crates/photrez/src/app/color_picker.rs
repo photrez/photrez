@@ -242,22 +242,9 @@ impl App {
         cx.notify();
     }
 
-    /// The colour a drag would commit, written to core once when it ends.
+    /// End a picker drag without writing core history; OK commits once.
     pub(crate) fn finish_color_picker_drag(&mut self, cx: &mut Context<Self>) {
-        let Some((target, preview)) = self.state.update(cx, |state, _| {
-            state
-                .color_picker
-                .as_mut()
-                .and_then(|session| session.preview.take().map(|color| (session.target, color)))
-        }) else {
-            return;
-        };
-        self.state.update(cx, |state, _| {
-            if let Some(session) = state.color_picker.as_mut() {
-                session.last_committed = Some(preview);
-            }
-        });
-        self.apply_color(target, preview, true, cx);
+        cx.notify();
     }
 
     /// Paint the drag colour into derived UI state only: no core history.
@@ -518,8 +505,7 @@ impl App {
             Some(color) => {
                 self.release_color_picker_pointer(window);
                 self.state.update(cx, |state, _| state.color_picker = None);
-                // A released drag already wrote its colour; only a new value commits again.
-                let force = session.last_committed != Some(color);
+                let force = session.last_committed != Some(color) && color != session.original;
                 self.apply_color(session.target, color, force, cx);
                 window.focus(&self.canvas_focus_handle, cx);
                 cx.notify();

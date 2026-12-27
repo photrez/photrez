@@ -727,6 +727,9 @@ impl App {
         _: &FillForegroundAction,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).active_tool == ToolId::Crop {
+            return;
+        }
         self.fill_selected_layer(true, cx);
     }
 
@@ -735,6 +738,9 @@ impl App {
         _: &FillBackgroundAction,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).active_tool == ToolId::Crop {
+            return;
+        }
         self.fill_selected_layer(false, cx);
     }
 

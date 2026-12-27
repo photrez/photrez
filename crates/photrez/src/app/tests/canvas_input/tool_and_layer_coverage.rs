@@ -862,3 +862,190 @@ fn a_gradient_drag_starting_on_the_pasteboard_paints(cx: &mut gpui_kit::TestAppC
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn eraser_on_lock_transparency_is_blocked_and_cursor_not_allowed(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (doc_id, layer_id) = content.update(cx, |app, cx| {
+            app.create_document(16, 16, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            let doc_id = app.active_tab_id_for_test().expect("doc id");
+            let layer_id = app.selected_layer(cx).unwrap().1.id;
+            app.sessions
+                .get_mut(&doc_id)
+                .unwrap()
+                .loaded_document_mut()
+                .document
+                .write_region(&layer_id, 0, 0, 16, 16, vec![255u8; 16 * 16 * 4])
+                .expect("paint opaque white");
+            app.toggle_layer_lock(
+                layer_id.clone(),
+                photrez_core::protocol::LockKind::Transparency,
+                cx,
+            );
+            app.select_canvas_tool(ToolId::Eraser, cx);
+            (doc_id, layer_id)
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::NotAllowed,
+            "Eraser on lock_transparency non-Background must show NotAllowed cursor"
+        );
+        let before = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("pixels");
+        drag_doc(window, (16, 16), (4.0, 4.0), (12.0, 12.0), cx);
+        let after = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("pixels");
+        assert_eq!(
+            after, before,
+            "Eraser on lock_transparency must not paint black or modify pixels"
+        );
+        let _ = doc_id;
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn hidden_layer_blocks_paint_and_fill_with_not_allowed_cursor(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let layer_id = content.update(cx, |app, cx| {
+            app.create_document(16, 16, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            let layer_id = app.selected_layer(cx).unwrap().1.id;
+            app.toggle_layer_visibility(layer_id.clone(), cx);
+            app.select_canvas_tool(ToolId::Brush, cx);
+            layer_id
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::NotAllowed,
+            "Brush on hidden layer must show NotAllowed cursor"
+        );
+        let before = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("pixels");
+        drag_doc(window, (16, 16), (2.0, 2.0), (10.0, 10.0), cx);
+        let after = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("pixels");
+        assert_eq!(after, before, "Brush must not paint on a hidden layer");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn crop_tool_blocks_delete_and_fill_shortcuts(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("new doc");
+            app.add_empty_layer(cx);
+            app.select_canvas_tool(ToolId::Crop, cx);
+        });
+        window.render_frame(cx);
+        let before_count = content.read(cx).active_core_layer_count_for_test().unwrap();
+        let layer_id = content.update(cx, |app, cx| app.selected_layer(cx).unwrap().1.id);
+        let before_pixels = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("pixels");
+        content.update(cx, |app, cx| {
+            app.delete_selection_action(&crate::app::selection::DeleteSelectionAction, cx);
+            app.fill_foreground_action(&crate::app::canvas_input::FillForegroundAction, cx);
+            app.fill_background_action(&crate::app::canvas_input::FillBackgroundAction, cx);
+        });
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            before_count,
+            "Delete/Backspace in Crop tool must not delete active layer"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test(&layer_id)
+                .expect("pixels"),
+            before_pixels,
+            "Fill FG/BG in Crop tool must not paint active layer"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn color_picker_drag_commits_once_on_ok_and_cancel_leaves_zero_history(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let doc_id = content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("new doc");
+            app.select_canvas_tool(ToolId::Shape, cx);
+            app.active_tab_id_for_test().expect("doc id")
+        });
+        window.render_frame(cx);
+        drag_doc(window, (64, 64), (10.0, 10.0), (50.0, 50.0), cx);
+        let cursor_before = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        content.update(cx, |app, cx| {
+            app.open_color_picker(crate::state::ColorTarget::ShapeFill, window, cx);
+            app.pick_color_at(crate::state::PickerArea::Sv, 0.8, 0.2, cx);
+            app.finish_color_picker_drag(cx);
+            app.pick_color_at(crate::state::PickerArea::Sv, 0.2, 0.8, cx);
+            app.finish_color_picker_drag(cx);
+        });
+        let cursor_mid = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        assert_eq!(
+            cursor_mid, cursor_before,
+            "dragging in Color Picker must not write core history before OK"
+        );
+        content.update(cx, |app, cx| {
+            app.close_color_picker(false, window, cx);
+        });
+        let cursor_after_cancel = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        assert_eq!(
+            cursor_after_cancel, cursor_before,
+            "Cancel must leave zero history entries"
+        );
+    })
+    .expect("test window remains open");
+}

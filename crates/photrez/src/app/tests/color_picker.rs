@@ -239,11 +239,9 @@ fn creating_a_new_document_cancels_a_picker_session_for_the_previous_selection(
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             assert_eq!(
-                app.text_layer_data_for_test()
-                    .expect("selected text exists")
-                    .color,
-                crate::palette::to_hex(sv_click_color([0, 0, 0, 255])),
-                "the open picker changes the previous document's text live"
+                app.state_for_test().read(cx).selected_text_color,
+                Some(sv_click_color([0, 0, 0, 255])),
+                "the open picker previews the colour in UI state without writing core history"
             );
             assert_eq!(
                 app.state_for_test().read(cx).fg_color,
@@ -562,9 +560,33 @@ fn text_swatch_opens_the_picker_and_edits_the_selected_layer(cx: &mut gpui_kit::
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             let data = app.text_layer_data_for_test().expect("text data exists");
-            assert_eq!(data.color, "#000000", "cancel restores the layer colour");
+            assert_eq!(
+                data.color, "#000000",
+                "cancel leaves the layer colour untouched"
+            );
+            assert_eq!(
+                app.state_for_test().read(cx).selected_text_color,
+                Some([0, 0, 0, 255]),
+                "cancel restores the previewed swatch colour"
+            );
             let (fg, _, _) = read_colors(app, cx);
             assert_eq!(fg, [0, 0, 0, 255], "cancel leaves the paint colour alone");
+        });
+
+        window.click("opt-text-color", cx);
+        window.render_frame(cx);
+        click_sv_and_check_text_layer(window, &content, cx);
+        window.click("color-picker-ok", cx);
+        window.render_frame(cx);
+        let picked = crate::palette::to_hex(sv_click_color([0, 0, 0, 255]));
+        content.update(cx, |app, cx| {
+            let data = app.text_layer_data_for_test().expect("text data exists");
+            assert_eq!(data.color, picked, "OK commits the layer colour");
+            assert_eq!(
+                read_colors(app, cx).0,
+                [0, 0, 0, 255],
+                "edit mode leaves the paint colour alone"
+            );
         });
     })
     .expect("test window remains open");
@@ -584,15 +606,17 @@ fn click_sv_and_check_text_layer(
         cx,
     );
     window.render_frame(cx);
-    let picked = crate::palette::to_hex(sv_click_color([0, 0, 0, 255]));
     content.update(cx, |app, cx| {
         assert!(read_colors(app, cx).2, "the picker stays open");
-        let data = app.text_layer_data_for_test().expect("text data exists");
-        assert_eq!(data.color, picked, "the picker edits the layer colour");
         assert_eq!(
-            read_colors(app, cx).0,
-            [0, 0, 0, 255],
-            "edit mode leaves the paint colour alone"
+            app.state_for_test().read(cx).selected_text_color,
+            Some(sv_click_color([0, 0, 0, 255])),
+            "the picker previews the layer colour before OK"
+        );
+        let data = app.text_layer_data_for_test().expect("text data exists");
+        assert_eq!(
+            data.color, "#000000",
+            "preview does not mutate core history before OK"
         );
     });
 }
@@ -1275,8 +1299,15 @@ fn a_text_color_drag_adds_one_history_entry_on_release(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         assert_eq!(
             history_cursor(&content, cx),
+            before,
+            "releasing a drag keeps preview live without committing before OK"
+        );
+        window.click("color-picker-ok", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            history_cursor(&content, cx),
             before + 1,
-            "the release commits the drag once, not once per pixel"
+            "confirming OK commits the colour change once"
         );
     })
     .expect("test window remains open");
