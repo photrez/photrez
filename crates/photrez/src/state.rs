@@ -97,6 +97,8 @@ pub enum DialogId {
     Export,
     SaveFlattenConfirm,
     SaveQuality,
+    PaintAdjustmentPrompt,
+    RasterizeLayerPrompt,
     Print,
     ResizeCanvas,
     #[cfg(feature = "agent-bridge")]
@@ -767,6 +769,8 @@ pub struct AppState {
     pub autosave_cancel: Option<CancelSlot>,
     pub save_flatten: Option<SaveFlattenConfirmState>,
     pub save_quality: Option<SaveQualityState>,
+    pub paint_adjustment_prompt: Option<(String, String, (i32, i32, i32))>,
+    pub rasterize_prompt_is_text: bool,
     pub print: PrintState,
     /// Foreground paint colour (RGBA), defaulting to the brand amber.
     pub fg_color: [u8; 4],

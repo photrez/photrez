@@ -530,6 +530,9 @@ impl App {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self.maybe_prompt_rasterize_for_paint(cx) {
+            return Ok(());
+        }
         let snapshot = self
             .capture_paint(false, cx)
             .map_err(|error| format!("Gradient: {error}"))?;
@@ -617,6 +620,9 @@ impl App {
     }
 
     pub(crate) fn fill_bucket(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
+        if self.maybe_prompt_rasterize_for_paint(cx) {
+            return;
+        }
         let result = (|| {
             let snapshot = self
                 .capture_paint(false, cx)
@@ -721,6 +727,9 @@ impl App {
 
     /// Fill the layer with the foreground/background colour inside the transformed selection mask, honouring layer locks.
     fn fill_selected_layer(&mut self, foreground: bool, cx: &mut Context<Self>) {
+        if self.maybe_prompt_rasterize_for_paint(cx) {
+            return;
+        }
         let result = (|| {
             let color = {
                 let state = self.state.read(cx);

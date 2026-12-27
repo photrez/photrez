@@ -71,6 +71,8 @@ impl Default for AppState {
             autosave_cancel: None,
             save_flatten: None,
             save_quality: None,
+            paint_adjustment_prompt: None,
+            rasterize_prompt_is_text: false,
             print: PrintState::default(),
             fg_color: [225, 90, 23, 255],
             bg_color: [255, 255, 255, 255],

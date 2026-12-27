@@ -137,6 +137,9 @@ impl App {
             return;
         };
         self.state.update(cx, |state, _| state.color_picker = None);
+        if self.color_picker_layer_preview.take().is_some() {
+            self.discard_text_preview();
+        }
         if !commit {
             self.revert_color(session, cx);
         }
@@ -146,10 +149,61 @@ impl App {
 
     /// Put the opening colour back after Cancel.
     fn revert_color(&mut self, session: ColorPickerSession, cx: &mut Context<Self>) {
+        if self.color_picker_layer_preview.take().is_some() {
+            self.discard_text_preview();
+        }
         if session.last_committed.is_some() {
             self.apply_color(session.target, session.original, true, cx);
         } else if session.preview.is_some() {
-            self.preview_color(session.target, session.original, cx);
+            self.restore_preview_ui_color(session.target, session.original, cx);
+        }
+    }
+
+    fn restore_preview_ui_color(
+        &mut self,
+        target: ColorTarget,
+        color: [u8; 4],
+        cx: &mut Context<Self>,
+    ) {
+        let hex = to_hex(color);
+        self.state.update(cx, |state, _| match target {
+            ColorTarget::Foreground => state.fg_color = color,
+            ColorTarget::Background => state.bg_color = color,
+            ColorTarget::Text => {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data.color.clone_from(&hex);
+                }
+                if state.selected_text_color.is_some() {
+                    state.selected_text_color = Some(color);
+                } else {
+                    state.fg_color = color;
+                }
+            }
+            ColorTarget::TextStroke => {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data.stroke.color.clone_from(&hex);
+                }
+                if state.selected_layer_type.as_deref() == Some("text") {
+                    state.selected_text_stroke_color = Some(color);
+                } else {
+                    state.text_stroke_color = color;
+                }
+            }
+            ColorTarget::ShapeFill => {
+                state.fg_color = color;
+                if let Some(shape) = state.selected_shape.as_mut() {
+                    shape.fill.color.clone_from(&hex);
+                }
+            }
+            ColorTarget::ShapeStroke => {
+                state.shape_stroke_color = color;
+                if let Some(shape) = state.selected_shape.as_mut() {
+                    shape.stroke.color.clone_from(&hex);
+                }
+            }
+        });
+        if self.state.read(cx).text_edit.is_some() {
+            self.refresh_text_preview(cx);
         }
     }
 
@@ -247,13 +301,16 @@ impl App {
         cx.notify();
     }
 
-    /// Paint the drag colour into derived UI state only: no core history.
+    /// Paint the drag colour into derived UI state and live canvas preview: no core history.
     fn preview_color(&mut self, target: ColorTarget, color: [u8; 4], cx: &mut Context<Self>) {
         let hex = to_hex(color);
         self.state.update(cx, |state, _| match target {
             ColorTarget::Foreground => state.fg_color = color,
             ColorTarget::Background => state.bg_color = color,
             ColorTarget::Text => {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data.color.clone_from(&hex);
+                }
                 if state.selected_text_color.is_some() {
                     state.selected_text_color = Some(color);
                 } else {
@@ -261,6 +318,9 @@ impl App {
                 }
             }
             ColorTarget::TextStroke => {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data.stroke.color.clone_from(&hex);
+                }
                 if state.selected_layer_type.as_deref() == Some("text") {
                     state.selected_text_stroke_color = Some(color);
                 } else {
@@ -280,6 +340,56 @@ impl App {
                 }
             }
         });
+        match target {
+            ColorTarget::Text | ColorTarget::TextStroke => {
+                if self.state.read(cx).text_edit.is_some() {
+                    self.refresh_text_preview(cx);
+                } else if let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+                    && !layer.locked
+                    && let Some(committed) = layer.text_data.clone()
+                {
+                    let mut draft = committed.clone();
+                    if target == ColorTarget::Text {
+                        draft.color = hex;
+                    } else {
+                        draft.stroke.color = hex;
+                    }
+                    self.color_picker_layer_preview = Some(super::ColorPickerLayerPreview::Text {
+                        layer_id: layer.id.clone(),
+                        committed: committed.clone(),
+                        draft: draft.clone(),
+                    });
+                    if self.gpu_viewport.healthy() {
+                        self.discard_text_preview();
+                    } else {
+                        self.refresh_layer_draft_cpu(&layer.id, &committed, &draft, cx);
+                    }
+                }
+            }
+            ColorTarget::ShapeFill | ColorTarget::ShapeStroke => {
+                if let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+                    && !layer.locked
+                    && let Some(committed) = layer.shape_params.clone()
+                {
+                    let mut draft = committed.clone();
+                    if target == ColorTarget::ShapeFill {
+                        draft.fill.color = hex;
+                    } else {
+                        draft.stroke.color = hex;
+                    }
+                    self.color_picker_layer_preview = Some(super::ColorPickerLayerPreview::Shape {
+                        layer_id: layer.id.clone(),
+                        draft: draft.clone(),
+                    });
+                    if self.gpu_viewport.healthy() {
+                        self.discard_text_preview();
+                    } else {
+                        self.refresh_shape_draft_cpu(&layer.id, &draft, cx);
+                    }
+                }
+            }
+            ColorTarget::Foreground | ColorTarget::Background => {}
+        }
         cx.notify();
     }
 

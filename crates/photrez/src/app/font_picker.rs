@@ -282,6 +282,24 @@ impl App {
 
     /// Reinstall the CPU text preview after a GPU refusal.
     pub(crate) fn restore_text_cpu_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.color_picker_layer_preview.clone() {
+            match preview {
+                super::ColorPickerLayerPreview::Text {
+                    layer_id,
+                    committed,
+                    draft,
+                } => {
+                    self.refresh_layer_draft_cpu(&layer_id, &committed, &draft, cx);
+                }
+                super::ColorPickerLayerPreview::Shape {
+                    layer_id, draft, ..
+                } => {
+                    self.refresh_shape_draft_cpu(&layer_id, &draft, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Some((layer_id, draft, _)) = self.text_stroke_drag.clone()
             && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
             && layer.id == layer_id

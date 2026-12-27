@@ -1055,6 +1055,89 @@ impl App {
             &composite.pixels,
         ) {
             self.retired_textures.extend(retired);
+            #[cfg(test)]
+            self.preview_pushes.set(self.preview_pushes.get() + 1);
+        }
+    }
+
+    /// Composite a live shape color draft into a CPU preview patch without touching core history.
+    pub(crate) fn refresh_shape_draft_cpu(
+        &mut self,
+        layer_id: &str,
+        draft: &photrez_core::document::layer_params::ShapeParams,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale);
+        if stale && let Err(error) = self.refresh_active_canvas(cx) {
+            self.set_status_error(Some(format!("Shape preview: {error}")), cx);
+            return;
+        }
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.clone())
+        else {
+            return;
+        };
+        let (canvas_w, canvas_h) = self
+            .active_document
+            .as_ref()
+            .map(|active| active.canvas.dimensions())
+            .unwrap_or_default();
+        if canvas_w == 0 || canvas_h == 0 {
+            return;
+        }
+        let region = photrez_core::render::compositor::CompositeRegion {
+            x: 0,
+            y: 0,
+            width: canvas_w,
+            height: canvas_h,
+        };
+        let composite = self.sessions.get(&doc_id).and_then(|session| {
+            let loaded = session.loaded_document();
+            let snapshot = loaded.content_snapshot();
+            let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
+            let index = layers.iter().position(|layer| layer.id == layer_id)?;
+            let mut edited = layers[index].as_ref().clone();
+            edited.shape_params = Some(draft.clone());
+            layers[index] = Arc::new(edited);
+            let view = DocumentView {
+                id: snapshot.id,
+                name: snapshot.name,
+                width: snapshot.width,
+                height: snapshot.height,
+                layers: &layers,
+                selection: snapshot.selection,
+            };
+            photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                view,
+                &loaded.document,
+                Some(crate::INTER),
+                region,
+            )
+            .ok()
+        });
+        let Some(active) = self.active_document.as_mut() else {
+            return;
+        };
+        let retired = active.canvas.discard_preview_patches();
+        self.retired_textures.extend(retired);
+        let Some(composite) = composite else {
+            return;
+        };
+        if let Ok(retired) = active.canvas.upsert_preview_patch(
+            composite.region.x,
+            composite.region.y,
+            composite.region.width,
+            composite.region.height,
+            &composite.pixels,
+        ) {
+            self.retired_textures.extend(retired);
+            #[cfg(test)]
+            self.preview_pushes.set(self.preview_pushes.get() + 1);
         }
     }
 

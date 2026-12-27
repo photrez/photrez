@@ -10,7 +10,7 @@ use gpui_kit::{Point, Size, point};
 
 use crate::state::DialogId;
 
-const SLOT_COUNT: usize = 12;
+const SLOT_COUNT: usize = 14;
 
 /// The color picker panel reuses the dialog drag state under its own slot.
 pub(crate) const COLOR_PICKER_SLOT: usize = 9;
@@ -38,6 +38,8 @@ fn slot(dialog: DialogId) -> usize {
         DialogId::Export => 5,
         DialogId::SaveFlattenConfirm => 10,
         DialogId::SaveQuality => 11,
+        DialogId::PaintAdjustmentPrompt => 12,
+        DialogId::RasterizeLayerPrompt => 13,
         DialogId::Print => 6,
         DialogId::ResizeCanvas => 7,
         #[cfg(feature = "agent-bridge")]

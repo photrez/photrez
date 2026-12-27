@@ -20,6 +20,125 @@ pub(crate) struct BrushAnchor {
     pub point: (f64, f64),
 }
 
+fn adjustment_key(
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> (i32, i32, i32) {
+    (
+        (adjustment.brightness.clamp(-100.0, 100.0) * 100.0).round() as i32,
+        (adjustment.contrast.clamp(-100.0, 100.0) * 100.0).round() as i32,
+        (adjustment.saturation.clamp(-100.0, 100.0) * 100.0).round() as i32,
+    )
+}
+
+fn apply_adjustment_rgb(
+    red: f64,
+    green: f64,
+    blue: f64,
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> [f64; 3] {
+    let contrast = adjustment.contrast.clamp(-100.0, 100.0);
+    let brightness = adjustment.brightness.clamp(-100.0, 100.0);
+    let saturation = adjustment.saturation.clamp(-100.0, 100.0);
+    let contrast_factor = (259.0 * (contrast + 255.0)) / (255.0 * (259.0 - contrast));
+    let mut r = contrast_factor * (red - 0.5) + 0.5;
+    let mut g = contrast_factor * (green - 0.5) + 0.5;
+    let mut b = contrast_factor * (blue - 0.5) + 0.5;
+    let t = brightness / 100.0;
+    if t >= 0.0 {
+        r += (1.0 - r) * t * 0.5;
+        g += (1.0 - g) * t * 0.5;
+        b += (1.0 - b) * t * 0.5;
+    } else {
+        let factor = -t;
+        r -= r * factor * 0.5;
+        g -= g * factor * 0.5;
+        b -= b * factor * 0.5;
+    }
+    let luminance = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    let sat_factor = 1.0 + saturation / 100.0;
+    [
+        (luminance + (r - luminance) * sat_factor).clamp(0.0, 1.0),
+        (luminance + (g - luminance) * sat_factor).clamp(0.0, 1.0),
+        (luminance + (b - luminance) * sat_factor).clamp(0.0, 1.0),
+    ]
+}
+
+fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
+    for col in 0..3 {
+        let mut pivot = col;
+        for row in (col + 1)..3 {
+            if matrix[row][col].abs() > matrix[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        matrix.swap(col, pivot);
+        let divisor = if matrix[col][col].abs() < 1e-12 {
+            1e-9
+        } else {
+            matrix[col][col]
+        };
+        for cell in &mut matrix[col][col..4] {
+            *cell /= divisor;
+        }
+        for row in 0..3 {
+            if row == col {
+                continue;
+            }
+            let factor = matrix[row][col];
+            for k in col..4 {
+                matrix[row][k] -= factor * matrix[col][k];
+            }
+        }
+    }
+    [matrix[0][3], matrix[1][3], matrix[2][3]]
+}
+
+/// Invert a layer's basic adjustment for WYSIWYG painting on an unbaked adjusted layer.
+pub(crate) fn inverse_basic_adjustment_color(
+    color: [u8; 4],
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> [u8; 4] {
+    if adjustment.brightness == 0.0 && adjustment.contrast == 0.0 && adjustment.saturation == 0.0 {
+        return color;
+    }
+    let target = [
+        f64::from(color[0]) / 255.0,
+        f64::from(color[1]) / 255.0,
+        f64::from(color[2]) / 255.0,
+    ];
+    let mut guess = target;
+    let step = 1e-4;
+    for _ in 0..16 {
+        let out = apply_adjustment_rgb(guess[0], guess[1], guess[2], adjustment);
+        let err = [out[0] - target[0], out[1] - target[1], out[2] - target[2]];
+        if err.iter().all(|v| v.abs() < 1e-7) {
+            break;
+        }
+        let mut aug = [[0.0; 4]; 3];
+        for j in 0..3 {
+            let mut probe = guess;
+            probe[j] += step;
+            let shifted = apply_adjustment_rgb(probe[0], probe[1], probe[2], adjustment);
+            for i in 0..3 {
+                aug[i][j] = (shifted[i] - out[i]) / step;
+            }
+        }
+        for i in 0..3 {
+            aug[i][3] = -err[i];
+        }
+        let delta = solve_3x3(aug);
+        for i in 0..3 {
+            guess[i] = (guess[i] + delta[i]).clamp(0.0, 1.0);
+        }
+    }
+    [
+        (guess[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (guess[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (guess[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+        color[3],
+    ]
+}
+
 impl App {
     pub(crate) fn clear_brush_anchor(&mut self) {
         self.brush_anchor = None;
@@ -105,6 +224,9 @@ impl App {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.maybe_prompt_rasterize_for_paint(cx) {
+            return false;
+        }
         if let Err(error) = self.ensure_canvas_current(cx) {
             self.show_action_error(format!("Brush: {error}"), cx);
             return false;
@@ -127,7 +249,7 @@ impl App {
             })
             .map(|layer| layer.epoch());
         let eraser = tool == ToolId::Eraser;
-        let lock_transparency = self
+        let (lock_transparency, basic_adjustment) = self
             .sessions
             .get(&target.doc_id)
             .map(|session| session.loaded_document().content_snapshot())
@@ -136,15 +258,43 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == target.layer_id)
-                    .and_then(|layer| layer.lock_transparency)
+                    .map(|layer| {
+                        (
+                            layer.lock_transparency.unwrap_or(false),
+                            layer.basic_adjustment.clone(),
+                        )
+                    })
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
         if eraser && !target.is_background && lock_transparency {
             self.show_action_error("Eraser: transparent pixels are locked".to_string(), cx);
             return false;
         }
+        let non_zero_adjustment = basic_adjustment
+            .filter(|adj| adj.brightness != 0.0 || adj.contrast != 0.0 || adj.saturation != 0.0);
+        if let Some(adj) = non_zero_adjustment.as_ref() {
+            let key = adjustment_key(adj);
+            let decision_key = (
+                target.doc_id.clone(),
+                target.layer_id.clone(),
+                key.0,
+                key.1,
+                key.2,
+            );
+            if !self.paint_as_is_adjustments.contains(&decision_key) {
+                #[cfg(feature = "agent-bridge")]
+                self.record_displaced_consent(cx);
+                self.state.update(cx, |state, _| {
+                    state.paint_adjustment_prompt =
+                        Some((target.doc_id.clone(), target.layer_id.clone(), key));
+                    state.open_dialog(crate::state::DialogId::PaintAdjustmentPrompt);
+                });
+                cx.notify();
+                return false;
+            }
+        }
         let paint_background = eraser && target.is_background;
-        let (size, hardness, color, opacity, flow, smoothing) = {
+        let (size, hardness, raw_color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);
             let settings = if eraser { state.eraser } else { state.brush };
             let color = if paint_background {
@@ -160,6 +310,13 @@ impl App {
                 settings.flow,
                 settings.smoothing,
             )
+        };
+        let color = if (!eraser || paint_background)
+            && let Some(adj) = non_zero_adjustment.as_ref()
+        {
+            inverse_basic_adjustment_color(raw_color, adj)
+        } else {
+            raw_color
         };
         let tip = self.brush_tips.get(size, hardness, color);
         self.paint_smoother.set_strength(smoothing);
