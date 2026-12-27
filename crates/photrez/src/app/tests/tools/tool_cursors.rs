@@ -374,3 +374,45 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn alt_over_brush_requests_eyedropper_cursor_without_mouse_move(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 200));
+        hover_doc(window, cx, bounds, placement, (400, 200), 200.0, 100.0);
+        let _ = take_tool_cursor_request_for_test();
+        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(
+                gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(Some(TOOL_EYEDROPPER)),
+            "holding Alt over Brush requests the Eyedropper cursor without moving the mouse"
+        );
+
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
+        });
+        assert_eq!(
+            crate::app::cursor::take_brush_hidden_request_for_test(),
+            Some(true),
+            "releasing Alt over Brush restores the hidden brush pointer"
+        );
+    })
+    .expect("test window remains open");
+}

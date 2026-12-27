@@ -1273,10 +1273,15 @@ impl App {
     pub(crate) fn sync_hover_cursor(&mut self, cx: &mut Context<Self>) {
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
-        let tool = if self.state.read(cx).color_picker.is_some() {
+        let active_tool = self.state.read(cx).active_tool;
+        let tool = if self.state.read(cx).color_picker.is_some()
+            || (self.pointer_alt
+                && self.brush_adjust.is_none()
+                && matches!(active_tool, ToolId::Brush | ToolId::Eraser))
+        {
             ToolId::Eyedropper
         } else {
-            self.state.read(cx).active_tool
+            active_tool
         };
         let policy = self.canvas_cursor_policy(cx);
         let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
