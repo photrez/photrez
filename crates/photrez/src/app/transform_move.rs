@@ -1152,7 +1152,19 @@ impl App {
                 }
             }
             TransformMode::Resize(handle) => {
-                let aspect_lock = resize_aspect_lock(self.state.read(cx).constrain_ratio, shift);
+                let is_area_text_side = !handle.is_corner()
+                    && self.selected_layer(cx).is_ok_and(|(_, layer)| {
+                        layer.layer_type == LayerType::Text
+                            && layer.text_data.as_ref().is_some_and(|data| {
+                                data.box_mode
+                                    == photrez_core::document::layer_params::TextBoxMode::Area
+                            })
+                    });
+                let aspect_lock = if is_area_text_side {
+                    AspectLock::Free
+                } else {
+                    resize_aspect_lock(self.state.read(cx).constrain_ratio, shift)
+                };
                 apply_resize_handle(
                     &drag.start,
                     drag.width,

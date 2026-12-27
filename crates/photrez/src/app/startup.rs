@@ -691,6 +691,7 @@ impl App {
             slider_dragging: false,
             shape_radius_before_edit: None,
             print_margins_before_edit: None,
+            print_scale_before_edit: None,
             slider_drag_opacity: false,
             crop_straighten_document_id: None,
             crop_straighten_history_taken: false,

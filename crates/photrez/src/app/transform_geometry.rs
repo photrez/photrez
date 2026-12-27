@@ -421,7 +421,7 @@ pub(crate) fn apply_resize_handle(
             visual_w = (visual_w + local_dx).max(1.0);
         }
         if handle.contains_west() {
-            let dw = (visual_w - 1.0).min(-local_dx);
+            let dw = (-local_dx).max(1.0 - visual_w);
             visual_x -= dw;
             visual_w += dw;
         }
@@ -429,7 +429,7 @@ pub(crate) fn apply_resize_handle(
             visual_h = (visual_h + local_dy).max(1.0);
         }
         if handle.contains_north() {
-            let dh = (visual_h - 1.0).min(-local_dy);
+            let dh = (-local_dy).max(1.0 - visual_h);
             visual_y -= dh;
             visual_h += dh;
         }
@@ -1012,6 +1012,39 @@ mod tests {
         );
         assert!(resized.scale_x > 0.0);
         assert!(resized.flip_h);
+    }
+
+    #[test]
+    fn free_resize_west_and_north_clamps_to_minimum_one_pixel() {
+        let transform = base(|_| {});
+        let shrunk_w = apply_resize_handle(
+            &transform,
+            100.0,
+            100.0,
+            Handle::W,
+            150.0,
+            0.0,
+            AspectLock::Free,
+            false,
+        );
+        assert!(
+            (100.0 * shrunk_w.scale_x.abs() - 1.0).abs() < 1e-6,
+            "west free resize must clamp width to 1px"
+        );
+        let shrunk_n = apply_resize_handle(
+            &transform,
+            100.0,
+            100.0,
+            Handle::N,
+            0.0,
+            150.0,
+            AspectLock::Free,
+            false,
+        );
+        assert!(
+            (100.0 * shrunk_n.scale_y.abs() - 1.0).abs() < 1e-6,
+            "north free resize must clamp height to 1px"
+        );
     }
 
     #[test]

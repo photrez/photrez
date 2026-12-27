@@ -41,9 +41,7 @@ fn effective_crop_layer_size(layer: &PtzLayer) -> (f64, f64) {
             .text_data
             .as_ref()
             .map(|data| match data.box_mode {
-                crate::document::layer_params::TextBoxMode::Area => {
-                    (data.box_width.max(1.0), data.box_height.max(1.0))
-                }
+                crate::document::layer_params::TextBoxMode::Area => (layer.width, layer.height),
                 crate::document::layer_params::TextBoxMode::Point => {
                     if data.content.is_empty() {
                         (layer.width, layer.height)

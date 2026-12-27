@@ -184,7 +184,20 @@ fn print_scale_to_fit_seeds_displayed_scale_and_preview_drag_captures_outside_co
             seeded, "100",
             "opening print-scale while Scale to Fit is active must seed displayed_scale, not stale 100"
         );
-        content.update(cx, |app, cx| app.cancel_num_field(cx));
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                if let Some(field) = state.num_field.as_mut() {
+                    field.edit.set_text_end("");
+                    field.dirty = true;
+                    field.applied_live = true;
+                }
+            });
+            app.commit_num_field(cx);
+        });
+        assert!(
+            content.read(cx).state_for_test().read(cx).print.scale_to_fit,
+            "cancelling an empty print-scale edit must preserve Scale to Fit"
+        );
         window.render_frame(cx);
 
         let doc_bounds = window.find("print-preview-doc").bounds();

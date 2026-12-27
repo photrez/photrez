@@ -86,6 +86,12 @@ impl App {
         if id != "print-margins" {
             self.print_margins_before_edit = None;
         }
+        if id == "print-scale" {
+            let print = &self.state.read(cx).print;
+            self.print_scale_before_edit = Some((print.scale_to_fit, print.scale_percent));
+        } else {
+            self.print_scale_before_edit = None;
+        }
         self.state.update(cx, |state, _| {
             state.num_field = Some(NumFieldSession {
                 id,
@@ -144,6 +150,7 @@ impl App {
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
         self.print_margins_before_edit = None;
+        self.print_scale_before_edit = None;
         if dirty && id == "opt-crop-angle" {
             if applied_live && let Ok(opening) = original.trim().parse::<f64>() {
                 self.state
@@ -438,6 +445,15 @@ impl App {
                         crate::app::oriented_paper_mm(&paper, state.print.landscape);
                     let max_mm = crate::app::max_print_margin_mm(page_w, page_h);
                     state.print.margins_mm = previous_mm.clamp(0.0, max_mm);
+                });
+            } else if applied_live {
+                self.apply_num_field_value(id, &original, cx);
+            }
+        } else if id == "print-scale" {
+            if let Some((scale_to_fit, scale_percent)) = self.print_scale_before_edit.take() {
+                self.state.update(cx, |state, _| {
+                    state.print.scale_to_fit = scale_to_fit;
+                    state.print.scale_percent = scale_percent;
                 });
             } else if applied_live {
                 self.apply_num_field_value(id, &original, cx);
