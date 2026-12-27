@@ -76,6 +76,8 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant - via accesskit_unix -> zbus
     "RUSTSEC-2026-0371", # zbus_names - via accesskit_unix -> zbus
     "RUSTSEC-2026-0372", # zvariant_derive - via accesskit_unix -> zbus
+    # Pinned to zbus 5.x by upstream gpui-fast-linux/gpui-kit (accesskit_unix, ashpd, oo7, notify-rust); fix requires zbus >=6.9.0.
+    "RUSTSEC-2026-0724", # zbus - Linux D-Bus header field DoS, revisit on upstream gpui bump
     # pinned by the gpui framework tree
     "RUSTSEC-2024-0384", # instant - via gpui-base
     "RUSTSEC-2024-0436", # paste - via gpui-component / pulp / metal
