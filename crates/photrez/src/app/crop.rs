@@ -791,6 +791,7 @@ impl App {
     /// Crop-tool Cancel: discard the frame and its step history.
     pub(crate) fn cancel_crop(&mut self, cx: &mut Context<Self>) {
         self.crop_straighten_document_id = None;
+        self.crop_nudge_burst = None;
         self.state.update(cx, |state, _| {
             state.crop.edit = None;
             reset_crop_frame(state);
@@ -811,6 +812,7 @@ impl App {
     fn crop_step(&mut self, direction: CropStep, cx: &mut Context<Self>) -> bool {
         // A step outside the drag ends its snapshot group.
         self.crop_straighten_history_taken = false;
+        self.crop_nudge_burst = None;
         let updated = self.state.update(cx, |state, _| {
             let snapshot = match direction {
                 CropStep::Undo => state.crop.history.pop(),
@@ -982,9 +984,17 @@ impl App {
         let Some(rect) = self.state.read(cx).crop.rect else {
             return;
         };
+        const CROP_NUDGE_BURST_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+        let now = std::time::Instant::now();
+        let in_burst = self
+            .crop_nudge_burst
+            .is_some_and(|last| now.duration_since(last) <= CROP_NUDGE_BURST_WINDOW);
+        self.crop_nudge_burst = Some(now);
         if self.state.read(cx).crop.interaction == crate::crop_geometry::CropInteraction::Modern {
             self.state.update(cx, |state, _| {
-                push_crop_history(state);
+                if !in_burst {
+                    push_crop_history(state);
+                }
                 let (rotated_dx, rotated_dy) =
                     crate::crop_geometry::inverse_rotate_delta((dx, dy), state.crop.rotation);
                 state.crop.offset = (
@@ -1007,7 +1017,9 @@ impl App {
             rect[3],
         ];
         self.state.update(cx, |state, _| {
-            push_crop_history(state);
+            if !in_burst {
+                push_crop_history(state);
+            }
             state.crop.rect = Some(next);
         });
         cx.notify();

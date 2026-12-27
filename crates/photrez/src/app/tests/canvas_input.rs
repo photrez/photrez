@@ -448,6 +448,8 @@ fn layer_projection_reports_pixels_from_the_pixel_store_not_the_resource_id(
         set_tool(&content, cx, ToolId::Text, 1.0);
         window.render_frame(cx);
         click_doc(window, (w, h), (0.5, 0.5), cx);
+        window.press("a", cx);
+        content.update(cx, |app, cx| app.commit_text_edit(cx).unwrap());
         assert!(
             !content
                 .read(cx)
@@ -470,6 +472,8 @@ fn text_click_adds_a_text_layer(cx: &mut gpui_kit::TestAppContext) {
         let (w, h, _) = pixels(&content, cx);
         let before = content.read(cx).active_core_layer_count_for_test().unwrap();
         click_doc(window, (w, h), (0.5, 0.5), cx);
+        window.press("a", cx);
+        content.update(cx, |app, cx| app.commit_text_edit(cx).unwrap());
         let status = content
             .read(cx)
             .state_for_test()

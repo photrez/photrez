@@ -265,17 +265,19 @@ pub(crate) fn render(
                 )
                 .child(badge_child);
             if let Some(handle) = badge_focus {
-                badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
-                    move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        app.num_field_key_in_row(
-                            field_id,
-                            event,
-                            window,
-                            |app, window, cx| app.begin_brush_field(field_id, window, cx),
-                            cx,
-                        );
-                    },
-                ));
+                badge = ui::tabbable_focus(badge, &handle)
+                    .key_context("NumField")
+                    .on_key_down(cx.listener(
+                        move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                            app.num_field_key_in_row(
+                                field_id,
+                                event,
+                                window,
+                                |app, window, cx| app.begin_brush_field(field_id, window, cx),
+                                cx,
+                            );
+                        },
+                    ));
             }
             let track = h_flex()
                 .id(id)

@@ -220,6 +220,32 @@ impl App {
         }
         self.state
             .update(cx, |state, _| state.font_preview = Some(family.clone()));
+        if let Some(session) = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .filter(|session| session.insert_index.is_some())
+            .cloned()
+        {
+            if self.gpu_viewport.healthy() {
+                self.discard_text_preview();
+            } else if let Some(insert_index) = session.insert_index {
+                let mut draft = session.data.clone();
+                draft.content = session.content.clone();
+                draft.font_family = family;
+                self.refresh_new_text_draft_cpu(
+                    &session.layer_id,
+                    insert_index,
+                    (session.doc_x, session.doc_y),
+                    &session.original_data,
+                    &draft,
+                    cx,
+                );
+            }
+            cx.notify();
+            return;
+        }
         if let Some((layer_id, committed)) = self.selected_text_target(cx) {
             let mut draft = self
                 .text_draft_for_layer(&layer_id, cx)
@@ -256,6 +282,15 @@ impl App {
 
     /// Reinstall the CPU text preview after a GPU refusal.
     pub(crate) fn restore_text_cpu_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some((layer_id, draft, _)) = self.text_stroke_drag.clone()
+            && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+            && layer.id == layer_id
+            && let Some(committed) = layer.text_data
+        {
+            self.refresh_layer_draft_cpu(&layer_id, &committed, &draft, cx);
+            cx.notify();
+            return;
+        }
         let preview = self.state.read(cx).font_preview.clone();
         if let Some(family) = preview
             && let Some((layer_id, committed)) = self.selected_text_target(cx)

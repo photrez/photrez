@@ -244,11 +244,12 @@ fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::T
         });
         window.render_frame(cx);
 
-        // Canvas-scoped: without canvas focus nothing changes.
+        // Global canvas shortcut: works without explicit canvas focus too.
         window.press("]", cx);
         content.update(cx, |app, cx| {
-            assert_eq!(app.state_for_test().read(cx).brush.size, 10.0);
+            assert_eq!(app.state_for_test().read(cx).brush.size, 11.0);
         });
+        window.press("[", cx);
 
         tab_to_canvas(window, cx);
         let brush = |content: &Entity<App>, cx: &mut gpui_kit::App| {

@@ -437,44 +437,19 @@ impl App {
             uppercase: Some(uppercase),
             ..Default::default()
         };
-        let (origin, layer_width, layer_height) = match box_rect {
+        let origin = match box_rect {
             Some((x, y, width, height)) => {
                 data.box_mode = photrez_core::document::layer_params::TextBoxMode::Area;
                 data.box_width = width.max(1.0);
                 data.box_height = height.max(1.0);
-                ((x, y), data.box_width, data.box_height)
+                (x, y)
             }
-            None => {
-                // The metadata box is the ink, so Move frames the word; an empty draft is 1x1.
-                let (width, height) =
-                    photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
-                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
-                        .unwrap_or((1.0, 1.0));
-                (at, width, height)
-            }
+            None => at,
         };
         let doc_id = self.active_doc_id()?;
-        let id = self.next_unused_layer_id(&doc_id)?;
-        let edit_id = id.clone();
+        let edit_id = self.next_unused_layer_id(&doc_id)?;
         let insert_index = self.insert_index_above_active(&doc_id, cx);
-        self.apply_core_command(
-            &doc_id,
-            Command::AddLayer {
-                id,
-                name: format!("Text at {:.0},{:.0}", origin.0, origin.1),
-                width: layer_width,
-                height: layer_height,
-                index: insert_index,
-                x: Some(origin.0),
-                y: Some(origin.1),
-                layer_type: Some(LayerType::Text),
-                shape_params: None,
-                text_data: Some(data.clone()),
-            },
-            true,
-            cx,
-        )?;
-        self.begin_text_edit(edit_id, origin.0, origin.1, data, cx);
+        self.begin_new_text_edit(edit_id, insert_index, origin.0, origin.1, data, cx);
         Ok(())
     }
 

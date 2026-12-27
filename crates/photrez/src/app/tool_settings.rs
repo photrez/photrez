@@ -767,18 +767,41 @@ impl App {
         )
     }
 
-    /// The text bar's edit mode: a text layer is selected.
+    /// The text bar's edit mode: an active text edit session or a selected text layer.
     fn is_text_layer_selected(&self, cx: &Context<Self>) -> bool {
         let state = self.state.read(cx);
-        !state.selected_layers.is_empty() && state.selected_layer_type.as_deref() == Some("text")
+        state.text_edit.is_some()
+            || (!state.selected_layers.is_empty()
+                && state.selected_layer_type.as_deref() == Some("text"))
     }
 
-    /// Edits the selected text layer and syncs the next-text defaults.
+    /// Edits the selected text layer (or active text edit draft) and syncs next-text defaults.
     pub(crate) fn edit_selected_text(
         &mut self,
         cx: &mut Context<Self>,
         mutate: impl FnOnce(&mut photrez_core::document::layer_params::TextData),
     ) -> Result<(), String> {
+        if let Some(mut draft) = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .map(|session| session.data.clone())
+        {
+            let before = draft.clone();
+            mutate(&mut draft);
+            self.sync_text_defaults(&draft, cx);
+            if draft == before {
+                return Ok(());
+            }
+            self.state.update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data = draft.clone();
+                }
+            });
+            self.refresh_text_preview(cx);
+            return Ok(());
+        }
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         if layer.locked {
             return Err("the selected layer is locked".to_string());
@@ -795,14 +818,6 @@ impl App {
         if data == before {
             return Ok(());
         }
-        let committed = data.clone();
-        // Keep the live editor on the same style snapshot as the layer.
-        let session_targets_layer = self
-            .state
-            .read(cx)
-            .text_edit
-            .as_ref()
-            .is_some_and(|session| session.layer_id == layer.id);
         self.apply_core_command(
             &doc_id,
             Command::SetLayerParams {
@@ -814,39 +829,54 @@ impl App {
             true,
             cx,
         )?;
-        if session_targets_layer {
-            self.state.update(cx, |state, _| {
-                if let Some(session) = state.text_edit.as_mut() {
-                    session.data = committed.clone();
-                }
-            });
-            self.refresh_text_preview(cx);
-        }
         Ok(())
     }
 
-    fn sync_text_defaults(
+    pub(crate) fn sync_text_defaults(
         &mut self,
         data: &photrez_core::document::layer_params::TextData,
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
-            state.text_font_family = data.font_family.clone();
-            state.text_font_size = data.font_size;
-            state.text_font_weight = data.font_weight;
-            state.text_italic =
+            let italic =
                 data.font_style == photrez_core::document::layer_params::TextFontStyle::Italic;
-            state.text_align = data.align;
-            state.text_underline = data.underline.unwrap_or(false);
-            state.text_strikethrough = data.strikethrough.unwrap_or(false);
-            state.text_uppercase = data.uppercase.unwrap_or(false);
-            state.text_stroke_width = data.stroke.width;
-            state.text_stroke_align = data
+            let underline = data.underline.unwrap_or(false);
+            let strikethrough = data.strikethrough.unwrap_or(false);
+            let uppercase = data.uppercase.unwrap_or(false);
+            let stroke_align = data
                 .stroke
                 .align
                 .unwrap_or(photrez_core::document::layer_params::TextStrokeAlign::Outside);
-            if let Some(color) = crate::palette::parse_hex(&data.stroke.color) {
+            let stroke_color = crate::palette::parse_hex(&data.stroke.color);
+            let text_color = crate::palette::parse_hex(&data.color);
+            state.text_font_family = data.font_family.clone();
+            state.text_font_size = data.font_size;
+            state.text_font_weight = data.font_weight;
+            state.text_italic = italic;
+            state.text_align = data.align;
+            state.text_underline = underline;
+            state.text_strikethrough = strikethrough;
+            state.text_uppercase = uppercase;
+            state.text_stroke_width = data.stroke.width;
+            state.text_stroke_align = stroke_align;
+            if let Some(color) = stroke_color {
                 state.text_stroke_color = color;
+            }
+            // Mirror into selected_text_* so the text option bar reflects active draft edits live.
+            state.selected_text_font_family = Some(data.font_family.clone());
+            state.selected_text_font_size = data.font_size;
+            state.selected_text_font_weight = data.font_weight;
+            state.selected_text_italic = italic;
+            state.selected_text_align = data.align;
+            state.selected_text_underline = underline;
+            state.selected_text_strikethrough = strikethrough;
+            state.selected_text_uppercase = uppercase;
+            state.selected_text_box_mode = data.box_mode.clone();
+            state.selected_text_stroke_width = data.stroke.width;
+            state.selected_text_stroke_align = stroke_align;
+            state.selected_text_stroke_color = stroke_color;
+            if text_color.is_some() {
+                state.selected_text_color = text_color;
             }
         });
     }

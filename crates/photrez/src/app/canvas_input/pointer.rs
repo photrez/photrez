@@ -630,26 +630,23 @@ impl App {
                 if event.modifiers.alt && on_move_handle && self.state.read(cx).move_auto_select {
                     self.move_auto_select_click(x, y, false, cx);
                 }
-                // Alt duplicates only a move press over a layer.
-                if event.modifiers.alt
-                    && on_move_handle
-                    && let Err(error) = self.duplicate_selected_layer_id(cx)
-                {
-                    self.show_action_error(format!("Alt-copy: {error}"), cx);
-                    return;
-                }
+                let alt_duplicate = event.modifiers.alt && on_move_handle;
                 if active_handle
                     .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
                     && self.begin_transform_drag((x, y), handle_zoom, cx)
                 {
                     return;
                 }
-                if self.state.read(cx).move_auto_select
+                if !alt_duplicate
+                    && self.state.read(cx).move_auto_select
                     && self.move_auto_select_click(x, y, modify, cx)
                 {
                     return;
                 }
                 if self.begin_transform_drag((x, y), handle_zoom, cx) {
+                    if alt_duplicate {
+                        self.mark_active_transform_alt_duplicate();
+                    }
                     return;
                 }
                 // A miss starts the marquee; a Background-only page keeps its selection.

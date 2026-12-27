@@ -221,7 +221,7 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 /// from the empty state.
 pub struct App {
     pub(crate) state: Entity<AppState>,
-    canvas_focus_handle: gpui_kit::FocusHandle,
+    pub(crate) canvas_focus_handle: gpui_kit::FocusHandle,
     /// Focus target for the Resize Canvas prompt.
     resize_focus: gpui_kit::FocusHandle,
     /// Focus target for the New Document dialog's form keys.
@@ -244,6 +244,10 @@ pub struct App {
     /// A New Document dialog opened by a shortcut; the next render focuses it
     /// because a window-global action has no `Window` to focus with.
     pending_new_document_focus: bool,
+    pending_canvas_focus: bool,
+    text_stroke_drag: Option<(String, photrez_core::document::layer_params::TextData, f64)>,
+    move_nudge_burst: Option<(std::time::Instant, String, Vec<String>, u64)>,
+    crop_nudge_burst: Option<std::time::Instant>,
     /// Focus target for the colour picker's hex field and keys.
     pub(crate) picker_focus: gpui_kit::FocusHandle,
     pub(crate) active_document: Option<ActiveDocument>,
@@ -662,12 +666,37 @@ impl App {
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
         // The text buffer is UI state: the GPU paints it in place of the edited layer.
         let font_preview = self.state.read(cx).font_preview.clone();
-        let mut text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
+        let new_text_draft = self.state.read(cx).text_edit.as_ref().and_then(|session| {
+            let insert_index = session.insert_index?;
             let mut data = session.data.clone();
             data.content = session.content.clone();
-            (session.layer_id.clone(), data)
+            if let Some(family) = font_preview.as_ref() {
+                data.font_family = family.clone();
+            }
+            Some((
+                session.layer_id.clone(),
+                insert_index,
+                session.doc_x,
+                session.doc_y,
+                data,
+            ))
         });
-        if text_draft.is_none() && font_preview.is_some() {
+        let mut text_draft = if new_text_draft.is_some() {
+            None
+        } else {
+            self.state.read(cx).text_edit.as_ref().map(|session| {
+                let mut data = session.data.clone();
+                data.content = session.content.clone();
+                (session.layer_id.clone(), data)
+            })
+        };
+        if new_text_draft.is_none()
+            && text_draft.is_none()
+            && let Some((layer_id, data, _)) = self.text_stroke_drag.as_ref()
+        {
+            text_draft = Some((layer_id.clone(), data.clone()));
+        }
+        if new_text_draft.is_none() && text_draft.is_none() && font_preview.is_some() {
             text_draft = self.selected_text_target(cx);
         }
         if let (Some(family), Some((_, data))) = (font_preview, text_draft.as_mut()) {
@@ -676,14 +705,23 @@ impl App {
         let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();
-            match text_draft.as_ref() {
-                Some((layer_id, draft)) => self.gpu_viewport.frame_with_text_draft(
+            if let Some((layer_id, insert_index, doc_x, doc_y, data)) = new_text_draft.as_ref() {
+                self.gpu_viewport.frame_with_new_text_draft(
                     &content,
                     &loaded.document,
-                    layer_id,
-                    draft,
-                ),
-                None => self.gpu_viewport.frame(&content, &loaded.document),
+                    crate::display::gpu_viewport::NewTextDraft {
+                        layer_id,
+                        insert_index: *insert_index,
+                        doc_x: *doc_x,
+                        doc_y: *doc_y,
+                        data,
+                    },
+                )
+            } else if let Some((layer_id, draft)) = text_draft.as_ref() {
+                self.gpu_viewport
+                    .frame_with_text_draft(&content, &loaded.document, layer_id, draft)
+            } else {
+                self.gpu_viewport.frame(&content, &loaded.document)
             }
         };
         let Some(mut frame) = frame else {
@@ -778,7 +816,9 @@ impl App {
         }
         // The GPU owned the live Crop preview; hand it back before the frame.
         self.maybe_schedule_crop_preview(cx);
-        if (self.state.read(cx).text_edit.is_some() || self.state.read(cx).font_preview.is_some())
+        if (self.state.read(cx).text_edit.is_some()
+            || self.state.read(cx).font_preview.is_some()
+            || self.text_stroke_drag.is_some())
             && !self.gpu_viewport.healthy()
         {
             // The draft lives only in UI state; reinstall its CPU patch after fallback.
@@ -961,6 +1001,7 @@ impl App {
             state.has_document = true;
         });
         self.reset_transient_for_active_document(cx);
+        self.pending_canvas_focus = true;
         // The default Text size follows the new page height until overridden.
         self.refresh_smart_text_size(cx);
         // A write prepared from the previous document's state must not be
@@ -1240,7 +1281,9 @@ impl Render for App {
         if !dialog_open
             && self.state.read(cx).loading.is_none()
             && self.state.read(cx).color_picker.is_none()
-            && self.picker_focus.is_focused(window)
+            && (self.picker_focus.is_focused(window)
+                || (std::mem::take(&mut self.pending_canvas_focus)
+                    && !self.shortcut_input_blocked(cx)))
         {
             window.focus(&self.canvas_focus_handle, cx);
         }

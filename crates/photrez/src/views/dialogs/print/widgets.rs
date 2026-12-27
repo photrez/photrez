@@ -292,6 +292,7 @@ where
         .child(value_child);
     match focus {
         Some(handle) => ui::tabbable_focus(box_, &handle)
+            .key_context("NumField")
             .on_key_down(
                 cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
                     // `key_begin` carries this row's unit basis so keystrokes convert once.

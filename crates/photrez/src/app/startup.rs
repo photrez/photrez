@@ -187,59 +187,63 @@ impl App {
             KeyBinding::new(
                 "v",
                 canvas_input::SetCanvasTool(ToolId::Move),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "m",
                 canvas_input::SetCanvasTool(ToolId::Selection),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "c",
                 canvas_input::SetCanvasTool(ToolId::Crop),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "i",
                 canvas_input::SetCanvasTool(ToolId::Eyedropper),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "b",
                 canvas_input::SetCanvasTool(ToolId::Brush),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "e",
                 canvas_input::SetCanvasTool(ToolId::Eraser),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "g",
                 canvas_input::SetCanvasTool(ToolId::PaintBucket),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "shift-g",
                 canvas_input::SetCanvasTool(ToolId::Gradient),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "u",
                 canvas_input::SetCanvasTool(ToolId::Shape),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "t",
                 canvas_input::SetCanvasTool(ToolId::Text),
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "shift-m",
                 canvas_input::ToggleSelectionShape,
-                Some("Canvas"),
+                Some("!NumField"),
             ),
-            KeyBinding::new("escape", canvas_input::CancelCanvasGesture, Some("Canvas")),
+            KeyBinding::new(
+                "escape",
+                canvas_input::CancelCanvasGesture,
+                Some("!NumField"),
+            ),
             KeyBinding::new(
                 "arrowleft",
                 layer_tab::LayerDockTabSwitch,
@@ -275,23 +279,63 @@ impl App {
             KeyBinding::new("home", layer_nav::LayersPanelFirst, Some("LayersPanel")),
             KeyBinding::new("end", layer_nav::LayersPanelLast, Some("LayersPanel")),
             KeyBinding::new("ctrl-y", history::RedoDocument, None),
-            KeyBinding::new("enter", crop::ApplyCropAction, Some("Canvas")),
-            KeyBinding::new("left", crop::NudgeCropLeft, Some("Canvas")),
-            KeyBinding::new("right", crop::NudgeCropRight, Some("Canvas")),
-            KeyBinding::new("up", crop::NudgeCropUp, Some("Canvas")),
-            KeyBinding::new("down", crop::NudgeCropDown, Some("Canvas")),
-            KeyBinding::new("shift-left", crop::NudgeCropLeftLarge, Some("Canvas")),
-            KeyBinding::new("shift-right", crop::NudgeCropRightLarge, Some("Canvas")),
-            KeyBinding::new("shift-up", crop::NudgeCropUpLarge, Some("Canvas")),
-            KeyBinding::new("shift-down", crop::NudgeCropDownLarge, Some("Canvas")),
-            KeyBinding::new("delete", selection::DeleteSelectionAction, Some("Canvas")),
+            KeyBinding::new(
+                "enter",
+                crop::ApplyCropAction,
+                Some("!LayersPanel && !NumField"),
+            ),
+            KeyBinding::new(
+                "left",
+                crop::NudgeCropLeft,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "right",
+                crop::NudgeCropRight,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "up",
+                crop::NudgeCropUp,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "down",
+                crop::NudgeCropDown,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "shift-left",
+                crop::NudgeCropLeftLarge,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "shift-right",
+                crop::NudgeCropRightLarge,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "shift-up",
+                crop::NudgeCropUpLarge,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "shift-down",
+                crop::NudgeCropDownLarge,
+                Some("!LayersPanel && !Slider && !NumField"),
+            ),
+            KeyBinding::new(
+                "delete",
+                selection::DeleteSelectionAction,
+                Some("!NumField"),
+            ),
             KeyBinding::new(
                 "backspace",
                 selection::DeleteSelectionAction,
-                Some("Canvas"),
+                Some("!NumField"),
             ),
-            KeyBinding::new("x", color_picker::SwapColorsAction, Some("Canvas")),
-            KeyBinding::new("d", color_picker::ResetColorsAction, Some("Canvas")),
+            KeyBinding::new("x", color_picker::SwapColorsAction, Some("!NumField")),
+            KeyBinding::new("d", color_picker::ResetColorsAction, Some("!NumField")),
             KeyBinding::new("ctrl-tab", documents::NextDocumentTab, None),
             KeyBinding::new("ctrl-shift-tab", documents::PreviousDocumentTab, None),
             KeyBinding::new("tab", color_picker::ColorPickerTabNext, Some("ColorPicker")),
@@ -302,18 +346,28 @@ impl App {
             ),
             KeyBinding::new("alt-backspace", FillForegroundAction, None),
             KeyBinding::new("alt-delete", FillForegroundAction, None),
-            KeyBinding::new("[", canvas_input::DecreaseBrushSize, Some("Canvas")),
-            KeyBinding::new("]", canvas_input::IncreaseBrushSize, Some("Canvas")),
+            KeyBinding::new("[", canvas_input::DecreaseBrushSize, Some("!NumField")),
+            KeyBinding::new("]", canvas_input::IncreaseBrushSize, Some("!NumField")),
             KeyBinding::new(
                 "shift-[",
                 canvas_input::DecreaseBrushHardness,
-                Some("Canvas"),
+                Some("!NumField"),
             ),
             KeyBinding::new(
                 "shift-]",
                 canvas_input::IncreaseBrushHardness,
-                Some("Canvas"),
+                Some("!NumField"),
             ),
+            KeyBinding::new("0", layers::SetLayerOpacityDigit(0), Some("!NumField")),
+            KeyBinding::new("1", layers::SetLayerOpacityDigit(1), Some("!NumField")),
+            KeyBinding::new("2", layers::SetLayerOpacityDigit(2), Some("!NumField")),
+            KeyBinding::new("3", layers::SetLayerOpacityDigit(3), Some("!NumField")),
+            KeyBinding::new("4", layers::SetLayerOpacityDigit(4), Some("!NumField")),
+            KeyBinding::new("5", layers::SetLayerOpacityDigit(5), Some("!NumField")),
+            KeyBinding::new("6", layers::SetLayerOpacityDigit(6), Some("!NumField")),
+            KeyBinding::new("7", layers::SetLayerOpacityDigit(7), Some("!NumField")),
+            KeyBinding::new("8", layers::SetLayerOpacityDigit(8), Some("!NumField")),
+            KeyBinding::new("9", layers::SetLayerOpacityDigit(9), Some("!NumField")),
         ]);
         bindings.extend(primary_bindings(
             cx,
@@ -421,7 +475,43 @@ impl App {
             cx,
             "secondary-a",
             selection::SelectAllAction,
-            Some("Canvas"),
+            Some("!LayersPanel && !NumField"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-]",
+            layers::MoveLayerUpAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-[",
+            layers::MoveLayerDownAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-]",
+            layers::MoveLayerToTopAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-[",
+            layers::MoveLayerToBottomAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-g",
+            layers::FlipLayerHorizontalAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-g",
+            layers::FlipLayerVerticalAction,
+            None,
         ));
         bindings.extend(primary_bindings(
             cx,
@@ -451,19 +541,19 @@ impl App {
             cx,
             "secondary-c",
             selection::CopySelectionAction,
-            Some("Canvas"),
+            Some("!NumField"),
         ));
         bindings.extend(primary_bindings(
             cx,
             "secondary-x",
             selection::CutSelectionAction,
-            Some("Canvas"),
+            Some("!NumField"),
         ));
         bindings.extend(primary_bindings(
             cx,
             "secondary-v",
             selection::PasteSelectionAction,
-            Some("Canvas"),
+            Some("!NumField"),
         ));
         bindings.extend(primary_bindings(
             cx,
@@ -568,6 +658,10 @@ impl App {
             shell_focus_before_dialog: None,
             dialog_was: None,
             pending_new_document_focus: false,
+            pending_canvas_focus: false,
+            text_stroke_drag: None,
+            move_nudge_burst: None,
+            crop_nudge_burst: None,
             picker_focus: cx.focus_handle(),
             active_document: None,
             gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(gpu_mode),
@@ -771,24 +865,24 @@ impl App {
         register_modal_guarded_action::<ExportDocument>(cx, App::export_document_action);
         register_modal_guarded_action::<PrintDocument>(cx, App::print_document_action);
         register_modal_guarded_action::<CloseDocument>(cx, App::close_document_action);
-        register_global_action::<canvas_input::SetCanvasTool>(cx, App::set_canvas_tool_action);
-        register_global_action::<canvas_input::ToggleSelectionShape>(
+        register_guarded_action::<canvas_input::SetCanvasTool>(cx, App::set_canvas_tool_action);
+        register_guarded_action::<canvas_input::ToggleSelectionShape>(
             cx,
             App::toggle_selection_shape_action,
         );
-        register_global_action::<canvas_input::DecreaseBrushSize>(
+        register_guarded_action::<canvas_input::DecreaseBrushSize>(
             cx,
             App::decrease_brush_size_action,
         );
-        register_global_action::<canvas_input::IncreaseBrushSize>(
+        register_guarded_action::<canvas_input::IncreaseBrushSize>(
             cx,
             App::increase_brush_size_action,
         );
-        register_global_action::<canvas_input::DecreaseBrushHardness>(
+        register_guarded_action::<canvas_input::DecreaseBrushHardness>(
             cx,
             App::decrease_brush_hardness_action,
         );
-        register_global_action::<canvas_input::IncreaseBrushHardness>(
+        register_guarded_action::<canvas_input::IncreaseBrushHardness>(
             cx,
             App::increase_brush_hardness_action,
         );
@@ -826,7 +920,7 @@ impl App {
             cx,
             App::layer_dock_tab_switch_action,
         );
-        register_global_action::<canvas_input::CancelCanvasGesture>(
+        register_guarded_action::<canvas_input::CancelCanvasGesture>(
             cx,
             App::cancel_canvas_gesture_action,
         );
@@ -851,15 +945,34 @@ impl App {
             cx,
             App::zoom_to_selection_action,
         );
-        register_global_action::<crop::ApplyCropAction>(cx, App::apply_crop_action);
-        register_global_action::<crop::NudgeCropLeft>(cx, App::nudge_crop_left);
-        register_global_action::<crop::NudgeCropRight>(cx, App::nudge_crop_right);
-        register_global_action::<crop::NudgeCropUp>(cx, App::nudge_crop_up);
-        register_global_action::<crop::NudgeCropDown>(cx, App::nudge_crop_down);
-        register_global_action::<crop::NudgeCropLeftLarge>(cx, App::nudge_crop_left_large);
-        register_global_action::<crop::NudgeCropRightLarge>(cx, App::nudge_crop_right_large);
-        register_global_action::<crop::NudgeCropUpLarge>(cx, App::nudge_crop_up_large);
-        register_global_action::<crop::NudgeCropDownLarge>(cx, App::nudge_crop_down_large);
+        register_guarded_action::<crop::ApplyCropAction>(cx, App::apply_crop_action);
+        register_guarded_action::<crop::NudgeCropLeft>(cx, App::nudge_crop_left);
+        register_guarded_action::<crop::NudgeCropRight>(cx, App::nudge_crop_right);
+        register_guarded_action::<crop::NudgeCropUp>(cx, App::nudge_crop_up);
+        register_guarded_action::<crop::NudgeCropDown>(cx, App::nudge_crop_down);
+        register_guarded_action::<crop::NudgeCropLeftLarge>(cx, App::nudge_crop_left_large);
+        register_guarded_action::<crop::NudgeCropRightLarge>(cx, App::nudge_crop_right_large);
+        register_guarded_action::<crop::NudgeCropUpLarge>(cx, App::nudge_crop_up_large);
+        register_guarded_action::<crop::NudgeCropDownLarge>(cx, App::nudge_crop_down_large);
+        register_guarded_action::<layers::SetLayerOpacityDigit>(
+            cx,
+            App::set_layer_opacity_digit_action,
+        );
+        register_guarded_action::<layers::MoveLayerUpAction>(cx, App::move_layer_up_action);
+        register_guarded_action::<layers::MoveLayerDownAction>(cx, App::move_layer_down_action);
+        register_guarded_action::<layers::MoveLayerToTopAction>(cx, App::move_layer_to_top_action);
+        register_guarded_action::<layers::MoveLayerToBottomAction>(
+            cx,
+            App::move_layer_to_bottom_action,
+        );
+        register_guarded_action::<layers::FlipLayerHorizontalAction>(
+            cx,
+            App::flip_layer_horizontal_action,
+        );
+        register_guarded_action::<layers::FlipLayerVerticalAction>(
+            cx,
+            App::flip_layer_vertical_action,
+        );
         register_guarded_action::<layers::DuplicateLayerAction>(cx, App::duplicate_layer_action);
         register_guarded_action::<layers::NewLayerAction>(cx, App::new_layer_action);
         register_guarded_action::<layers::SelectAllLayersAction>(cx, App::select_all_layers_action);
@@ -867,7 +980,7 @@ impl App {
         register_guarded_action::<tool_settings::ToggleSnapAction>(cx, App::toggle_snap_action);
         register_guarded_action::<layers::MergeLayerDownAction>(cx, App::merge_layer_down_action);
         register_guarded_action::<layers::FlattenDocumentAction>(cx, App::flatten_document_action);
-        register_global_action::<selection::SelectAllAction>(cx, App::select_all_action);
+        register_guarded_action::<selection::SelectAllAction>(cx, App::select_all_action);
         register_guarded_action::<selection::DeselectAction>(cx, App::deselect_action);
         register_guarded_action::<selection::ToggleSelectionEditModeAction>(
             cx,
@@ -877,10 +990,10 @@ impl App {
             cx,
             App::invert_selection_action,
         );
-        register_global_action::<selection::CopySelectionAction>(cx, App::copy_selection_action);
-        register_global_action::<selection::CutSelectionAction>(cx, App::cut_selection_action);
-        register_global_action::<selection::PasteSelectionAction>(cx, App::paste_selection_action);
-        register_global_action::<selection::DeleteSelectionAction>(
+        register_guarded_action::<selection::CopySelectionAction>(cx, App::copy_selection_action);
+        register_guarded_action::<selection::CutSelectionAction>(cx, App::cut_selection_action);
+        register_guarded_action::<selection::PasteSelectionAction>(cx, App::paste_selection_action);
+        register_guarded_action::<selection::DeleteSelectionAction>(
             cx,
             App::delete_selection_action,
         );

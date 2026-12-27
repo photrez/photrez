@@ -213,6 +213,8 @@ pub struct TextEditSession {
     pub doc_y: f64,
     pub content: String,
     pub data: photrez_core::document::layer_params::TextData,
+    pub original_data: photrez_core::document::layer_params::TextData,
+    pub insert_index: Option<usize>,
     /// Caret byte offset into `content`, always on a char boundary.
     pub caret: usize,
     /// Selection anchor byte offset; `None` when nothing is selected.

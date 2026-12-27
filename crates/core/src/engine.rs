@@ -87,6 +87,62 @@ impl DocumentCore {
         self.trim_history();
     }
 
+    /// Merge the latest two adjacent native entries (no pixel deltas, same doc size) into one.
+    pub(crate) fn coalesce_last_native_entry(&mut self) -> bool {
+        if self.cursor < 2 || self.cursor != self.entries.len() {
+            return false;
+        }
+        let can_merge = matches!(
+            (&self.entries[self.cursor - 2].payload, &self.entries[self.cursor - 1].payload),
+            (
+                EntryPayload::Native {
+                    pixel_deltas: prev_px,
+                    doc_size_before: prev_before_size,
+                    doc_size_after: prev_after_size,
+                    ..
+                },
+                EntryPayload::Native {
+                    pixel_deltas: last_px,
+                    doc_size_before: last_before_size,
+                    doc_size_after: last_after_size,
+                    ..
+                }
+            ) if prev_px.is_empty()
+                && last_px.is_empty()
+                && prev_before_size == prev_after_size
+                && last_before_size == last_after_size
+        );
+        if !can_merge {
+            return false;
+        }
+        let Some(last) = self.entries.pop() else {
+            return false;
+        };
+        let last_seq = last.seq;
+        let EntryPayload::Native {
+            after: last_after,
+            doc_size_after: last_doc_size_after,
+            ..
+        } = last.payload
+        else {
+            return false;
+        };
+        if let Some(prev) = self.entries.last_mut()
+            && let EntryPayload::Native {
+                after,
+                doc_size_after,
+                ..
+            } = &mut prev.payload
+        {
+            prev.seq = last_seq;
+            *after = last_after;
+            *doc_size_after = last_doc_size_after;
+            self.cursor = self.entries.len();
+            return true;
+        }
+        false
+    }
+
     /// Evict the oldest entries once the total stream exceeds its cap. The
     /// cursor tracks the retained stream, so it moves down with each removal.
     pub(crate) fn trim_history(&mut self) {

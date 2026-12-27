@@ -187,6 +187,8 @@ impl App {
         self.reset_font_preview(cx);
         self.crop_drag = None;
         self.crop_straighten_document_id = None;
+        self.crop_nudge_burst = None;
+        self.move_nudge_burst = None;
         self.selection_edit_mode = false;
         self.clear_brush_anchor();
         // A rotation drag captures the old document's selection. Committing it

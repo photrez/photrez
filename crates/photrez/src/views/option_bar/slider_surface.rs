@@ -239,11 +239,11 @@ where
     let Some(handle) = focus.as_ref() else {
         return track;
     };
-    ui::tabbable_focus(track, handle).on_key_down(cx.listener(
-        move |app, event: &KeyDownEvent, _window, cx| {
+    ui::tabbable_focus(track, handle)
+        .key_context("Slider")
+        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _window, cx| {
             app.slider_key(target, event, cx);
-        },
-    ))
+        }))
 }
 
 /// The pointer target around a thin track: wider by half a thumb, at least 24px tall.
