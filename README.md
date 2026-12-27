@@ -145,7 +145,7 @@ On macOS, primary shortcuts use `Cmd` in place of `Ctrl`.
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
 | `Ctrl+A`, `Ctrl+D`, `Ctrl+Shift+I` | Select all, deselect, invert |
-| `Ctrl+T` | Toggle transform chrome |
+| `Ctrl+T` | Toggle selection transform handles (Selection tool), or switch to Move with transform controls |
 | `Ctrl+J`, `Ctrl+E` | Duplicate layer, merge down |
 | `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Delete` | Cut, copy, paste, delete selection |
 | `Ctrl+0`, `Ctrl+1` | Fit to screen, actual size |
