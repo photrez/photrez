@@ -158,6 +158,22 @@ impl GpuViewport {
         )
     }
 
+    /// Build the frame with a live shape draft in place of one layer's committed shape.
+    pub(crate) fn frame_with_shape_draft(
+        &mut self,
+        content: &DocumentView<'_>,
+        document: &Document,
+        layer_id: &str,
+        draft: &photrez_core::document::layer_params::ShapeParams,
+    ) -> Option<GpuDocumentFrame> {
+        GpuDocumentFrame::with_shape_draft(
+            content,
+            document,
+            &mut self.shape_text,
+            (layer_id, draft),
+        )
+    }
+
     /// Build the frame with a transient new text draft inserted before it exists in core.
     pub(crate) fn frame_with_new_text_draft(
         &mut self,
@@ -562,7 +578,7 @@ impl GpuDocumentFrame {
         document: &Document,
         cache: &mut ShapeTextCache,
     ) -> Option<Self> {
-        Self::build(content, document, cache, None)
+        Self::build(content, document, cache, None, None)
     }
 
     /// The frame with one layer's text read from a live draft, not the committed content.
@@ -572,7 +588,17 @@ impl GpuDocumentFrame {
         cache: &mut ShapeTextCache,
         text_draft: (&str, &TextData),
     ) -> Option<Self> {
-        Self::build(content, document, cache, Some(text_draft))
+        Self::build(content, document, cache, Some(text_draft), None)
+    }
+
+    /// The frame with one layer's shape read from a live draft, not the committed content.
+    pub(crate) fn with_shape_draft(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+        shape_draft: (&str, &photrez_core::document::layer_params::ShapeParams),
+    ) -> Option<Self> {
+        Self::build(content, document, cache, None, Some(shape_draft))
     }
 
     /// The frame with a transient new text layer rasterized at its planned stack position.
@@ -582,7 +608,7 @@ impl GpuDocumentFrame {
         cache: &mut ShapeTextCache,
         draft: NewTextDraft<'_>,
     ) -> Option<Self> {
-        let mut frame = Self::build(content, document, cache, None)?;
+        let mut frame = Self::build(content, document, cache, None, None)?;
         if draft.data.content.trim().is_empty() {
             return Some(frame);
         }
@@ -627,6 +653,7 @@ impl GpuDocumentFrame {
         document: &Document,
         cache: &mut ShapeTextCache,
         text_draft: Option<(&str, &TextData)>,
+        shape_draft: Option<(&str, &photrez_core::document::layer_params::ShapeParams)>,
     ) -> Option<Self> {
         let mut layers = Vec::with_capacity(content.layers.len());
         // Content lists layers top first; the compositor paints bottom first.
@@ -645,10 +672,13 @@ impl GpuDocumentFrame {
                     )
                 }
                 LayerType::Shape => {
-                    let params = layer.shape_params.as_ref()?;
+                    let (params, is_draft) = match shape_draft {
+                        Some((id, draft)) if id == layer.id.as_str() => (draft, true),
+                        _ => (layer.shape_params.as_ref()?, false),
+                    };
                     let hash = fnv(&serde_json::to_vec(params).ok()?);
                     let (width, height, state) =
-                        cache.cached(content.id, &layer.id, hash, true, || {
+                        cache.cached(content.id, &layer.id, hash, !is_draft, || {
                             photrez_core::render::rasterize_shape_preview(params)
                         })?;
                     (

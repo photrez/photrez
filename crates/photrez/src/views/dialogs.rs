@@ -158,6 +158,8 @@ fn chrome_escape_dialog(dialog: DialogId) -> bool {
             | DialogId::Export
             | DialogId::SaveFlattenConfirm
             | DialogId::SaveQuality
+            | DialogId::PaintAdjustmentPrompt
+            | DialogId::RasterizeLayerPrompt
             | DialogId::Print
             | DialogId::Recovery
     );
@@ -315,6 +317,107 @@ pub fn render_dialog(
                     &title,
                     400.0,
                     export::save_flatten_body(state, cx),
+                    vec![cancel, confirm],
+                    close,
+                    Some((cx, dialog)),
+                ),
+            )
+        }
+        DialogId::PaintAdjustmentPrompt => {
+            let body = v_flex().px(px(BODY_PX)).py(px(BODY_PY)).child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(color::TEXT_DIM)
+                    .child(t("dialogs.paintAdjustment.message")),
+            );
+            let cancel = dialog_action_button(
+                &t("common.cancel"),
+                false,
+                "paint-adj-cancel",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.close_active_dialog(cx);
+                }),
+            )
+            .into_any_element();
+            let paint_as_is = dialog_action_button(
+                &t("dialogs.paintAdjustment.paintAsIs"),
+                false,
+                "paint-adj-as-is",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.confirm_paint_adjustment_as_is(cx);
+                }),
+            )
+            .into_any_element();
+            let apply = dialog_action_button(
+                &t("dialogs.paintAdjustment.applyAndPaint"),
+                true,
+                "paint-adj-apply",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.confirm_paint_adjustment_apply(cx);
+                }),
+            )
+            .into_any_element();
+            let close = close_button(cx, crate::app::App::close_active_dialog);
+            dialog_frame(
+                "dialog-paint-adjustment",
+                chrome::dialog_shell_auto_actions(
+                    &t("dialogs.paintAdjustment.title"),
+                    420.0,
+                    body,
+                    vec![cancel, paint_as_is, apply],
+                    close,
+                    Some((cx, dialog)),
+                ),
+            )
+        }
+        DialogId::RasterizeLayerPrompt => {
+            let is_text = state.read(cx).rasterize_prompt_is_text;
+            let title = if is_text {
+                t("dialogs.rasterizePrompt.titleText")
+            } else {
+                t("dialogs.rasterizePrompt.titleShape")
+            };
+            let message = if is_text {
+                t("dialogs.rasterizePrompt.messageText")
+            } else {
+                t("dialogs.rasterizePrompt.messageShape")
+            };
+            let body = v_flex().px(px(BODY_PX)).py(px(BODY_PY)).child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(color::TEXT_DIM)
+                    .child(message),
+            );
+            let cancel = dialog_action_button(
+                &t("common.cancel"),
+                false,
+                "rasterize-prompt-cancel",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.close_active_dialog(cx);
+                }),
+            )
+            .into_any_element();
+            let confirm = dialog_action_button(
+                &t("dialogs.rasterizePrompt.rasterize"),
+                true,
+                "rasterize-prompt-confirm",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.confirm_rasterize_prompt(cx);
+                }),
+            )
+            .into_any_element();
+            let close = close_button(cx, crate::app::App::close_active_dialog);
+            dialog_frame(
+                "dialog-rasterize-prompt",
+                chrome::dialog_shell_auto_actions(
+                    &title,
+                    380.0,
+                    body,
                     vec![cancel, confirm],
                     close,
                     Some((cx, dialog)),

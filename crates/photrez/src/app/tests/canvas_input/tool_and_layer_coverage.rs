@@ -240,6 +240,13 @@ fn non_raster_selected_layer_refuses_paint(cx: &mut gpui_kit::TestAppContext) {
             "painting a shape layer must not fall through to the raster below"
         );
         assert_eq!(history_cursor(&content, cx), cursor_before);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::RasterizeLayerPrompt),
+            "painting a visible unlocked shape layer prompts to rasterize"
+        );
+        content.update(cx, |app, cx| app.close_active_dialog(cx));
+        window.render_frame(cx);
 
         select_layer(&content, cx, rows[1].id);
         drag_doc(window, doc, (0.5, 0.5), (1.5, 0.5), cx);

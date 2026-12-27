@@ -365,3 +365,4 @@ mod io_parity;
 mod keyboard;
 mod logic_regressions;
 mod nav_regression;
+mod paint_prompts_and_color_preview;

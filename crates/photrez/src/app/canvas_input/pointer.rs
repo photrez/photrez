@@ -659,6 +659,9 @@ impl App {
                 }
             }
             ToolId::Selection | ToolId::Crop | ToolId::Shape | ToolId::Gradient | ToolId::Text => {
+                if tool == ToolId::Gradient && self.maybe_prompt_rasterize_for_paint(cx) {
+                    return;
+                }
                 let (crop_start, crop_modern_create) = if tool == ToolId::Crop {
                     let state = self.state.read(cx);
                     (

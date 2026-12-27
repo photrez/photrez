@@ -20,6 +20,136 @@ pub(crate) struct BrushAnchor {
     pub point: (f64, f64),
 }
 
+fn adjustment_key(
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> (i32, i32, i32) {
+    (
+        (adjustment.brightness.clamp(-100.0, 100.0) * 100.0).round() as i32,
+        (adjustment.contrast.clamp(-100.0, 100.0) * 100.0).round() as i32,
+        (adjustment.saturation.clamp(-100.0, 100.0) * 100.0).round() as i32,
+    )
+}
+
+fn apply_adjustment_rgb_unclipped(
+    red: f64,
+    green: f64,
+    blue: f64,
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> [f64; 3] {
+    let contrast = adjustment.contrast.clamp(-100.0, 100.0);
+    let brightness = adjustment.brightness.clamp(-100.0, 100.0);
+    let saturation = adjustment.saturation.clamp(-100.0, 100.0);
+    let contrast_factor = (259.0 * (contrast + 255.0)) / (255.0 * (259.0 - contrast));
+    let mut r = contrast_factor * (red - 0.5) + 0.5;
+    let mut g = contrast_factor * (green - 0.5) + 0.5;
+    let mut b = contrast_factor * (blue - 0.5) + 0.5;
+    let t = brightness / 100.0;
+    if t >= 0.0 {
+        r += (1.0 - r) * t * 0.5;
+        g += (1.0 - g) * t * 0.5;
+        b += (1.0 - b) * t * 0.5;
+    } else {
+        let factor = -t;
+        r -= r * factor * 0.5;
+        g -= g * factor * 0.5;
+        b -= b * factor * 0.5;
+    }
+    let luminance = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    let sat_factor = 1.0 + saturation / 100.0;
+    [
+        luminance + (r - luminance) * sat_factor,
+        luminance + (g - luminance) * sat_factor,
+        luminance + (b - luminance) * sat_factor,
+    ]
+}
+
+fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> [f64; 3] {
+    for col in 0..3 {
+        let mut pivot = col;
+        for row in (col + 1)..3 {
+            if matrix[row][col].abs() > matrix[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        matrix.swap(col, pivot);
+        let divisor = if matrix[col][col].abs() < 1e-12 {
+            1e-9
+        } else {
+            matrix[col][col]
+        };
+        for cell in &mut matrix[col][col..4] {
+            *cell /= divisor;
+        }
+        for row in 0..3 {
+            if row == col {
+                continue;
+            }
+            let factor = matrix[row][col];
+            for k in col..4 {
+                matrix[row][k] -= factor * matrix[col][k];
+            }
+        }
+    }
+    [matrix[0][3], matrix[1][3], matrix[2][3]]
+}
+
+/// Invert a layer's basic adjustment analytically (unclipped affine solve) for WYSIWYG painting.
+pub(crate) fn inverse_basic_adjustment_color(
+    color: [u8; 4],
+    adjustment: &photrez_core::document::content::BasicAdjustment,
+) -> [u8; 4] {
+    if adjustment.brightness == 0.0 && adjustment.contrast == 0.0 && adjustment.saturation == 0.0 {
+        return color;
+    }
+    let target = [
+        f64::from(color[0]) / 255.0,
+        f64::from(color[1]) / 255.0,
+        f64::from(color[2]) / 255.0,
+    ];
+    let sat_factor = 1.0 + adjustment.saturation.clamp(-100.0, 100.0) / 100.0;
+    let solved = if sat_factor.abs() < 1e-6 {
+        // Grayscale saturation collapses chroma; invert contrast and brightness on luminance.
+        let zero = apply_adjustment_rgb_unclipped(0.0, 0.0, 0.0, adjustment)[0];
+        let one = apply_adjustment_rgb_unclipped(1.0, 1.0, 1.0, adjustment)[0];
+        let slope = (one - zero).max(1e-9);
+        let lum = target[0] * 0.2126 + target[1] * 0.7152 + target[2] * 0.0722;
+        let gray = ((lum - zero) / slope).clamp(0.0, 1.0);
+        [gray, gray, gray]
+    } else {
+        let origin = apply_adjustment_rgb_unclipped(0.0, 0.0, 0.0, adjustment);
+        let col0 = apply_adjustment_rgb_unclipped(1.0, 0.0, 0.0, adjustment);
+        let col1 = apply_adjustment_rgb_unclipped(0.0, 1.0, 0.0, adjustment);
+        let col2 = apply_adjustment_rgb_unclipped(0.0, 0.0, 1.0, adjustment);
+        let aug = [
+            [
+                col0[0] - origin[0],
+                col1[0] - origin[0],
+                col2[0] - origin[0],
+                target[0] - origin[0],
+            ],
+            [
+                col0[1] - origin[1],
+                col1[1] - origin[1],
+                col2[1] - origin[1],
+                target[1] - origin[1],
+            ],
+            [
+                col0[2] - origin[2],
+                col1[2] - origin[2],
+                col2[2] - origin[2],
+                target[2] - origin[2],
+            ],
+        ];
+        solve_3x3(aug)
+    };
+    [
+        (solved[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (solved[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (solved[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        color[3],
+    ]
+}
+
 impl App {
     pub(crate) fn clear_brush_anchor(&mut self) {
         self.brush_anchor = None;
@@ -105,6 +235,9 @@ impl App {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.maybe_prompt_rasterize_for_paint(cx) {
+            return false;
+        }
         if let Err(error) = self.ensure_canvas_current(cx) {
             self.show_action_error(format!("Brush: {error}"), cx);
             return false;
@@ -127,7 +260,7 @@ impl App {
             })
             .map(|layer| layer.epoch());
         let eraser = tool == ToolId::Eraser;
-        let lock_transparency = self
+        let (lock_transparency, basic_adjustment) = self
             .sessions
             .get(&target.doc_id)
             .map(|session| session.loaded_document().content_snapshot())
@@ -136,15 +269,43 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == target.layer_id)
-                    .and_then(|layer| layer.lock_transparency)
+                    .map(|layer| {
+                        (
+                            layer.lock_transparency.unwrap_or(false),
+                            layer.basic_adjustment.clone(),
+                        )
+                    })
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
         if eraser && !target.is_background && lock_transparency {
             self.show_action_error("Eraser: transparent pixels are locked".to_string(), cx);
             return false;
         }
+        let non_zero_adjustment = basic_adjustment
+            .filter(|adj| adj.brightness != 0.0 || adj.contrast != 0.0 || adj.saturation != 0.0);
+        if let Some(adj) = non_zero_adjustment.as_ref() {
+            let key = adjustment_key(adj);
+            let decision_key = (
+                target.doc_id.clone(),
+                target.layer_id.clone(),
+                key.0,
+                key.1,
+                key.2,
+            );
+            if !self.paint_as_is_adjustments.contains(&decision_key) {
+                #[cfg(feature = "agent-bridge")]
+                self.record_displaced_consent(cx);
+                self.state.update(cx, |state, _| {
+                    state.paint_adjustment_prompt =
+                        Some((target.doc_id.clone(), target.layer_id.clone(), key));
+                    state.open_dialog(crate::state::DialogId::PaintAdjustmentPrompt);
+                });
+                cx.notify();
+                return false;
+            }
+        }
         let paint_background = eraser && target.is_background;
-        let (size, hardness, color, opacity, flow, smoothing) = {
+        let (size, hardness, raw_color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);
             let settings = if eraser { state.eraser } else { state.brush };
             let color = if paint_background {
@@ -160,6 +321,13 @@ impl App {
                 settings.flow,
                 settings.smoothing,
             )
+        };
+        let color = if (!eraser || paint_background)
+            && let Some(adj) = non_zero_adjustment.as_ref()
+        {
+            inverse_basic_adjustment_color(raw_color, adj)
+        } else {
+            raw_color
         };
         let tip = self.brush_tips.get(size, hardness, color);
         self.paint_smoother.set_strength(smoothing);
@@ -994,6 +1162,9 @@ impl App {
             && content.layers.first().is_some_and(|layer| {
                 matches!(layer.layer_type, LayerType::Raster)
                     && is_identity_transform(&layer.transform)
+                    && layer.basic_adjustment.as_ref().is_none_or(|adj| {
+                        adj.brightness == 0.0 && adj.contrast == 0.0 && adj.saturation == 0.0
+                    })
             })
     }
 

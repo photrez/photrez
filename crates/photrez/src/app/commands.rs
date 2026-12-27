@@ -2283,6 +2283,7 @@ impl App {
             state.export_done_name = None;
             state.export_error = None;
             state.save_flatten = None;
+            state.paint_adjustment_prompt = None;
             state.save_quality = None;
             state.print.job_status = crate::state::PrintJobStatus::Idle;
             state.active_dialog = None;
@@ -2332,6 +2333,8 @@ impl App {
             Some(DialogId::Settings) => self.close_settings(cx),
             Some(DialogId::About)
             | Some(DialogId::Export)
+            | Some(DialogId::PaintAdjustmentPrompt)
+            | Some(DialogId::RasterizeLayerPrompt)
             | Some(DialogId::Print)
             | Some(DialogId::Recovery) => self.close_active_dialog(cx),
             // Escape on the consent prompt is a denial, like its Deny button.

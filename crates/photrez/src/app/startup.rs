@@ -662,6 +662,8 @@ impl App {
             text_stroke_drag: None,
             move_nudge_burst: None,
             crop_nudge_burst: None,
+            color_picker_layer_preview: None,
+            paint_as_is_adjustments: std::collections::HashSet::new(),
             picker_focus: cx.focus_handle(),
             active_document: None,
             gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(gpu_mode),

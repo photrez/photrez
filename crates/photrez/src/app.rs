@@ -217,6 +217,20 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 
 /// Root entity — the window's single GPUI root.
 ///
+/// Live color-picker canvas override for Text and Shape layers without core history writes.
+#[derive(Clone, Debug)]
+pub(crate) enum ColorPickerLayerPreview {
+    Text {
+        layer_id: String,
+        committed: photrez_core::document::layer_params::TextData,
+        draft: photrez_core::document::layer_params::TextData,
+    },
+    Shape {
+        layer_id: String,
+        draft: photrez_core::document::layer_params::ShapeParams,
+    },
+}
+
 /// Holds the `AppState` that drives every region of the shell. A launch starts
 /// from the empty state.
 pub struct App {
@@ -248,6 +262,8 @@ pub struct App {
     text_stroke_drag: Option<(String, photrez_core::document::layer_params::TextData, f64)>,
     move_nudge_burst: Option<(std::time::Instant, String, Vec<String>, u64)>,
     crop_nudge_burst: Option<std::time::Instant>,
+    color_picker_layer_preview: Option<ColorPickerLayerPreview>,
+    paint_as_is_adjustments: std::collections::HashSet<(String, String, i32, i32, i32)>,
     /// Focus target for the colour picker's hex field and keys.
     pub(crate) picker_focus: gpui_kit::FocusHandle,
     pub(crate) active_document: Option<ActiveDocument>,
@@ -692,6 +708,20 @@ impl App {
         };
         if new_text_draft.is_none()
             && text_draft.is_none()
+            && let Some(ColorPickerLayerPreview::Text {
+                layer_id, draft, ..
+            }) = self.color_picker_layer_preview.as_ref()
+        {
+            text_draft = Some((layer_id.clone(), draft.clone()));
+        }
+        let shape_draft = match self.color_picker_layer_preview.as_ref() {
+            Some(ColorPickerLayerPreview::Shape {
+                layer_id, draft, ..
+            }) => Some((layer_id.clone(), draft.clone())),
+            _ => None,
+        };
+        if new_text_draft.is_none()
+            && text_draft.is_none()
             && let Some((layer_id, data, _)) = self.text_stroke_drag.as_ref()
         {
             text_draft = Some((layer_id.clone(), data.clone()));
@@ -720,6 +750,13 @@ impl App {
             } else if let Some((layer_id, draft)) = text_draft.as_ref() {
                 self.gpu_viewport
                     .frame_with_text_draft(&content, &loaded.document, layer_id, draft)
+            } else if let Some((layer_id, draft)) = shape_draft.as_ref() {
+                self.gpu_viewport.frame_with_shape_draft(
+                    &content,
+                    &loaded.document,
+                    layer_id,
+                    draft,
+                )
             } else {
                 self.gpu_viewport.frame(&content, &loaded.document)
             }
@@ -818,7 +855,8 @@ impl App {
         self.maybe_schedule_crop_preview(cx);
         if (self.state.read(cx).text_edit.is_some()
             || self.state.read(cx).font_preview.is_some()
-            || self.text_stroke_drag.is_some())
+            || self.text_stroke_drag.is_some()
+            || self.color_picker_layer_preview.is_some())
             && !self.gpu_viewport.healthy()
         {
             // The draft lives only in UI state; reinstall its CPU patch after fallback.
@@ -1261,7 +1299,13 @@ impl Render for App {
         }
         // A dialog opened by a global action focuses its chrome here for Escape.
         let chrome_focus = match dialog_id {
-            Some(DialogId::Export | DialogId::Print | DialogId::Recovery) => true,
+            Some(
+                DialogId::Export
+                | DialogId::Print
+                | DialogId::Recovery
+                | DialogId::PaintAdjustmentPrompt
+                | DialogId::RasterizeLayerPrompt,
+            ) => true,
             #[cfg(feature = "agent-bridge")]
             Some(DialogId::AgentConsent) => true,
             _ => false,

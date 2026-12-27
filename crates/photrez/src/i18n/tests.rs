@@ -98,6 +98,10 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.agentConsent.scope",
         "dialogs.agentConsent.title",
         "dialogs.export.noDocument",
+        "dialogs.paintAdjustment.applyAndPaint",
+        "dialogs.paintAdjustment.message",
+        "dialogs.paintAdjustment.paintAsIs",
+        "dialogs.paintAdjustment.title",
         // The release hardcoded both of these in the inspector instead of
         // putting them in its catalog. The native Paper Size row reads them,
         // because it answers what the driver reported rather than asserting the
@@ -105,6 +109,11 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.print.paperListUnavailable",
         "dialogs.print.printerOffers",
         "dialogs.print.showPaperWhite",
+        "dialogs.rasterizePrompt.messageShape",
+        "dialogs.rasterizePrompt.messageText",
+        "dialogs.rasterizePrompt.rasterize",
+        "dialogs.rasterizePrompt.titleShape",
+        "dialogs.rasterizePrompt.titleText",
         // The release shipped no startup recovery prompt, so these labels are native-only.
         "dialogs.recovery.alreadyOpen",
         "dialogs.recovery.decline",
@@ -468,7 +477,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            522,
+            531,
             "{} leaf count",
             locale.code()
         );

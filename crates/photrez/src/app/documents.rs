@@ -135,6 +135,7 @@ impl App {
         self.clear_navigator_preview();
         self.cancel_zoom_animation();
         self.cancel_canvas_gesture(cx);
+        self.cancel_color_picker_for_document_change(cx);
         if self.state.read(cx).text_edit.is_some() {
             // A refused commit keeps the draft open; do not switch away from it.
             self.commit_text_edit(cx)?;

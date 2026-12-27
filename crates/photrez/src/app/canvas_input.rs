@@ -800,6 +800,52 @@ impl App {
         })
     }
 
+    /// Prompt to rasterize when painting on a visible, unlocked Text or Shape layer.
+    pub(crate) fn maybe_prompt_rasterize_for_paint(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok((_, layer)) = self.selected_layer(cx) else {
+            return false;
+        };
+        if !layer.visible || layer.locked {
+            return false;
+        }
+        let is_text = match layer.layer_type {
+            LayerType::Text => true,
+            LayerType::Shape => false,
+            _ => return false,
+        };
+        #[cfg(feature = "agent-bridge")]
+        self.record_displaced_consent(cx);
+        self.state.update(cx, |state, _| {
+            state.rasterize_prompt_is_text = is_text;
+            state.open_dialog(crate::state::DialogId::RasterizeLayerPrompt);
+        });
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn confirm_rasterize_prompt(&mut self, cx: &mut Context<Self>) {
+        self.close_active_dialog(cx);
+        if let Err(error) = self.rasterize_selected_layer(cx) {
+            self.show_action_error(format!("Rasterize: {error}"), cx);
+        }
+    }
+
+    pub(crate) fn confirm_paint_adjustment_apply(&mut self, cx: &mut Context<Self>) {
+        self.close_active_dialog(cx);
+        if let Err(error) = self.apply_basic_adjustment(cx) {
+            self.show_action_error(format!("Adjust: {error}"), cx);
+        }
+    }
+
+    pub(crate) fn confirm_paint_adjustment_as_is(&mut self, cx: &mut Context<Self>) {
+        let entry = self.state.read(cx).paint_adjustment_prompt.clone();
+        if let Some((doc_id, layer_id, (b, c, s))) = entry {
+            self.paint_as_is_adjustments
+                .insert((doc_id, layer_id, b, c, s));
+        }
+        self.close_active_dialog(cx);
+    }
+
     /// The selected raster layer a paint operation may write to.
     pub(crate) fn selected_paint_layer(
         &self,
