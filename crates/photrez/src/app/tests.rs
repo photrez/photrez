@@ -48,7 +48,11 @@ fn open_argument_composes_local_approval_loader_and_canvas(cx: &mut gpui_kit::Te
         OsString::from("--open"),
         initial_path.as_os_str().to_owned(),
     ]);
-    let open_path = startup_args.open_path.expect("--open path is parsed");
+    let open_path = startup_args
+        .open_paths
+        .into_iter()
+        .next()
+        .expect("--open path is parsed");
     assert!(
         services::settings::user_cache_root().is_some(),
         "the app host provides its normal cache root"
@@ -121,6 +125,92 @@ fn open_argument_composes_local_approval_loader_and_canvas(cx: &mut gpui_kit::Te
             assert_eq!(active.doc_id, "bounded-raster-doc");
             assert_eq!(active.canvas.tile_count(), 1);
             approved(&later_path);
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn startup_positional_opens_project_and_raster_with_source_and_recents(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::base::Root;
+    use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    use std::ffi::OsString;
+
+    const SAMPLE_PNG: &[u8] = include_bytes!("../../assets/icons/128x128.png");
+
+    let directory = TestDirectory::new();
+    let project_path = directory.path().join("project.ptz");
+    let raster_path = directory.path().join("sample.png");
+    std::fs::write(&project_path, BOUNDED_RASTER).expect("project fixture written");
+    std::fs::write(&raster_path, SAMPLE_PNG).expect("png fixture written");
+
+    let startup_args = crate::parse_startup_args([
+        project_path.as_os_str().to_owned(),
+        OsString::from("--unknown"),
+        raster_path.as_os_str().to_owned(),
+    ]);
+    assert_eq!(
+        startup_args.open_paths,
+        vec![project_path.clone(), raster_path.clone()]
+    );
+
+    let settings = FileSettings::at(directory.path().join("settings.json"));
+    let file_io: Arc<dyn FileIo> = Arc::new(
+        LocalFileIo::new(directory.path(), settings.trusted_paths_path())
+            .expect("local file boundary opens"),
+    );
+
+    cx.update(|cx| {
+        crate::init_gpui_host(cx, None);
+        cx.set_reduce_motion(true);
+        crate::views::title_bar::init(&cx.svg_renderer());
+        load_fonts(cx);
+    });
+
+    let open_paths = startup_args.open_paths;
+    let (window, content) = cx.update(|cx| {
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(px(1366.), px(820.)),
+        };
+        let (window, content) = gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    App::new_with_paths_and_file_io(window, Some(settings), open_paths, file_io, cx)
+                })
+            },
+        )
+        .expect("open test window");
+        (window.downcast::<Root>().expect("base root"), content)
+    });
+
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, _cx| {
+            assert_eq!(app.document_tabs.len(), 2, "both .ptz and .png must open");
+            let active_id = app
+                .active_document
+                .as_ref()
+                .expect("last opened raster is active")
+                .doc_id
+                .clone();
+            assert_eq!(
+                app.sessions
+                    .get(&active_id)
+                    .and_then(|session| session.source_path()),
+                Some(raster_path.as_path()),
+                "saveable raster import must retain source_path"
+            );
+            assert!(
+                app.recent_files.iter().any(|entry| entry == &raster_path),
+                "startup raster open must record recent file"
+            );
         });
     })
     .expect("test window remains open");
