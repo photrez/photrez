@@ -36,8 +36,13 @@ impl App {
             .as_ref()
             .filter(|gesture| gesture.tool == ToolId::Gradient)
         {
-            let dx = gesture.last.0 - gesture.start.0;
-            let dy = gesture.last.1 - gesture.start.1;
+            let end = if gesture.shift {
+                crate::app::canvas_input::snap_angle_45(gesture.start, gesture.last)
+            } else {
+                gesture.last
+            };
+            let dx = end.0 - gesture.start.0;
+            let dy = end.1 - gesture.start.1;
             let distance = dx.hypot(dy).round() as i64;
             let angle = ((dy.atan2(dx) * 180.0 / std::f64::consts::PI + 360.0) % 360.0) * 10.0;
             let angle = (angle.round() / 10.0).to_string();

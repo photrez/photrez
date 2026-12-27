@@ -325,13 +325,15 @@ fn disabled_command_row(
 fn command_row_checked(
     state: &Entity<AppState>,
     label: &str,
+    shortcut: Option<&str>,
     checked: bool,
     id: &'static str,
     cx: &Context<crate::app::App>,
     run: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
 ) -> gpui_kit::AnyElement {
     let click = menu_row_click(state, move |app, _window, cx| run(app, cx), cx);
-    ui::menu_row_checked(label, None, checked, id, click).into_any_element()
+    let shortcut = shortcut.map(|shortcut| shortcut_label(shortcut, cfg!(target_os = "macos")));
+    ui::menu_row_checked(label, shortcut.as_deref(), checked, id, click).into_any_element()
 }
 
 fn command_row_window(
@@ -383,9 +385,19 @@ fn edit_menu(
 ) -> Div {
     use crate::app::{
         CopySelectionAction, CutSelectionAction, DeselectAction, InvertSelectionAction,
-        PasteSelectionAction, RedoDocument, SelectAllAction, UndoDocument,
+        PasteSelectionAction, SelectAllAction,
     };
-    let has_document = state.read(cx).has_document;
+    let (has_document, can_undo, can_redo) = {
+        let current = state.read(cx);
+        let (undo_ok, redo_ok) = match current.text_edit.as_ref() {
+            Some(session) => (
+                !session.undo_stack.is_empty(),
+                !session.redo_stack.is_empty(),
+            ),
+            None => (can_undo, can_redo),
+        };
+        (current.has_document, undo_ok, redo_ok)
+    };
     menu_shell(menu_entries(vec![
         command_row_enabled(
             state,
@@ -394,7 +406,7 @@ fn edit_menu(
             "menu-edit-undo",
             can_undo,
             cx,
-            |app, cx| app.undo_document_action(&UndoDocument, cx),
+            |app, cx| app.history_shortcut(false, cx),
         ),
         command_row_enabled(
             state,
@@ -403,7 +415,7 @@ fn edit_menu(
             "menu-edit-redo",
             can_redo,
             cx,
-            |app, cx| app.redo_document_action(&RedoDocument, cx),
+            |app, cx| app.history_shortcut(true, cx),
         ),
         ui::menu_separator().into_any_element(),
         command_row_enabled(
@@ -535,7 +547,27 @@ fn image_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
 
 fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     use crate::app::{DuplicateLayerAction, FlattenDocumentAction, MergeLayerDownAction};
-    let has_document = state.read(cx).has_document;
+    let (has_document, has_selected, can_delete, can_merge_down, can_flatten) = {
+        let current = state.read(cx);
+        let has_selected = current.has_document && !current.selected_layers.is_empty();
+        let layer_count = current.layers.len();
+        let can_delete = has_selected && layer_count > 1;
+        let can_merge_down = has_selected
+            && (current.selected_layers.len() > 1
+                || current
+                    .layers
+                    .iter()
+                    .position(|row| row.id == current.selected_layer)
+                    .is_some_and(|index| index + 1 < layer_count));
+        let can_flatten = current.has_document && layer_count > 1;
+        (
+            current.has_document,
+            has_selected,
+            can_delete,
+            can_merge_down,
+            can_flatten,
+        )
+    };
     menu_shell(menu_entries(vec![
         command_row_enabled(
             state,
@@ -551,7 +583,7 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             &t("menus.items.duplicateLayer"),
             Some("Ctrl+J"),
             "menu-layer-duplicate",
-            has_document,
+            has_selected,
             cx,
             |app, cx| app.duplicate_layer_action(&DuplicateLayerAction, cx),
         ),
@@ -560,7 +592,7 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             &t("menus.items.deleteLayer"),
             None,
             "menu-layer-delete",
-            has_document,
+            can_delete,
             cx,
             |app, cx| app.delete_selected_layer(cx),
         ),
@@ -579,7 +611,7 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             &t("menus.items.mergeDown"),
             Some("Ctrl+E"),
             "menu-layer-merge",
-            has_document,
+            can_merge_down,
             cx,
             |app, cx| app.merge_layer_down_action(&MergeLayerDownAction, cx),
         ),
@@ -610,7 +642,7 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             &t("menus.items.flattenImage"),
             Some("Ctrl+Shift+E"),
             "menu-layer-flatten",
-            has_document,
+            can_flatten,
             cx,
             |app, cx| app.flatten_document_action(&FlattenDocumentAction, cx),
         ),
@@ -637,13 +669,20 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     use crate::app::{
         ActualSizeAction, FitToScreenAction, ZoomInAction, ZoomOutAction, ZoomToSelectionAction,
     };
-    let (snap_to_layers, snap_to_canvas, stacked) = {
+    let (snap_enabled, snap_to_layers, snap_to_canvas, dock_open, stacked) = {
         let current = state.read(cx);
         (
+            current.snap_enabled,
             current.snap_to_layers,
             current.snap_to_canvas,
+            current.dock_open,
             current.right_dock_layout == crate::state::RightDockLayout::Stacked,
         )
+    };
+    let side_panels_label = if dock_open {
+        t("menus.items.hideSidePanels")
+    } else {
+        t("menus.items.showSidePanels")
     };
     let dock_label = if stacked {
         t("menus.items.useSideBySideSideDock")
@@ -698,10 +737,11 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             |app, cx| app.zoom_to_selection_action(&ZoomToSelectionAction, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_checked(
             state,
             &t("menus.items.snap"),
             Some("Shift+Ctrl+;"),
+            snap_enabled,
             "menu-view-snap",
             cx,
             |app, cx| app.toggle_snap(cx),
@@ -709,6 +749,7 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
         command_row_checked(
             state,
             &t("menus.items.snapToLayers"),
+            None,
             snap_to_layers,
             "menu-view-snap-layers",
             cx,
@@ -717,6 +758,7 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
         command_row_checked(
             state,
             &t("menus.items.snapToCanvas"),
+            None,
             snap_to_canvas,
             "menu-view-snap-canvas",
             cx,
@@ -725,7 +767,7 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
         ui::menu_separator().into_any_element(),
         command_row(
             state,
-            &t("menus.items.toggleSidePanels"),
+            &side_panels_label,
             Some("Ctrl+Shift+P"),
             "menu-view-side-panels",
             cx,

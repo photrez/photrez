@@ -26,6 +26,7 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == layer_id)
+                    .filter(|layer| !layer.locked || layer.is_background == Some(true))
                     .map(|layer| layer.name.clone())
             })
         else {

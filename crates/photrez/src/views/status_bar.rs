@@ -124,7 +124,14 @@ pub fn render(
     state: &gpui_kit::Entity<crate::state::AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let history_open = state.read(cx).layer_tab == crate::state::LayerTab::History;
+    let (history_open, selected_count) = {
+        let current = state.read(cx);
+        (
+            current.layer_tab == crate::state::LayerTab::History,
+            current.selected_layers.len(),
+        )
+    };
+    let has_document = doc_size.is_some();
     h_flex()
         .relative()
         .h(px(BAR_H))
@@ -141,13 +148,14 @@ pub fn render(
         .line_height(px(LINE_H))
         .text_color(color::TEXT_DIM)
         // Keep the empty left child so `justify_between` leaves History on the right.
-        .child(if doc_size.is_some() {
+        .child(if has_document {
             ui::clip(left_group(
                 zoom_percent,
                 doc_size,
                 tool,
                 selection_shape,
                 layer_name,
+                selected_count,
                 state.read(cx).heavy_op,
                 frame,
                 &status_tip,
@@ -161,6 +169,7 @@ pub fn render(
             autosave,
             &state.read(cx).save_progress,
             history_open,
+            has_document,
             cx,
         )))
 }
@@ -174,6 +183,7 @@ fn left_group(
     tool: crate::state::ToolId,
     selection_shape: crate::state::SelectionShape,
     layer_name: Option<&str>,
+    selected_count: usize,
     heavy: Option<&'static str>,
     frame: FrameMetrics,
     status_tip: &str,
@@ -185,9 +195,19 @@ fn left_group(
         .map(|(width, height)| format!("{width} \u{d7} {height} px"))
         .unwrap_or_else(|| DOC_SIZE.to_string());
     let tool_label = t(tool_key(tool, selection_shape));
-    let layer = layer_name
-        .map(str::to_string)
-        .unwrap_or_else(|| t("status.noActiveLayer"));
+    let layer_cell = if selected_count > 1 {
+        let count = selected_count.to_string();
+        divided_tip(&crate::i18n::t_args(
+            "status.selectedLayers",
+            &[("count", &count)],
+        ))
+        .into_any_element()
+    } else {
+        let layer = layer_name
+            .map(str::to_string)
+            .unwrap_or_else(|| t("status.noActiveLayer"));
+        divided_field(&format!("{}: ", t("status.selectedLayer")), &layer).into_any_element()
+    };
     let group = h_flex()
         .gap(px(GROUP_GAP))
         .child(field(&format!("{}: ", t("status.canvas")), &doc))
@@ -197,10 +217,7 @@ fn left_group(
             &tool_label,
         ))
         .child(divided_tip(status_tip))
-        .child(divided_field(
-            &format!("{}: ", t("status.selectedLayer")),
-            &layer,
-        ))
+        .child(layer_cell)
         .when_some(heavy, |el, heavy| {
             el.child(divided_field(&format!("{}: ", t("common.loading")), heavy))
         });
@@ -423,6 +440,7 @@ fn right_group(
     autosave: crate::state::AutosaveStatus,
     save_progress: &crate::state::SaveProgressState,
     history_open: bool,
+    has_document: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     h_flex()
@@ -444,13 +462,17 @@ fn right_group(
                     .child(message.to_string()),
             )
         })
-        .child(history_button(history_open, cx))
+        .child(history_button(history_open, has_document, cx))
 }
 
 /// The button opens the History dock and uses an accent color while that panel is open.
 /// GPUI has no pressed-state attribute, so color is the only open-state cue.
-fn history_button(open: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
-    let ink = if open { color::ACCENT } else { color::TEXT_DIM };
+fn history_button(open: bool, enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
+    let ink = if open && enabled {
+        color::ACCENT
+    } else {
+        color::TEXT_DIM
+    };
     let hover_ink = if open { color::ACCENT } else { color::TEXT };
     h_flex()
         .id("status-history")
@@ -458,12 +480,15 @@ fn history_button(open: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         .gap(px(BTN_GAP))
         .py(px(HIT_PY))
         .text_color(ink)
-        .hover(move |s| s.text_color(hover_ink))
-        .on_click(cx.listener(
-            |app, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
-                app.show_history_panel(cx);
-            },
-        ))
+        .when(!enabled, |el| el.opacity(0.5))
+        .when(enabled, |el| {
+            el.hover(move |s| s.text_color(hover_ink))
+                .on_click(cx.listener(
+                    |app, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
+                        app.show_history_panel(cx);
+                    },
+                ))
+        })
         .child(
             Icon::default()
                 .data(icons::with_stroke(icons::HISTORY, ICON_STROKE))

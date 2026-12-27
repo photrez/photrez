@@ -2610,12 +2610,12 @@ fn ctrl_z_undoes_crop_frame_steps_before_document_history(cx: &mut gpui_kit::Tes
         window.render_frame(cx);
         let (w, h, _) = pixels(&content, cx);
         drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
-        let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
+        let offset_before = content.read(cx).state_for_test().read(cx).crop.offset;
         tab_to_canvas(window, cx);
         window.press("right", cx);
         window.render_frame(cx);
-        let nudged = content.read(cx).crop_rect_for_test(cx).expect("frame");
-        assert_ne!(nudged[0], frame[0]);
+        let offset_nudged = content.read(cx).state_for_test().read(cx).crop.offset;
+        assert_ne!(offset_nudged.0, offset_before.0);
         let history_before = content
             .read(cx)
             .active_core_history_cursor_for_test()
@@ -2624,9 +2624,9 @@ fn ctrl_z_undoes_crop_frame_steps_before_document_history(cx: &mut gpui_kit::Tes
         window.press("ctrl-z", cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).crop_rect_for_test(cx).expect("frame")[0],
-            frame[0],
-            "Ctrl+Z restores the previous crop frame"
+            content.read(cx).state_for_test().read(cx).crop.offset,
+            offset_before,
+            "Ctrl+Z restores the previous modern crop image offset"
         );
         assert_eq!(
             content
@@ -2640,8 +2640,8 @@ fn ctrl_z_undoes_crop_frame_steps_before_document_history(cx: &mut gpui_kit::Tes
         window.press("ctrl-shift-z", cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).crop_rect_for_test(cx).expect("frame")[0],
-            nudged[0],
+            content.read(cx).state_for_test().read(cx).crop.offset,
+            offset_nudged,
             "Ctrl+Shift+Z redoes the crop step"
         );
     })

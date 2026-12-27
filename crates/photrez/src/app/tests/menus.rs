@@ -1001,3 +1001,171 @@ fn every_menu_popup_aligns_under_its_trigger_in_each_locale(cx: &mut gpui_kit::T
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn locked_layer_refuses_inline_rename_via_f2(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.add_empty_layer(cx);
+            let core_id = app
+                .state_for_test()
+                .read(cx)
+                .layers
+                .first()
+                .and_then(|row| row.core_id.clone())
+                .expect("added layer has core id");
+            app.toggle_layer_locked(core_id, cx);
+        });
+        window.render_frame(cx);
+        window.press("f2", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .rename_layer
+                .is_none(),
+            "locked non-background layers refuse inline rename"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn edit_menu_undo_undoes_inside_live_text_edit(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.select_canvas_tool(crate::state::ToolId::Text, cx);
+        });
+        window.render_frame(cx);
+        let bounds = window.find("canvas-hitbox").bounds();
+        let center = gpui_kit::point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + bounds.size.height * 0.5,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: center,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: center,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.press("a", cx);
+        window.press("b", cx);
+        window.render_frame(cx);
+        window.click("menus.edit", cx);
+        window.render_frame(cx);
+        window.click("menu-edit-undo", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        let draft = state
+            .text_edit
+            .as_ref()
+            .expect("Edit > Undo keeps the active text edit open");
+        assert_eq!(draft.content.as_str(), "a");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn resize_canvas_updates_linked_dimension_live_when_aspect_locked(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.begin_resize_canvas(window, cx)
+                .expect("resize dialog opens");
+        });
+        window.render_frame(cx);
+        let initial = content
+            .read(cx)
+            .resize_fields_for_test(cx)
+            .expect("resize fields mounted");
+        let target_w = initial.0.parse::<u32>().expect("numeric width") * 2;
+        let expected_h = (initial.1.parse::<u32>().expect("numeric height") * 2).to_string();
+        for ch in target_w.to_string().chars() {
+            window.press(&ch.to_string(), cx);
+        }
+        window.render_frame(cx);
+        let updated = content
+            .read(cx)
+            .resize_fields_for_test(cx)
+            .expect("resize fields remain mounted");
+        assert_eq!(
+            updated.1, expected_h,
+            "linked height updates live while aspect lock is active"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[test]
+fn text_weights_cover_all_nine_css_levels() {
+    assert_eq!(crate::app::tool_settings::TEXT_WEIGHTS.len(), 9);
+    assert!(crate::app::tool_settings::TEXT_WEIGHTS.contains(&200.0));
+    assert!(crate::app::tool_settings::TEXT_WEIGHTS.contains(&800.0));
+    assert_eq!(crate::app::tool_settings::text_weight_index(400.0), 3);
+}
+
+#[gpui_kit::test]
+fn gradient_status_tip_snaps_angle_when_shift_is_held(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.select_canvas_tool(crate::state::ToolId::Gradient, cx);
+        });
+        window.render_frame(cx);
+        let bounds = window.find("canvas-hitbox").bounds();
+        let start = gpui_kit::point(
+            bounds.origin.x + bounds.size.width * 0.4,
+            bounds.origin.y + bounds.size.height * 0.5,
+        );
+        let end = gpui_kit::point(start.x + gpui_kit::px(80.0), start.y + gpui_kit::px(8.0));
+        let shift = gpui_kit::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                modifiers: shift,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                position: end,
+                modifiers: shift,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let tip = content.read(cx).status_tip(cx);
+        assert!(
+            tip.ends_with(" 0°") || tip.contains(" 0°"),
+            "Shift-constrained gradient status tip should report 0°, got: {tip}"
+        );
+    })
+    .expect("test window remains open");
+}

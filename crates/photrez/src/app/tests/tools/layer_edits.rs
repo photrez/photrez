@@ -545,7 +545,7 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
 
         window.click("opt-weight", cx);
         window.render_frame(cx);
-        window.click("opt-weight-option-5", cx);
+        window.click("opt-weight-option-6", cx);
         window.click("opt-italic", cx);
         window.click("opt-underline", cx);
         window.click("opt-strikethrough", cx);

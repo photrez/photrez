@@ -84,11 +84,43 @@ pub fn render(
     state: &gpui_kit::Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
-    let rows = state.read(cx).history.clone();
-    let mut list = list_column(&rows, cx);
-    if rows.len() <= 1 {
-        list = list.child(hint());
-    }
+    let (has_document, rows) = {
+        let current = state.read(cx);
+        (current.has_document, current.history.clone())
+    };
+    let content = if !has_document {
+        v_flex()
+            .id("history-empty-no-doc")
+            .test_support()
+            .w_full()
+            .p(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(88.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(color::FIELD_BORDER)
+                    .font_family(ui::FONT_UI)
+                    .text_size(px(12.0))
+                    .text_color(color::TEXT_DIM)
+                    .child(t("history.noImageOpen")),
+            )
+            .into_any_element()
+    } else {
+        let mut list = list_column(&rows, cx);
+        if rows.len() <= 1 {
+            list = list.child(hint());
+        }
+        list.id("history-list")
+            .overflow_y_scrollbar()
+            .pr(px(SCROLLBAR_GUTTER))
+            .into_any_element()
+    };
 
     v_flex()
         .id("history-root")
@@ -97,11 +129,7 @@ pub fn render(
         .flex_1()
         .min_h(px(0.0))
         .bg(color::PANEL)
-        .child(
-            list.id("history-list")
-                .overflow_y_scrollbar()
-                .pr(px(SCROLLBAR_GUTTER)),
-        )
+        .child(content)
 }
 
 fn list_column(rows: &[crate::state::HistoryRow], cx: &gpui_kit::Context<crate::app::App>) -> Div {

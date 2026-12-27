@@ -384,6 +384,7 @@ fn canvas_property_button(
         .text_size(px(12.0))
         .font_family(ui::FONT_UI)
         .text_color(color::TEXT)
+        .hover(|s| s.bg(color::WHITE_45).border_color(color::TEXT_DIM))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 let result = action(app, window, cx);

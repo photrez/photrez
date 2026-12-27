@@ -9,11 +9,21 @@ use super::App;
 use super::slider::adjustment_channel_mut;
 use crate::state::{BrushSettings, ToolId};
 
-pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
+pub(crate) const TEXT_WEIGHTS: [f64; 9] = [
+    100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0,
+];
 
 /// Display labels for [`TEXT_WEIGHTS`], in the same order.
-pub(crate) const TEXT_WEIGHT_LABELS: [&str; 7] = [
-    "Thin", "Light", "Regular", "Medium", "SemiBold", "Bold", "Black",
+pub(crate) const TEXT_WEIGHT_LABELS: [&str; 9] = [
+    "Thin",
+    "ExtraLight",
+    "Light",
+    "Regular",
+    "Medium",
+    "SemiBold",
+    "Bold",
+    "ExtraBold",
+    "Black",
 ]; // i18n-exempt: not in catalog
 
 /// The [`TEXT_WEIGHTS`] slot of a weight value; Regular when it names none.
@@ -21,7 +31,7 @@ pub(crate) fn text_weight_index(weight: f64) -> usize {
     TEXT_WEIGHTS
         .iter()
         .position(|candidate| (candidate - weight).abs() < 1.0)
-        .unwrap_or(2)
+        .unwrap_or(3)
 }
 
 /// View → Snap (`Shift+Ctrl+;`), the shortcut the View menu advertises.

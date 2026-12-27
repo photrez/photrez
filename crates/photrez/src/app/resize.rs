@@ -113,6 +113,9 @@ impl App {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.resize_canvas.as_mut() {
                 session.aspect_locked = !session.aspect_locked;
+                if session.aspect_locked {
+                    sync_linked_resize_field(session, session.edited.unwrap_or(session.field));
+                }
             }
         });
         cx.notify();
@@ -191,6 +194,9 @@ impl App {
                     let outcome = buffer.handle_key(event, filter);
                     if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_)) {
                         session.edited = Some(field);
+                        if session.aspect_locked {
+                            sync_linked_resize_field(session, field);
+                        }
                     }
                     outcome
                 });
@@ -221,6 +227,9 @@ impl App {
                                     };
                                     if buffer.insert_filtered(&pasted, filter) {
                                         session.edited = Some(field);
+                                        if session.aspect_locked {
+                                            sync_linked_resize_field(session, field);
+                                        }
                                     }
                                 }
                             });
@@ -306,6 +315,30 @@ impl App {
                 session.height.as_str().to_string(),
             )
         })
+    }
+}
+
+fn sync_linked_resize_field(session: &mut ResizeSession, edited_field: u8) {
+    if edited_field == 1 {
+        let Some(height) = text_to_px(&session.height, session.unit) else {
+            return;
+        };
+        let height = height.min(MAX_CANVAS_DIM);
+        let linked = (f64::from(height) * session.aspect)
+            .round()
+            .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
+        session.width_px = linked;
+        session.width.set_text_end(session.unit.format(linked));
+    } else {
+        let Some(width) = text_to_px(&session.width, session.unit) else {
+            return;
+        };
+        let width = width.min(MAX_CANVAS_DIM);
+        let linked = (f64::from(width) / session.aspect)
+            .round()
+            .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
+        session.height_px = linked;
+        session.height.set_text_end(session.unit.format(linked));
     }
 }
 

@@ -96,6 +96,7 @@ fn logo_cell() -> impl IntoElement {
         .items_center()
         .pl(px(pad_left))
         .pr(px(title::LOGO_PAD_R))
+        .window_control_area(WindowControlArea::Drag)
         .child(logo(title::LOGO))
 }
 

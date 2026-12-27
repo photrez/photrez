@@ -573,7 +573,7 @@ fn typography_controls_are_wired_and_font_selects(cx: &mut gpui_kit::TestAppCont
             content.read(cx).state_for_test().read(cx).open_select,
             Some("prop-text-weight")
         );
-        window.click("prop-text-weight-option-5", cx);
+        window.click("prop-text-weight-option-6", cx);
         window.render_frame(cx);
         assert_eq!(
             content
