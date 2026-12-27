@@ -6,7 +6,7 @@ use gpui_kit::{Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
 
 const RECORD_LEN: usize = 16_940;
 const BITMAP_SIZE: usize = 64;
-const TOOL_COUNT: usize = 5;
+const TOOL_COUNT: usize = crate::app::cursor::BITMAP_TOOL_COUNT;
 const RESOURCE: &[u8] = include_bytes!("../../../assets/cursors/tool_cursors.curres");
 
 fn decode_tool_bgra(index: usize) -> Vec<u8> {
@@ -26,6 +26,8 @@ fn decode_tool_bgra(index: usize) -> Vec<u8> {
 
 fn tool_image(index: usize) -> Arc<RenderImage> {
     static CACHE: [OnceLock<Arc<RenderImage>>; TOOL_COUNT] = [
+        OnceLock::new(),
+        OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
@@ -105,6 +107,8 @@ mod tests {
         assert_eq!(hotspot_for(0), (3.0, 29.0));
         assert_eq!(hotspot_for(1), (2.5, 1.5));
         assert_eq!(hotspot_for(4), (11.0, 11.0));
+        assert_eq!(hotspot_for(5), (16.0, 16.0));
+        assert_eq!(hotspot_for(6), (16.0, 16.0));
     }
 
     #[test]

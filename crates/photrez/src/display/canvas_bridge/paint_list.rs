@@ -37,7 +37,7 @@ pub(super) fn display_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<R
         .collect();
     let mut images: Vec<(TileRect, Arc<RenderImage>)> = base_images(canvas_image)
         .into_iter()
-        .filter(|(rect, _)| !replacing.contains(rect))
+        .filter(|(rect, _)| !replacing.iter().any(|patch| rect_contains(*patch, *rect)))
         .collect();
     images.extend(
         canvas_image
@@ -66,9 +66,42 @@ pub(super) fn preview_overlays(
         .collect()
 }
 
+pub(super) fn rect_contains(outer: TileRect, inner: TileRect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.x.saturating_add(outer.width) >= inner.x.saturating_add(inner.width)
+        && outer.y.saturating_add(outer.height) >= inner.y.saturating_add(inner.height)
+}
+
 pub(super) fn rects_intersect(a: TileRect, b: TileRect) -> bool {
     a.x < b.x.saturating_add(b.width)
         && b.x < a.x.saturating_add(a.width)
         && a.y < b.y.saturating_add(b.height)
         && b.y < a.y.saturating_add(a.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_replacing_patch_suppresses_covered_base_tile() {
+        let pixels = vec![255u8; 1024 * 512 * 4];
+        let mut canvas = CanvasImage::from_rgba(1024, 512, pixels).expect("canvas");
+        let patch_pixels = vec![0u8; 190 * 190 * 4];
+        canvas
+            .push_replacing_scaled_patch(510, 0, 514, 512, 190, 190, &patch_pixels)
+            .expect("scaled replacing patch");
+        let images = display_images(&canvas);
+        let stale_tile = TileRect {
+            x: 512,
+            y: 0,
+            width: 512,
+            height: 512,
+        };
+        assert!(
+            !images.iter().any(|(rect, _)| *rect == stale_tile),
+            "a scaled replacing patch covering a base tile must suppress that stale base tile"
+        );
+    }
 }

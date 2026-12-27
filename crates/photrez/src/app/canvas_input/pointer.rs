@@ -1066,12 +1066,6 @@ impl App {
             tool
         };
         let policy = self.canvas_cursor_policy(cx);
-        let tool_index = crate::app::cursor::tool_cursor_index(effective_tool, policy);
-        crate::app::cursor::set_tool_cursor(tool_index);
-        if crate::app::cursor::needs_painted_bitmap_cursor(tool_index) {
-            cx.notify();
-        }
-        self.refresh_brush_ring(cx);
         let shape_rotates = effective_tool == ToolId::Shape
             && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
                 matches!(
@@ -1081,26 +1075,50 @@ impl App {
             });
         let selection_rotates = effective_tool == ToolId::Selection
             && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some());
-        if (effective_tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
+        let rotate_tool = (effective_tool == ToolId::Crop
+            && self.state.read(cx).crop.rect.is_some())
             || effective_tool == ToolId::Move
             || effective_tool == ToolId::Selection
-            || shape_rotates
-        {
-            let rotate = (matches!(effective_tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+            || shape_rotates;
+        let rotate = rotate_tool
+            && ((matches!(effective_tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
                 && policy == CursorPolicy::Rotate)
-                || selection_rotates;
-            let direction = if rotate {
-                self.rotate_cursor_direction(cx).unwrap_or(0)
-            } else {
-                0
-            };
-            crate::app::cursor::set_rotate(rotate, direction);
-            if policy != self.last_cursor
-                || (rotate && !crate::app::cursor::native_rotate_available())
-            {
-                self.last_cursor = policy;
-                cx.notify();
+                || selection_rotates);
+        let direction = if rotate {
+            self.rotate_cursor_direction(cx).unwrap_or(0)
+        } else {
+            0
+        };
+        let tool_index = (!rotate)
+            .then(|| crate::app::cursor::tool_cursor_index(effective_tool, policy))
+            .flatten();
+        // Activate the target mode before clearing others to avoid flashing IDC_ARROW.
+        if rotate {
+            crate::app::cursor::set_rotate(true, direction);
+            crate::app::cursor::set_tool_cursor(None);
+            self.refresh_brush_ring(cx);
+        } else if tool_index.is_some() {
+            crate::app::cursor::set_tool_cursor(tool_index);
+            if rotate_tool {
+                crate::app::cursor::set_rotate(false, 0);
             }
+            self.refresh_brush_ring(cx);
+        } else {
+            self.refresh_brush_ring(cx);
+            crate::app::cursor::set_tool_cursor(None);
+            if rotate_tool {
+                crate::app::cursor::set_rotate(false, 0);
+            }
+        }
+        if crate::app::cursor::needs_painted_bitmap_cursor(tool_index) {
+            cx.notify();
+        }
+        if rotate_tool
+            && (policy != self.last_cursor
+                || (rotate && !crate::app::cursor::native_rotate_available()))
+        {
+            self.last_cursor = policy;
+            cx.notify();
         }
         self.sync_photrez_system_pointer(cx, effective_tool, policy);
     }
@@ -1270,22 +1288,37 @@ impl App {
         } else {
             0
         };
-        crate::app::cursor::set_rotate(rotate, direction);
         let tool_cursor = if self.hover_pos.is_some() && !rotate {
             crate::app::cursor::tool_cursor_index(tool, policy)
         } else {
             None
         };
-        crate::app::cursor::set_tool_cursor(tool_cursor);
+        let brush_hidden =
+            self.brush_cursor_shape(cx).is_some() && policy == CursorPolicy::SystemDefault;
+        // Activate the next cursor mode before clearing inactive ones to prevent arrow flashes.
+        if rotate {
+            crate::app::cursor::set_rotate(true, direction);
+            crate::app::cursor::set_tool_cursor(None);
+            crate::app::cursor::set_brush_hidden(false);
+        } else if tool_cursor.is_some() {
+            crate::app::cursor::set_tool_cursor(tool_cursor);
+            crate::app::cursor::set_rotate(false, 0);
+            crate::app::cursor::set_brush_hidden(false);
+        } else if brush_hidden {
+            crate::app::cursor::set_brush_hidden(true);
+            crate::app::cursor::set_rotate(false, 0);
+            crate::app::cursor::set_tool_cursor(None);
+        } else {
+            crate::app::cursor::set_rotate(false, 0);
+            crate::app::cursor::set_tool_cursor(None);
+            crate::app::cursor::set_brush_hidden(false);
+        }
         if self.hover_pos.is_some()
             && (crate::app::cursor::needs_painted_bitmap_cursor(tool_cursor)
                 || (rotate && !crate::app::cursor::native_rotate_available()))
         {
             cx.notify();
         }
-        let brush_hidden =
-            self.brush_cursor_shape(cx).is_some() && policy == CursorPolicy::SystemDefault;
-        crate::app::cursor::set_brush_hidden(brush_hidden);
         self.sync_photrez_system_pointer(cx, tool, policy);
     }
 

@@ -473,7 +473,7 @@ impl App {
         if self.state.read(cx).crop.edit.is_some() && self.crop_edit_key(event, cx) {
             return;
         }
-        if event.keystroke.key == "space" && !self.space_pressed {
+        if event.keystroke.key == "space" && !event.is_held && !self.space_pressed {
             self.space_pressed = true;
             self.sync_hover_cursor(cx);
             cx.notify();
@@ -495,7 +495,7 @@ impl App {
         window: &gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key != "space" || self.space_pressed {
+        if event.keystroke.key != "space" || event.is_held || self.space_pressed {
             return;
         }
         if self.shortcut_input_blocked(cx) || self.state.read(cx).open_select.is_some() {

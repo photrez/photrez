@@ -526,19 +526,24 @@ impl GpuBackend {
             self.last_resident.remove(&address);
             return None;
         }
+        let complete_upload = source.layer_requires_complete_upload(index);
         let last_resident = self.last_resident_slice(address);
-        if start.elapsed() >= self.upload_budget && last_resident.is_some() {
+        if !complete_upload && start.elapsed() >= self.upload_budget && last_resident.is_some() {
             self.stats.uploads_deferred = true;
             self.touch_last_resident(address);
             return last_resident;
         }
-        // A cold tile has no fallback; finishing beats writing a blank marker.
-        let budget = if last_resident.is_some() {
-            self.upload_budget
+        let deadline = if complete_upload {
+            None
         } else {
-            self.upload_budget.max(self.cold_upload_cap)
+            // A cold tile has no fallback; finishing beats writing a blank marker.
+            let budget = if last_resident.is_some() {
+                self.upload_budget
+            } else {
+                self.upload_budget.max(self.cold_upload_cap)
+            };
+            start.checked_add(budget)
         };
-        let deadline = start.checked_add(budget);
         let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
         if !tile.complete {
             // The gather stopped at the deadline; its built mips resume next frame.

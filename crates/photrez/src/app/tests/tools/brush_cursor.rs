@@ -217,3 +217,62 @@ fn the_native_brush_ring_follows_zoom_and_stores_radians(cx: &mut gpui_kit::Test
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn bracket_resize_keeps_cursor_hide_mode_disabled_and_ring_alive(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (window, content, _source) = mount_brush(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(
+            cx.cursor_hide_mode(),
+            gpui_kit::CursorHideMode::Never,
+            "image editor must disable GPUI typing/action cursor auto-hide"
+        );
+        let (bounds, placement) = page(window, (400, 200));
+        let center = window_point(bounds, placement, (400, 200), 200.0, 100.0);
+        move_pointer(window, cx, center);
+        window.render_frame(cx);
+        let before = content
+            .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
+            .expect("brush ring visible");
+        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+        let _ = window.dispatch_event(
+            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse("]").expect("bracket"),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = content
+            .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
+            .expect("brush ring stays visible after bracket resize");
+        assert!(
+            after.radii[0] > before.radii[0],
+            "right bracket grows the brush ring: {} vs {}",
+            after.radii[0],
+            before.radii[0]
+        );
+        assert_eq!(
+            crate::app::cursor::take_brush_hidden_request_for_test(),
+            Some(true),
+            "brush pointer stays hidden across bracket resize and repaint"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[test]
+fn painted_brush_ring_segments_scale_with_large_radii() {
+    assert_eq!(
+        crate::display::canvas_bridge::brush_ring_segments(10.0, 10.0),
+        48
+    );
+    assert!(crate::display::canvas_bridge::brush_ring_segments(300.0, 300.0) > 48);
+    assert_eq!(
+        crate::display::canvas_bridge::brush_ring_segments(1200.0, 1200.0),
+        256
+    );
+}

@@ -567,6 +567,7 @@ pub(crate) struct NewTextDraft<'a> {
 /// A frame that owns everything it reads, so it outlives the document borrow.
 pub(crate) struct GpuDocumentFrame {
     layers: Vec<GpuLayer>,
+    live_stroke_layer: Option<usize>,
 }
 
 impl GpuDocumentFrame {
@@ -727,7 +728,10 @@ impl GpuDocumentFrame {
                 preview_key,
             });
         }
-        Some(Self { layers })
+        Some(Self {
+            layers,
+            live_stroke_layer: None,
+        })
     }
 
     /// Index of a layer id in paint order, when it is on the GPU path.
@@ -765,9 +769,10 @@ impl GpuDocumentFrame {
 
     /// Replace one layer's tile state for this frame, e.g. a live brush stroke.
     pub(crate) fn override_layer_state(&mut self, layer: usize, state: Arc<StateNode>) {
-        if let Some(layer) = self.layers.get_mut(layer) {
-            layer.state = state;
-            layer.preview_key = None;
+        if let Some(entry) = self.layers.get_mut(layer) {
+            entry.state = state;
+            entry.preview_key = None;
+            self.live_stroke_layer = Some(layer);
         }
     }
 }
@@ -796,6 +801,10 @@ impl FrameSource for GpuDocumentFrame {
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
         let entry = self.layers.get(layer)?;
         Some(entry.block_id(tx, ty, entry.state.grid.tile_block(tx, ty)?.id()))
+    }
+
+    fn layer_requires_complete_upload(&self, layer: usize) -> bool {
+        self.live_stroke_layer == Some(layer)
     }
 }
 

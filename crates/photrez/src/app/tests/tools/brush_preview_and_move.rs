@@ -1326,3 +1326,126 @@ fn move_auto_select_click_picks_the_layer_under_the_pointer(cx: &mut gpui_kit::T
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn large_brush_gpu_preview_warms_mips_and_never_clips_under_zero_budget(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(1024, 1024, cx)
+                .expect("1024x1024 document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Brush;
+                state.brush.size = 600.0;
+                state.brush.hardness = 1.0;
+                state.fg_color = [255, 0, 0, 255];
+            });
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("document")
+                .doc_id
+                .clone();
+            let layer_id = app
+                .active_core_layer_ids_for_test()
+                .first()
+                .cloned()
+                .expect("layer");
+
+            #[cfg(windows)]
+            let mut gpu = photrez_gpu::create_test_device()
+                .and_then(|device| photrez_gpu::GpuBackend::new(&device, 1).ok());
+
+            #[cfg(windows)]
+            let viewport = photrez_gpu::Viewport {
+                texture_width: 256,
+                texture_height: 256,
+                document_width: 1024,
+                document_height: 1024,
+                page_x: 0.0,
+                page_y: 0.0,
+                page_width: 256.0,
+                page_height: 256.0,
+            };
+
+            #[cfg(windows)]
+            if let Some(backend) = gpu.as_mut() {
+                let loaded = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document();
+                let content_view = loaded.content_snapshot();
+                let base_frame = app
+                    .gpu_viewport
+                    .frame(&content_view, &loaded.document)
+                    .expect("base frame");
+                let index = base_frame.index_of(Some(&layer_id)).expect("layer index");
+                backend.set_upload_budget(std::time::Duration::MAX);
+                let _ = backend
+                    .compose(&base_frame, viewport, Some(index))
+                    .expect("warm blank frame");
+            }
+
+            assert!(app.begin_brush(512.0, 512.0, ToolId::Brush, false, cx));
+            let mut frame = {
+                let loaded = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document();
+                let content_view = loaded.content_snapshot();
+                app.gpu_viewport
+                    .frame(&content_view, &loaded.document)
+                    .expect("stroke frame")
+            };
+            #[cfg(windows)]
+            let index = frame.index_of(Some(&layer_id)).expect("layer index");
+            #[cfg(not(windows))]
+            let _ = layer_id;
+            app.preview_stroke_on_gpu_frame(&mut frame);
+
+            let preview = app.stroke_preview.as_ref().expect("stroke preview grid");
+            for (tx, ty) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+                let block = preview
+                    .grid
+                    .tile_block(tx, ty)
+                    .expect("dirty large-brush tile");
+                assert!(
+                    block.mip_initialized(1),
+                    "dirty large-brush tile ({tx}, {ty}) must have LOD 1 mip prewarmed"
+                );
+            }
+
+            #[cfg(windows)]
+            if let Some(backend) = gpu.as_mut() {
+                backend.set_upload_budget(std::time::Duration::ZERO);
+                let presented = backend
+                    .compose(&frame, viewport, Some(index))
+                    .expect("compose live stroke");
+                assert!(
+                    !backend.stats().uploads_deferred,
+                    "live stroke tiles must not defer and clip mid-dab"
+                );
+                let rgba = backend
+                    .read_presented_rgba(&presented)
+                    .expect("readback presented texture");
+                for (qx, qy) in [(100usize, 100), (156, 100), (100, 156), (156, 156)] {
+                    let offset = (qy * 256 + qx) * 4;
+                    assert!(
+                        rgba[offset] > 200 && rgba[offset + 1] < 40 && rgba[offset + 3] > 200,
+                        "quadrant ({qx}, {qy}) must show red brush dab, got {:?}",
+                        &rgba[offset..offset + 4]
+                    );
+                }
+            }
+            app.input.cancel();
+            app.stroke_preview = None;
+        });
+        let _ = window;
+    })
+    .expect("test window remains open");
+}
