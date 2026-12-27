@@ -930,10 +930,11 @@ fn canvas_element_inner(
                     let ry = (cursor.radii[1] * (h / doc_h) as f64) as f32;
                     let (sin, cos) = cursor.rotation.sin_cos();
                     let (sin, cos) = (sin as f32, cos as f32);
+                    let segments = brush_ring_segments(rx, ry);
                     let ring = |width: f32| {
                         let mut path = PathBuilder::stroke(px(width));
-                        for step in 0..=48 {
-                            let t = step as f32 / 48.0 * std::f32::consts::TAU;
+                        for step in 0..=segments {
+                            let t = step as f32 / segments as f32 * std::f32::consts::TAU;
                             let (st, ct) = t.sin_cos();
                             let local_x = rx * ct;
                             let local_y = ry * st;
@@ -1380,6 +1381,14 @@ fn canvas_element_inner(
     .w_full()
     .bg(color::CANVAS);
     animated_canvas(element, ants_phase, animate_ants)
+}
+
+pub(crate) fn brush_ring_segments(rx: f32, ry: f32) -> usize {
+    let radius = rx.abs().max(ry.abs());
+    if !radius.is_finite() {
+        return 48;
+    }
+    ((std::f32::consts::TAU * radius / 8.0).ceil() as usize).clamp(48, 256)
 }
 
 /// Test-only observation of the mask the canvas overlays paint under.

@@ -1371,6 +1371,7 @@ impl Render for App {
         if !window.is_window_active() {
             self.hover_pos = None;
             crate::app::ring_overlay::hide();
+            crate::app::cursor::reset();
             self.native_ring_active = false;
         }
         let ring = self.brush_ring_for_overlay(cx);
@@ -1380,6 +1381,9 @@ impl Render for App {
             crate::app::ring_overlay::hide();
         }
         self.native_ring_active = native;
+        if window.is_window_active() && !self.state.read(cx).overlay_owns_canvas() {
+            crate::app::cursor::reapply_active();
+        }
         self.refresh_shape_preview(cx);
         let overlay = self.canvas_overlay(cx);
         // Compose the GPU viewport before the canvas borrow below; a refusal

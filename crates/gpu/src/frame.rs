@@ -172,6 +172,11 @@ pub trait FrameSource {
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
         self.tile(layer, 0, tx, ty).map(|tile| tile.block_id)
     }
+
+    /// Whether this layer carries a live stroke whose tiles must upload atomically.
+    fn layer_requires_complete_upload(&self, _layer: usize) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

@@ -46,6 +46,8 @@ mod imp {
     const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as usize as isize;
     const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
     const DEFAULT_CURSOR_BASE_SIZE: u32 = 32;
+    #[cfg(not(test))]
+    const WM_GPUI_CURSOR_STYLE_CHANGED: u32 = 0x0400 + 1;
 
     /// RT_CURSOR records (hotspot 32, 32; 64x64 32bpp DIB scaled to DPI/CursorBaseSize).
     const DIRECTIONS: usize = 16;
@@ -412,6 +414,61 @@ mod imp {
 
     #[cfg(not(test))]
     static PREVIOUS_WNDPROC: OnceLock<WndProc> = OnceLock::new();
+    #[cfg(not(test))]
+    static SUBCLASSED_HWND: OnceLock<isize> = OnceLock::new();
+
+    #[cfg(not(test))]
+    fn apply_mode(mode: Mode) -> bool {
+        match mode {
+            Mode::Rotate => {
+                if let Some(cursor) = cursor_for(DIRECTION.with(Cell::get)) {
+                    unsafe {
+                        SetCursor(cursor);
+                    }
+                    destroy_retired();
+                    return true;
+                }
+                false
+            }
+            Mode::Hidden => {
+                unsafe {
+                    SetCursor(0);
+                }
+                true
+            }
+            Mode::Tool(index) => {
+                if let Some(cursor) = tool_cursor_for(index) {
+                    unsafe {
+                        SetCursor(cursor);
+                    }
+                    destroy_retired();
+                    return true;
+                }
+                false
+            }
+            Mode::Default => false,
+        }
+    }
+
+    pub(super) fn reapply_active() {
+        #[cfg(not(test))]
+        {
+            let mode = MODE.with(Cell::get);
+            if mode == Mode::Default {
+                return;
+            }
+            let Some(hwnd) = SUBCLASSED_HWND
+                .get()
+                .copied()
+                .or_else(root_window_at_cursor)
+            else {
+                return;
+            };
+            if pointer_over_canvas(hwnd) {
+                let _ = apply_mode(mode);
+            }
+        }
+    }
 
     pub(super) fn install_once<T>(
         installed: &OnceLock<T>,
@@ -442,41 +499,25 @@ mod imp {
     ) -> LRESULT {
         let hit_test = (lparam as u32) & 0xFFFF;
         let mode = MODE.with(Cell::get);
-        if wants_custom(message, hit_test, mode != Mode::Default) && pointer_over_canvas(hwnd) {
-            match mode {
-                Mode::Rotate => {
-                    if let Some(cursor) = cursor_for(DIRECTION.with(Cell::get)) {
-                        unsafe {
-                            SetCursor(cursor);
-                        }
-                        destroy_retired();
-                        return 1;
-                    }
-                }
-                Mode::Hidden => {
-                    unsafe {
-                        SetCursor(0);
-                    }
-                    return 1;
-                }
-                Mode::Tool(index) => {
-                    if let Some(cursor) = tool_cursor_for(index) {
-                        unsafe {
-                            SetCursor(cursor);
-                        }
-                        destroy_retired();
-                        return 1;
-                    }
-                }
-                Mode::Default => {}
-            }
+        if wants_custom(message, hit_test, mode != Mode::Default)
+            && pointer_over_canvas(hwnd)
+            && apply_mode(mode)
+        {
+            return 1;
         }
-        match PREVIOUS_WNDPROC.get().copied() {
+        let result = match PREVIOUS_WNDPROC.get().copied() {
             Some(previous) => unsafe {
                 CallWindowProcW(Some(previous), hwnd, message, wparam, lparam)
             },
             None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        };
+        if message == WM_GPUI_CURSOR_STYLE_CHANGED
+            && mode != Mode::Default
+            && pointer_over_canvas(hwnd)
+        {
+            let _ = apply_mode(mode);
         }
+        result
     }
 
     /// The top-level same-process window under the pointer, following the owner chain.
@@ -514,6 +555,7 @@ mod imp {
                 eprintln!("photrez: cursor subclass failed to install");
                 return None;
             }
+            let _ = SUBCLASSED_HWND.set(root);
             Some(unsafe { std::mem::transmute::<isize, WndProc>(previous) })
         })
     }
@@ -544,6 +586,8 @@ mod imp {
     pub(super) fn set_brush_hidden(_active: bool) {}
 
     pub(super) fn set_tool_cursor(_index: Option<u8>) {}
+
+    pub(super) fn reapply_active() {}
 
     pub(super) fn set_canvas_rect(
         _bounds: Option<(f32, f32, f32, f32)>,
@@ -584,6 +628,8 @@ mod imp {
 
     pub(super) fn set_tool_cursor(_index: Option<u8>) {}
 
+    pub(super) fn reapply_active() {}
+
     pub(super) fn set_canvas_rect(
         _bounds: Option<(f32, f32, f32, f32)>,
         _capture_active: bool,
@@ -608,22 +654,26 @@ pub(crate) const TOOL_BUCKET: u8 = 1;
 pub(crate) const TOOL_MOVE: u8 = 2;
 pub(crate) const TOOL_CLONE: u8 = 3;
 pub(crate) const TOOL_GRADIENT: u8 = 4;
-pub(crate) const BITMAP_TOOL_COUNT: usize = 5;
+#[cfg(windows)]
+pub(crate) const TOOL_OPEN_HAND: u8 = 5;
+#[cfg(windows)]
+pub(crate) const TOOL_GRABBING: u8 = 6;
+pub(crate) const BITMAP_TOOL_COUNT: usize = 7;
 /// System cursors served through the same SetCursor path.
-pub(crate) const CURSOR_CROSSHAIR: u8 = 5;
-pub(crate) const CURSOR_IBEAM: u8 = 6;
+pub(crate) const CURSOR_CROSSHAIR: u8 = 7;
+pub(crate) const CURSOR_IBEAM: u8 = 8;
 #[cfg(windows)]
-pub(crate) const CURSOR_NOT_ALLOWED: u8 = 7;
+pub(crate) const CURSOR_NOT_ALLOWED: u8 = 9;
 #[cfg(windows)]
-pub(crate) const CURSOR_RESIZE_NS: u8 = 8;
+pub(crate) const CURSOR_RESIZE_NS: u8 = 10;
 #[cfg(windows)]
-pub(crate) const CURSOR_RESIZE_EW: u8 = 9;
+pub(crate) const CURSOR_RESIZE_EW: u8 = 11;
 #[cfg(windows)]
-pub(crate) const CURSOR_RESIZE_NWSE: u8 = 10;
+pub(crate) const CURSOR_RESIZE_NWSE: u8 = 12;
 #[cfg(windows)]
-pub(crate) const CURSOR_RESIZE_NESW: u8 = 11;
+pub(crate) const CURSOR_RESIZE_NESW: u8 = 13;
 #[cfg(windows)]
-pub(crate) const CURSOR_COUNT: usize = 12;
+pub(crate) const CURSOR_COUNT: usize = 14;
 
 pub(crate) fn is_bitmap_tool_cursor(index: u8) -> bool {
     usize::from(index) < BITMAP_TOOL_COUNT
@@ -675,6 +725,11 @@ pub(crate) fn reset() {
     imp::reset();
 }
 
+/// Re-assert the active custom cursor over the canvas after a repaint.
+pub(crate) fn reapply_active() {
+    imp::reapply_active();
+}
+
 /// Whether this build can replace the painted sprite with an OS-drawn cursor.
 pub(crate) fn native_rotate_available() -> bool {
     imp::available()
@@ -723,8 +778,9 @@ pub(crate) fn tool_cursor_index(
     // Non-Windows bitmap fallback has no records for these: Windows-only.
     #[cfg(windows)]
     {
-        // The pointer affordance wins: refusal and resize; GPUI owns the hand cursors.
         match policy {
+            CursorPolicy::OpenHand => return Some(TOOL_OPEN_HAND),
+            CursorPolicy::Grabbing => return Some(TOOL_GRABBING),
             CursorPolicy::NotAllowed => return Some(CURSOR_NOT_ALLOWED),
             CursorPolicy::ResizeNs => return Some(CURSOR_RESIZE_NS),
             CursorPolicy::ResizeEw => return Some(CURSOR_RESIZE_EW),
@@ -880,11 +936,18 @@ mod tests {
 
     const TOOL_RESOURCE: &[u8] = include_bytes!("../../assets/cursors/tool_cursors.curres");
 
-    /// Five tool-cursor records with Family A hotspots and 8-bit alpha.
     #[test]
-    fn tool_cursor_resources_are_five_64px_icons() {
-        assert_eq!(TOOL_RESOURCE.len(), 84_700);
-        let hotspots = [(6, 58), (5, 3), (5, 3), (5, 3), (22, 22)];
+    fn tool_cursor_resources_are_seven_64px_icons() {
+        assert_eq!(TOOL_RESOURCE.len(), 118_580);
+        let hotspots = [
+            (6, 58),
+            (5, 3),
+            (5, 3),
+            (5, 3),
+            (22, 22),
+            (32, 32),
+            (32, 32),
+        ];
         for (record, (hotspot_x, hotspot_y)) in
             TOOL_RESOURCE.as_chunks::<16_940>().0.iter().zip(hotspots)
         {
@@ -1023,14 +1086,13 @@ mod tests {
                 "{policy:?} wins over the Brush tool"
             );
         }
-        // GPUI draws its own hand cursors; a Win32 override would flicker.
         assert_eq!(
             super::tool_cursor_index(ToolId::Move, CursorPolicy::OpenHand),
-            None
+            Some(super::TOOL_OPEN_HAND)
         );
         assert_eq!(
             super::tool_cursor_index(ToolId::Move, CursorPolicy::Grabbing),
-            None
+            Some(super::TOOL_GRABBING)
         );
     }
 

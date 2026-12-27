@@ -910,6 +910,11 @@ impl App {
                 .filter_map(|key| stroke.buffer.tile_rect(key))
                 .collect()
         };
+        let tile_size = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
+        let mut min_tile_x = u32::MAX;
+        let mut min_tile_y = u32::MAX;
+        let mut max_tile_x = 0u32;
+        let mut max_tile_y = 0u32;
         for (x, y, w, h) in rects {
             let Some(mut rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
                 continue;
@@ -930,6 +935,17 @@ impl App {
                 super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
             }
             preview.grid.write_region(x, y, w, h, &rgba);
+            if w > 0 && h > 0 {
+                min_tile_x = min_tile_x.min(x / tile_size);
+                min_tile_y = min_tile_y.min(y / tile_size);
+                max_tile_x = max_tile_x.max((x + w - 1) / tile_size + 1);
+                max_tile_y = max_tile_y.max((y + h - 1) / tile_size + 1);
+            }
+        }
+        if min_tile_x < max_tile_x && min_tile_y < max_tile_y {
+            preview
+                .grid
+                .prewarm_mips_region(min_tile_x..max_tile_x, min_tile_y..max_tile_y);
         }
         frame.override_layer_state(
             index,

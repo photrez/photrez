@@ -1008,6 +1008,7 @@ fn canvas_hitbox(
     // No focus ring on the canvas: it is a direct-manipulation surface, not a
     // control, so keyboard shortcuts must not outline the viewport. Focus
     // tracking stays for the Canvas key context and shortcut routing.
+    #[cfg(not(windows))]
     let hitbox = match cursor {
         crate::input_policy::CursorPolicy::SystemDefault
         | crate::input_policy::CursorPolicy::Rotate => hitbox,
@@ -1040,6 +1041,8 @@ fn canvas_hitbox(
             hitbox.cursor(gpui_kit::CursorStyle::OperationNotAllowed)
         }
     };
+    #[cfg(windows)]
+    let _ = cursor;
     crate::views::canvas_surface::CanvasPointerSurface::new(
         hitbox,
         cx.weak_entity(),

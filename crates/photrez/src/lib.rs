@@ -121,6 +121,7 @@ pub fn init_gpui_host(
     #[cfg(test)]
     let _ = store;
     gpui_kit::init(cx);
+    cx.set_cursor_hide_mode(gpui_kit::CursorHideMode::Never);
 }
 
 /// Install bridge consent without hiding a startup recovery prompt.

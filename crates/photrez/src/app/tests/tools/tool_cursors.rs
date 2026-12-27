@@ -213,6 +213,13 @@ fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppCo
         content.update(cx, |app, cx| {
             app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
         });
+        #[cfg(windows)]
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(Some(crate::app::cursor::TOOL_GRABBING)),
+            "releasing Alt returns to the grab cursor"
+        );
+        #[cfg(not(windows))]
         assert_eq!(
             take_tool_cursor_request_for_test(),
             Some(None),
@@ -225,6 +232,186 @@ fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppCo
                 ..Default::default()
             }),
             cx,
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 200));
+        let center = window_point(bounds, placement, (400, 200), 200.0, 100.0);
+        hover_doc(window, cx, bounds, placement, (400, 200), 200.0, 100.0);
+        let _ = take_tool_cursor_request_for_test();
+        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+
+        let _ = window.dispatch_event(
+            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse("space").expect("space"),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::OpenHand
+        );
+        let open_hand = take_tool_cursor_request_for_test();
+        #[cfg(windows)]
+        assert!(
+            matches!(open_hand, Some(Some(_))),
+            "Windows Space pan must request a custom open-hand cursor, got {open_hand:?}"
+        );
+        #[cfg(not(windows))]
+        let _ = open_hand;
+
+        let _ = window.dispatch_event(
+            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse("space").expect("space"),
+                is_held: true,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            None,
+            "held Space auto-repeat must not re-issue cursor transitions"
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: center,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::Grabbing
+        );
+        let grabbing = take_tool_cursor_request_for_test();
+        #[cfg(windows)]
+        {
+            assert!(
+                matches!(grabbing, Some(Some(_))),
+                "Windows pan drag must request a custom grabbing cursor, got {grabbing:?}"
+            );
+            assert_ne!(
+                grabbing, open_hand,
+                "grabbing cursor must differ from open-hand cursor"
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = grabbing;
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: center,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::OpenHand
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            open_hand,
+            "releasing pan drag while Space is held returns to open-hand"
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::KeyUp(gpui_kit::KeyUpEvent {
+                keystroke: gpui_kit::Keystroke::parse("space").expect("space"),
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::SystemDefault
+        );
+        assert_eq!(
+            crate::app::cursor::take_brush_hidden_request_for_test(),
+            Some(true),
+            "releasing Space over Brush re-hides the OS pointer for the brush ring"
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke::parse("space").expect("space"),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::OpenHand
+        );
+        content.update(cx, |app, cx| app.handle_window_deactivated(window, cx));
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::SystemDefault,
+            "window deactivation must clear latched Space pan state"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn alt_over_brush_requests_eyedropper_cursor_without_mouse_move(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 200));
+        hover_doc(window, cx, bounds, placement, (400, 200), 200.0, 100.0);
+        let _ = take_tool_cursor_request_for_test();
+        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(
+                gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(Some(TOOL_EYEDROPPER)),
+            "holding Alt over Brush requests the Eyedropper cursor without moving the mouse"
+        );
+
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
+        });
+        assert_eq!(
+            crate::app::cursor::take_brush_hidden_request_for_test(),
+            Some(true),
+            "releasing Alt over Brush restores the hidden brush pointer"
         );
     })
     .expect("test window remains open");
