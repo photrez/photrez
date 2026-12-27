@@ -127,6 +127,22 @@ impl App {
             })
             .map(|layer| layer.epoch());
         let eraser = tool == ToolId::Eraser;
+        let lock_transparency = self
+            .sessions
+            .get(&target.doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .and_then(|content| {
+                content
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == target.layer_id)
+                    .and_then(|layer| layer.lock_transparency)
+            })
+            .unwrap_or(false);
+        if eraser && !target.is_background && lock_transparency {
+            self.show_action_error("Eraser: transparent pixels are locked".to_string(), cx);
+            return false;
+        }
         let paint_background = eraser && target.is_background;
         let (size, hardness, color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);

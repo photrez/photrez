@@ -266,6 +266,9 @@ impl App {
             cx.propagate();
             return;
         }
+        if self.state.read(cx).active_tool == crate::state::ToolId::Crop {
+            return;
+        }
         // Delete means the pixel selection, else the selected layer, else nothing.
         if self.pixel_selection_present() {
             let result = self.delete_selection(cx);

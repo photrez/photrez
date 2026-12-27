@@ -63,6 +63,8 @@ pub(crate) struct CursorContext {
     pub phase: GesturePhase,
     pub layer_locked: bool,
     pub layer_paintable: bool,
+    pub layer_hidden: bool,
+    pub eraser_transparency_blocked: bool,
     /// A Move transform is in flight on the canvas.
     pub dragging: bool,
     /// Alt as the pointer last reported it.
@@ -89,7 +91,10 @@ pub(crate) fn cursor_policy_for_context(context: CursorContext) -> CursorPolicy 
         context.tool,
         ToolId::Brush | ToolId::Eraser | ToolId::PaintBucket | ToolId::Gradient
     );
-    if writes && (!context.layer_paintable || context.layer_locked) {
+    if writes && (!context.layer_paintable || context.layer_locked || context.layer_hidden) {
+        return CursorPolicy::NotAllowed;
+    }
+    if context.tool == ToolId::Eraser && context.eraser_transparency_blocked {
         return CursorPolicy::NotAllowed;
     }
     if context.tool == ToolId::Move && (context.phase == GesturePhase::Action || context.dragging) {
@@ -255,6 +260,27 @@ impl InputState {
         }
         stroke.last = (x, y);
         produced.len() / 2
+    }
+
+    /// Emit a terminal dab at release when spacing suppressed the final point.
+    pub fn force_terminal_dab(&mut self, x: f64, y: f64) -> usize {
+        if self.phase != GesturePhase::Action {
+            return 0;
+        }
+        let Some(stroke) = self.brush.as_mut() else {
+            return 0;
+        };
+        if let Some(last) = stroke.dabs.last() {
+            let doc_dx = (last.x - x) * stroke.target.transform.scale_x;
+            let doc_dy = (last.y - y) * stroke.target.transform.scale_y;
+            if doc_dx.hypot(doc_dy) < 1.0 {
+                return 0;
+            }
+        }
+        let alpha = stroke.dab_alpha;
+        stroke.dabs.push(RasterDab { x, y, alpha });
+        stroke.last = (x, y);
+        1
     }
 
     /// Close the action phase and hand the stroke to the committer.

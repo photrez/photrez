@@ -467,7 +467,13 @@ impl App {
         if !crate::app::cursor::native_tool_cursor_available() {
             let state = self.state.read(cx);
             let policy = self.canvas_cursor_policy(cx);
-            let effective_tool = if state.color_picker.is_some() {
+            let effective_tool = if state.color_picker.is_some()
+                || (self.pointer_alt
+                    && self.brush_adjust.is_none()
+                    && matches!(
+                        state.active_tool,
+                        crate::state::ToolId::Brush | crate::state::ToolId::Eraser
+                    )) {
                 crate::state::ToolId::Eyedropper
             } else {
                 state.active_tool
@@ -514,6 +520,7 @@ impl App {
     pub(crate) fn brush_cursor_shape(&self, cx: &Context<Self>) -> Option<BrushCursor> {
         if self.pan.is_some()
             || self.space_pressed
+            || (self.pointer_alt && self.brush_adjust.is_none())
             || self.canvas_cursor_policy(cx) == crate::input_policy::CursorPolicy::NotAllowed
         {
             return None;

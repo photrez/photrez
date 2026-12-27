@@ -140,6 +140,8 @@ fn cursor_branch_table_covers_reachable_states() {
         phase,
         layer_locked,
         layer_paintable,
+        layer_hidden: false,
+        eraser_transparency_blocked: false,
         dragging: false,
         cloning: false,
     };
@@ -150,6 +152,8 @@ fn cursor_branch_table_covers_reachable_states() {
         phase,
         layer_locked: false,
         layer_paintable: true,
+        layer_hidden: false,
+        eraser_transparency_blocked: false,
         dragging: false,
         cloning,
     };
@@ -158,6 +162,8 @@ fn cursor_branch_table_covers_reachable_states() {
         phase: GesturePhase::Idle,
         layer_locked: false,
         layer_paintable: true,
+        layer_hidden: false,
+        eraser_transparency_blocked: false,
         dragging: true,
         cloning: alt_held,
     };

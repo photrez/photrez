@@ -988,7 +988,10 @@ fn lock_transparency_keeps_the_eraser_alpha(cx: &mut gpui_kit::TestAppContext) {
             after.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
             "the locked layer keeps every alpha"
         );
-        assert_ne!(after, before, "the eraser still paints the rgb channels");
+        assert_eq!(
+            after, before,
+            "eraser on lock_transparency is blocked instead of painting black"
+        );
     })
     .expect("test window remains open");
 }
