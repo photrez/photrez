@@ -1033,7 +1033,9 @@ impl App {
             || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         let tool = self.state.read(cx).active_tool;
         let effective_tool = if self.state.read(cx).color_picker.is_some()
-            || (self.pointer_alt && matches!(tool, ToolId::Brush | ToolId::Eraser))
+            || (self.pointer_alt
+                && self.brush_adjust.is_none()
+                && matches!(tool, ToolId::Brush | ToolId::Eraser))
         {
             ToolId::Eyedropper
         } else {
@@ -1476,11 +1478,10 @@ impl App {
                 let produced = self.input.update_brush(local_x, local_y);
                 if produced > 0 {
                     self.stamp_active_brush(produced);
-                } else {
-                    let terminal = self.input.force_terminal_dab(local_x, local_y);
-                    if terminal > 0 {
-                        self.stamp_active_brush(terminal);
-                    }
+                }
+                let terminal = self.input.force_terminal_dab(local_x, local_y);
+                if terminal > 0 {
+                    self.stamp_active_brush(terminal);
                 }
             }
         }

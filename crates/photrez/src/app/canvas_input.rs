@@ -771,8 +771,18 @@ impl App {
         let eraser_transparency_blocked = selected.as_ref().is_some_and(|(_, layer)| {
             layer.is_background != Some(true) && layer.lock_transparency == Some(true)
         });
+        let active_tool = self.state.read(cx).active_tool;
+        let tool = if self.state.read(cx).color_picker.is_some()
+            || (self.pointer_alt
+                && self.brush_adjust.is_none()
+                && matches!(active_tool, ToolId::Brush | ToolId::Eraser))
+        {
+            ToolId::Eyedropper
+        } else {
+            active_tool
+        };
         crate::input_policy::cursor_policy_for_context(CursorContext {
-            tool: self.state.read(cx).active_tool,
+            tool,
             phase: self.input.phase(),
             layer_locked,
             layer_paintable,
@@ -813,7 +823,7 @@ impl App {
             .ok_or_else(|| "no raster layer is available".to_string())?
             .as_ref()
             .clone();
-        if !layer.visible {
+        if !allow_locked && !layer.visible {
             return Err("the selected layer is hidden".to_string());
         }
         if !allow_locked && layer.locked {

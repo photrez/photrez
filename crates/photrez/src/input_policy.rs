@@ -270,10 +270,12 @@ impl InputState {
         let Some(stroke) = self.brush.as_mut() else {
             return 0;
         };
-        if let Some(last) = stroke.dabs.last()
-            && (last.x - x).hypot(last.y - y) < 1.0
-        {
-            return 0;
+        if let Some(last) = stroke.dabs.last() {
+            let doc_dx = (last.x - x) * stroke.target.transform.scale_x;
+            let doc_dy = (last.y - y) * stroke.target.transform.scale_y;
+            if doc_dx.hypot(doc_dy) < 1.0 {
+                return 0;
+            }
         }
         let alpha = stroke.dab_alpha;
         stroke.dabs.push(RasterDab { x, y, alpha });
