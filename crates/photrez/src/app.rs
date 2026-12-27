@@ -93,6 +93,8 @@ mod transform_hit;
 mod transform_move;
 mod viewport;
 mod viewport_cache;
+pub(crate) mod win_resource;
+pub(crate) mod window_icon;
 
 pub(crate) use canvas_input::{FillBackgroundAction, FillForegroundAction};
 pub(crate) use commands::{
@@ -929,11 +931,28 @@ impl App {
     }
 
     fn open_startup_path(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
-        if !is_existing_ptz_file(path) {
-            return Err("startup path must be an existing regular .ptz file".to_owned());
+        if !path.is_file() || !crate::is_supported_startup_path(path) {
+            return Err("startup path must be an existing supported image or .ptz file".to_owned());
         }
         let file_io = self.ensure_file_io()?;
-        self.open_startup_document(path, file_io.as_ref(), cx)
+        self.open_startup_item(path, file_io.as_ref(), cx)
+    }
+
+    fn open_startup_item(
+        &mut self,
+        path: &Path,
+        file_io: &dyn FileIo,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if is_ptz_extension(path) {
+            return self.open_startup_document(path, file_io, cx);
+        }
+        file_io
+            .approve_path(path)
+            .map_err(|error| format!("path approval failed: {error:?}"))?;
+        let decoded = services::image_files::decode_import(file_io, path)
+            .map_err(|error| format!("Open failed ({}): {error}", error.code()))?;
+        self.install_import(decoded, path, cx)
     }
 
     fn open_startup_document(
@@ -1111,11 +1130,14 @@ impl App {
     }
 }
 
-fn is_existing_ptz_file(path: &Path) -> bool {
+fn is_ptz_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("ptz"))
-        && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+fn is_existing_ptz_file(path: &Path) -> bool {
+    is_ptz_extension(path) && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

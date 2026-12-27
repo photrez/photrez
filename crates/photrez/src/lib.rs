@@ -54,25 +54,54 @@ const CLIENT_W: f32 = 1366.;
 const CLIENT_H: f32 = 820.;
 
 struct StartupArgs {
-    open_path: Option<PathBuf>,
+    open_paths: Vec<PathBuf>,
+}
+
+pub(crate) fn is_supported_startup_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "ptz" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            )
+        })
 }
 
 fn parse_startup_args(args: impl IntoIterator<Item = OsString>) -> StartupArgs {
     let mut args = args.into_iter().peekable();
-    let mut open_path = None;
+    let mut open_paths = Vec::new();
+    let mut positional_only = false;
     while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--open")
-                if args
-                    .peek()
-                    .is_some_and(|value| !value.to_string_lossy().starts_with("--")) =>
-            {
-                open_path = args.next().map(PathBuf::from)
+        if open_paths.len() >= app::cross_doc::MAX_DOCUMENTS {
+            break;
+        }
+        if !positional_only {
+            match arg.to_str() {
+                Some("--") => {
+                    positional_only = true;
+                    continue;
+                }
+                Some("--open") => {
+                    if args
+                        .peek()
+                        .is_some_and(|value| !value.to_string_lossy().starts_with("--"))
+                        && let Some(path) = args.next()
+                    {
+                        open_paths.push(PathBuf::from(path));
+                    }
+                    continue;
+                }
+                Some(flag) if flag.starts_with('-') => continue,
+                _ => {}
             }
-            _ => {}
+        }
+        let candidate = PathBuf::from(arg);
+        if is_supported_startup_path(&candidate) {
+            open_paths.push(candidate);
         }
     }
-    StartupArgs { open_path }
+    StartupArgs { open_paths }
 }
 
 /// Whether the OS is currently allowing interface animation. On Windows this is
@@ -150,7 +179,7 @@ pub(crate) fn start_bridge_after_recovery(
 /// binaries link the same library so they exercise production composition.
 pub fn run() {
     let startup_args = parse_startup_args(std::env::args_os().skip(1));
-    let open_path = startup_args.open_path;
+    let open_paths = startup_args.open_paths;
     let settings = services::settings::FileSettings::user_default();
     gpui_kit::application().run(move |cx: &mut App| {
         // The toolkit catalog merges before the toolkit reads a string, and the
@@ -235,7 +264,9 @@ pub fn run() {
         #[allow(clippy::expect_used)]
         // startup cannot proceed without a window; the message is the diagnostic
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let app = cx.new(|cx| app::App::new(window, settings, open_path, cx));
+            #[cfg(not(test))]
+            app::window_icon::apply_main_window_icon();
+            let app = cx.new(|cx| app::App::new_with_paths(window, settings, open_paths, cx));
             #[cfg(feature = "agent-bridge")]
             start_bridge_after_recovery(&app, cx, agent_bridge::start);
             app
@@ -256,18 +287,54 @@ mod startup_args_tests {
     #[test]
     fn explicit_open_path_is_parsed() {
         assert_eq!(
-            parse(&["--open", "image.ptz"]).open_path,
-            Some("image.ptz".into())
+            parse(&["--open", "image.ptz"]).open_paths,
+            vec![PathBuf::from("image.ptz")]
         );
     }
 
     #[test]
     fn open_without_value_is_ignored() {
-        assert_eq!(parse(&["--open"]).open_path, None);
+        assert!(parse(&["--open"]).open_paths.is_empty());
     }
 
     #[test]
-    fn unknown_positional_arguments_are_ignored() {
-        assert_eq!(parse(&["image.ptz", "--unknown"]).open_path, None);
+    fn positional_supported_files_are_parsed_and_unknown_flags_ignored() {
+        assert_eq!(
+            parse(&[
+                "photo.png",
+                "--unknown",
+                "-x",
+                "notes.txt",
+                "work.ptz",
+                "shot.JPG"
+            ])
+            .open_paths,
+            vec![
+                PathBuf::from("photo.png"),
+                PathBuf::from("work.ptz"),
+                PathBuf::from("shot.JPG"),
+            ]
+        );
+    }
+
+    #[test]
+    fn double_dash_treats_dash_prefixed_filenames_as_positional() {
+        assert_eq!(
+            parse(&["--", "-leading.png", "--double.webp"]).open_paths,
+            vec![
+                PathBuf::from("-leading.png"),
+                PathBuf::from("--double.webp")
+            ]
+        );
+    }
+
+    #[test]
+    fn startup_paths_are_capped_at_max_documents() {
+        let names: Vec<String> = (0..25).map(|index| format!("doc-{index}.png")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            parse(&refs).open_paths.len(),
+            crate::app::cross_doc::MAX_DOCUMENTS
+        );
     }
 }

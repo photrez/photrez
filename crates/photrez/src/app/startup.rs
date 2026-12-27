@@ -57,8 +57,29 @@ impl App {
         open_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_paths(window, settings, open_path.into_iter().collect(), cx)
+    }
+
+    pub fn new_with_paths(
+        window: &mut Window,
+        settings: Option<FileSettings>,
+        open_paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let cache_root = Self::startup_cache_root(&settings);
-        Self::new_inner(window, settings, open_path, None, cache_root, cx)
+        Self::new_inner(window, settings, open_paths, None, cache_root, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_paths_and_file_io(
+        window: &mut Window,
+        settings: Option<FileSettings>,
+        open_paths: Vec<PathBuf>,
+        file_io: Arc<dyn FileIo>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cache_root = Self::startup_cache_root(&settings);
+        Self::new_inner(window, settings, open_paths, Some(file_io), cache_root, cx)
     }
 
     /// A launch with no user cache: the caller supplies its own file boundary,
@@ -72,7 +93,14 @@ impl App {
         file_io: Arc<dyn FileIo>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_inner(window, settings, open_path, Some(file_io), None, cx)
+        Self::new_inner(
+            window,
+            settings,
+            open_path.into_iter().collect(),
+            Some(file_io),
+            None,
+            cx,
+        )
     }
 
     #[cfg(test)]
@@ -84,7 +112,14 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let cache_root = Self::startup_cache_root(&settings);
-        Self::new_inner(window, settings, open_path, Some(file_io), cache_root, cx)
+        Self::new_inner(
+            window,
+            settings,
+            open_path.into_iter().collect(),
+            Some(file_io),
+            cache_root,
+            cx,
+        )
     }
 
     /// A mount whose startup recovery reads a cache the test owns. Without this
@@ -102,7 +137,7 @@ impl App {
         Self::new_inner(
             window,
             settings,
-            open_path,
+            open_path.into_iter().collect(),
             Some(file_io),
             Some(cache_root),
             cx,
@@ -112,7 +147,7 @@ impl App {
     pub(super) fn new_inner(
         window: &mut Window,
         settings: Option<FileSettings>,
-        open_path: Option<PathBuf>,
+        open_paths: Vec<PathBuf>,
         file_io: Option<Arc<dyn FileIo>>,
         cache_root: Option<PathBuf>,
         cx: &mut Context<Self>,
@@ -1001,9 +1036,9 @@ impl App {
         );
         register_guarded_action::<FillForegroundAction>(cx, App::fill_foreground_action);
         register_guarded_action::<FillBackgroundAction>(cx, App::fill_background_action);
-        if let Some(path) = open_path {
+        for path in open_paths.into_iter().take(super::cross_doc::MAX_DOCUMENTS) {
             let result = match app.file_io.clone() {
-                Some(file_io) => app.open_startup_document(&path, file_io.as_ref(), cx),
+                Some(file_io) => app.open_startup_item(&path, file_io.as_ref(), cx),
                 None => app.open_startup_path(&path, cx),
             };
             if let Err(error) = result {
