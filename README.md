@@ -103,15 +103,15 @@ The screenshots come from the native GPUI build, not from the archived predecess
 
 Portable archives are published from the [releases page](https://github.com/photrez/photrez/releases):
 
-- **Windows 10/11 (64-bit):** `Photrez-v0.2.0-windows-x64.zip`, then run `photrez.exe`.
-- **macOS 12+ (Apple silicon):** `Photrez-v0.2.0-macos-arm64.tar.gz`, then run `photrez`.
-- **Linux (X11 or Wayland, x64):** `Photrez-v0.2.0-linux-x64.tar.gz`, then run `photrez`.
+- **Windows 10/11 (64-bit):** `photrez-x86_64-pc-windows-msvc.zip`, then run `photrez.exe`.
+- **macOS 12+ (Apple silicon):** `photrez-aarch64-apple-darwin.tar.xz`, then run `photrez`.
+- **Linux (X11 or Wayland, x64):** `photrez-x86_64-unknown-linux-gnu.tar.xz`, then run `photrez`.
 
 On Windows, extract the archive anywhere and run `photrez.exe`. There is no installer, Start Menu entry, file-association registration or auto-updater.
 
 Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. If you are upgrading from `v0.1.0`, uninstall the `v0.1.0` installer first (it shared `%LOCALAPPDATA%\photrez`), then extract the `v0.2.0` archive to its own folder. Existing `.ptz` project files from `v0.1.0` open directly.
 
-Each archive contains the executable, `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Every release includes `SHA256SUMS`; verify the archive with `sha256sum -c SHA256SUMS` before you run it. The archives are unsigned, so Windows SmartScreen or macOS Gatekeeper may warn on first launch.
+Each archive contains the executable, `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Every release includes `sha256.sum` (plus per-archive `.sha256` files); verify the archive with `sha256sum -c sha256.sum` before you run it. The archives are unsigned, so Windows SmartScreen or macOS Gatekeeper may warn on first launch.
 
 ## Supported formats
 
