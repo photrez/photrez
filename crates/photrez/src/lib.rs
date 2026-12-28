@@ -39,9 +39,13 @@ pub(crate) mod views;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-use gpui_kit::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    App, AppContext, AsyncApp, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions, px, size,
+};
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use services::settings::SettingsStore as _;
 
@@ -105,6 +109,123 @@ fn parse_startup_args(args: impl IntoIterator<Item = OsString>) -> StartupArgs {
         }
     }
     StartupArgs { open_paths }
+}
+
+fn parse_file_url(url: &str) -> Option<PathBuf> {
+    let without_scheme = url
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
+        .map(|_| &url[7..])?;
+    let path_and_more = if let Some(after_host) = without_scheme
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("localhost/"))
+        .map(|_| &without_scheme[9..])
+    {
+        after_host
+    } else if without_scheme.starts_with('/') {
+        without_scheme
+    } else {
+        return None;
+    };
+    let encoded_path = path_and_more.split(['?', '#']).next()?;
+    let bytes = percent_decode_bytes(encoded_path)?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let path = bytes_to_path(bytes)?;
+    is_supported_startup_path(&path).then_some(path)
+}
+
+fn percent_decode_bytes(input: &str) -> Option<Vec<u8>> {
+    let raw = input.as_bytes();
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] == b'%' {
+            if index + 2 >= raw.len() {
+                return None;
+            }
+            let high = hex_nibble(raw[index + 1])?;
+            let low = hex_nibble(raw[index + 2])?;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(raw[index]);
+            index += 1;
+        }
+    }
+    Some(decoded)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn bytes_to_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+#[cfg(not(unix))]
+fn bytes_to_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    let text = String::from_utf8(bytes).ok()?;
+    let slice = text.as_bytes();
+    if slice.len() >= 3 && slice[0] == b'/' && slice[1].is_ascii_alphabetic() && slice[2] == b':' {
+        Some(PathBuf::from(&text[1..]))
+    } else {
+        Some(PathBuf::from(text))
+    }
+}
+
+fn parse_open_urls(urls: impl IntoIterator<Item = String>) -> Vec<PathBuf> {
+    urls.into_iter()
+        .filter_map(|url| parse_file_url(&url))
+        .take(app::cross_doc::MAX_DOCUMENTS)
+        .collect()
+}
+
+enum OpenUrlSink {
+    Pending(Vec<PathBuf>),
+    Attached {
+        app: WeakEntity<app::App>,
+        async_app: AsyncApp,
+    },
+}
+
+fn push_pending_paths(target: &mut Vec<PathBuf>, incoming: Vec<PathBuf>) {
+    let remaining = app::cross_doc::MAX_DOCUMENTS.saturating_sub(target.len());
+    target.extend(incoming.into_iter().take(remaining));
+}
+
+fn dispatch_open_urls(sink: &Rc<RefCell<OpenUrlSink>>, urls: Vec<String>) {
+    let paths = parse_open_urls(urls);
+    if paths.is_empty() {
+        return;
+    }
+    let attached = {
+        let Ok(mut guard) = sink.try_borrow_mut() else {
+            return;
+        };
+        match &mut *guard {
+            OpenUrlSink::Pending(pending) => {
+                push_pending_paths(pending, paths);
+                return;
+            }
+            OpenUrlSink::Attached { app, async_app } => (app.clone(), async_app.clone()),
+        }
+    };
+    let (app, async_app) = attached;
+    async_app
+        .spawn(async move |cx| {
+            let _ = app.update(cx, |app, cx| app.open_external_paths(paths, cx));
+        })
+        .detach();
 }
 
 /// Whether the OS is currently allowing interface animation. On Windows this is
@@ -182,9 +303,13 @@ pub(crate) fn start_bridge_after_recovery(
 /// binaries link the same library so they exercise production composition.
 pub fn run() {
     let startup_args = parse_startup_args(std::env::args_os().skip(1));
-    let open_paths = startup_args.open_paths;
+    let mut open_paths = startup_args.open_paths;
     let settings = services::settings::FileSettings::user_default();
-    gpui_kit::application().run(move |cx: &mut App| {
+    let open_url_sink = Rc::new(RefCell::new(OpenUrlSink::Pending(Vec::new())));
+    let sink_for_urls = Rc::clone(&open_url_sink);
+    let application = gpui_kit::application();
+    application.on_open_urls(move |urls| dispatch_open_urls(&sink_for_urls, urls));
+    application.run(move |cx: &mut App| {
         // The toolkit catalog merges before the toolkit reads a string, and the
         // locale settles before any control renders. Both run ahead of
         // `gpui_kit::init`, which is the order the toolkit documents.
@@ -269,7 +394,18 @@ pub fn run() {
         gpui_kit::open_window(options, cx, move |window, cx| {
             #[cfg(not(test))]
             app::window_icon::apply_main_window_icon();
+            if let Ok(mut guard) = open_url_sink.try_borrow_mut()
+                && let OpenUrlSink::Pending(pending) = &mut *guard
+            {
+                push_pending_paths(&mut open_paths, std::mem::take(pending));
+            }
             let app = cx.new(|cx| app::App::new_with_paths(window, settings, open_paths, cx));
+            if let Ok(mut guard) = open_url_sink.try_borrow_mut() {
+                *guard = OpenUrlSink::Attached {
+                    app: app.downgrade(),
+                    async_app: cx.to_async(),
+                };
+            }
             #[cfg(feature = "agent-bridge")]
             start_bridge_after_recovery(&app, cx, agent_bridge::start);
             app
@@ -340,5 +476,44 @@ mod startup_args_tests {
         assert_eq!(parsed.len(), crate::app::cross_doc::MAX_DOCUMENTS);
         assert_eq!(parsed.first(), Some(&PathBuf::from("doc-0.png")));
         assert_eq!(parsed.last(), Some(&PathBuf::from("doc-15.png")));
+    }
+
+    #[test]
+    fn file_url_decodes_spaces_and_unicode() {
+        assert_eq!(
+            parse_file_url("file:///Users/alice/My%20Art%20%E2%9C%A8.ptz"),
+            Some(PathBuf::from("/Users/alice/My Art ✨.ptz"))
+        );
+    }
+
+    #[test]
+    fn file_url_accepts_localhost_and_rejects_remote_or_unsupported() {
+        assert_eq!(
+            parse_file_url("file://localhost/tmp/photo.PNG?v=1#frag"),
+            Some(PathBuf::from("/tmp/photo.PNG"))
+        );
+        assert_eq!(parse_file_url("https://example.com/photo.png"), None);
+        assert_eq!(parse_file_url("file://remote.host/share/photo.png"), None);
+        assert_eq!(parse_file_url("file:///tmp/notes.txt"), None);
+        assert_eq!(parse_file_url("file:///tmp/bad%ZZ.png"), None);
+        assert_eq!(parse_file_url("file:///tmp/nul%00.png"), None);
+    }
+
+    #[test]
+    fn open_urls_pending_sink_buffers_up_to_max_documents() {
+        let sink = Rc::new(RefCell::new(OpenUrlSink::Pending(Vec::new())));
+        let urls: Vec<String> = (0..25)
+            .map(|index| format!("file:///tmp/file-{index}.ptz"))
+            .collect();
+        dispatch_open_urls(&sink, urls);
+        let guard = sink.borrow();
+        match &*guard {
+            OpenUrlSink::Pending(paths) => {
+                assert_eq!(paths.len(), crate::app::cross_doc::MAX_DOCUMENTS);
+                assert_eq!(paths.first(), Some(&PathBuf::from("/tmp/file-0.ptz")));
+                assert_eq!(paths.last(), Some(&PathBuf::from("/tmp/file-15.ptz")));
+            }
+            OpenUrlSink::Attached { .. } => panic!("expected pending sink"),
+        }
     }
 }

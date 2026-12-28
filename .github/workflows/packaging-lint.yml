@@ -1,13 +1,29 @@
 # Fast release-pipeline checks that need no Rust build. They catch stale
-# manifests and missing notice files before the full release job.
+# manifests, broken packaging scripts or metadata, and missing notice files.
 name: Packaging lint
 
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/photrez/Cargo.toml"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD_PARTY.md"
   pull_request:
-    paths: [".github/workflows/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/photrez/Cargo.toml"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD_PARTY.md"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: ./.github/actions/pinned-toolchain
@@ -37,3 +54,37 @@ jobs:
           for f in LICENSE NOTICE THIRD_PARTY.md; do
             test -s "$f" || { echo "missing required notice: $f" >&2; exit 1; }
           done
+
+      - name: Packaging scripts and metadata
+        run: |
+          set -euo pipefail
+          for f in \
+            packaging/windows/photrez.nsi \
+            packaging/windows/package.ps1 \
+            packaging/macos/Info.plist.in \
+            packaging/macos/package.sh \
+            packaging/linux/photrez.desktop \
+            packaging/linux/photrez.xml \
+            packaging/linux/photrez.spec \
+            packaging/linux/package.sh \
+            packaging/release-notes.sh; do
+            test -s "$f" || { echo "missing packaging file: $f" >&2; exit 1; }
+          done
+
+          shellcheck packaging/macos/package.sh packaging/linux/package.sh packaging/release-notes.sh
+
+          python3 -c "
+          import xml.etree.ElementTree as ET
+          for path in ('packaging/macos/Info.plist.in', 'packaging/linux/photrez.xml'):
+              ET.parse(path)
+          "
+
+          version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' crates/photrez/Cargo.toml | head -n 1)"
+          test -n "${version}"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          bash packaging/release-notes.sh "v${version}" "${tmp_dir}/title.txt" "${tmp_dir}/notes.md"
+          grep -Fq "Photrez v${version}" "${tmp_dir}/title.txt"
+          ! grep -Fq "## Release Notes" "${tmp_dir}/notes.md"
+          ! grep -Fq "measure-frames" "${tmp_dir}/notes.md"
+          grep -Fq "SHA256SUMS" "${tmp_dir}/notes.md"
