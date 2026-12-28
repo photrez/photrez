@@ -85,6 +85,12 @@ jobs:
           trap 'rm -rf "${tmp_dir}"' EXIT
           bash packaging/release-notes.sh "v${version}" "${tmp_dir}/title.txt" "${tmp_dir}/notes.md"
           grep -Fq "Photrez v${version}" "${tmp_dir}/title.txt"
-          ! grep -Fq "## Release Notes" "${tmp_dir}/notes.md"
-          ! grep -Fq "measure-frames" "${tmp_dir}/notes.md"
+          if grep -Fq "## Release Notes" "${tmp_dir}/notes.md"; then
+            echo "error: release notes must not contain '## Release Notes' heading" >&2
+            exit 1
+          fi
+          if grep -Fq "measure-frames" "${tmp_dir}/notes.md"; then
+            echo "error: release notes must not contain dev benchmark commands" >&2
+            exit 1
+          fi
           grep -Fq "SHA256SUMS" "${tmp_dir}/notes.md"
