@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Photrez
+GenericName=Image Editor
+Comment=Native layered image editor
+Exec=photrez %F
+Icon=photrez
+Type=Application
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+StartupWMClass=photrez
+MimeType=application/x-photrez;image/png;image/jpeg;image/webp;image/bmp;

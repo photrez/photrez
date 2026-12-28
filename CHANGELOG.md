@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Print dialog and Windows print engine** - live composited preview with paper drag reposition, `Top`/`Left` offsets when uncentered, printer-reported paper sizes, 300 PPI physical `Scale 100%`, `Copies` (`1..=999`), `Scale` (`1..=1000%`), editable margins, native Windows `DocumentPropertiesW` (`Print Settings...`), and async print status feedback (`Preparing...` to `Sent to printer`).
 - **All 12 blend modes** - identical preview, save, print and export output.
 - **Whole-canvas transforms and workspace UX** - whole-canvas Rotate (`90 CW`, `90 CCW`, `180`) and Flip (`H`, `V`), rebuilt Brush Context Menu (live tip preview and editable value badges), Layers header `Opacity 100%` popover, editable HSB/RGB/HEX Color Picker with non-modal canvas sampling and live canvas preview for Text and Shape, paint confirmation prompts for live adjustments (`Apply & Paint` vs WYSIWYG `Paint as-is`) and visible unlocked Text/Shape layers, destructive Crop bake with `Fill BG` and Modern/Classic modes, global canvas shortcut routing with macOS `Cmd` primary shortcut normalization, dual-tone native Windows cursors (`OpenHand`/`Grabbing`, 16-angle Rotate, tool icons), and a click-through Brush Ring overlay.
-- **Per-OS release archives** - Windows `.zip` (`photrez-x86_64-pc-windows-msvc.zip`), macOS (`photrez-aarch64-apple-darwin.tar.xz`) and Linux (`photrez-x86_64-unknown-linux-gnu.tar.xz`) `.tar.xz`, each containing the executable plus `LICENSE`, `NOTICE` and `THIRD_PARTY.md`, with `sha256.sum` (and per-archive `.sha256` files) attached to the release.
+- **Native 3-OS installers, portable archives and build provenance** - Windows x64 per-user NSIS installer (`Photrez-0.2.0-x64-setup.exe`, installing into `%LOCALAPPDATA%\Programs\Photrez` with `.ptz` file associations and *Open with* registration) and portable zip (`Photrez-0.2.0-windows-x64-portable.zip`), macOS Apple Silicon `.dmg` (`Photrez-0.2.0-macos-arm64.dmg`, ad-hoc signed `Photrez.app` with Finder `on_open_urls` support) and portable archive (`Photrez-0.2.0-macos-arm64-portable.tar.gz`), and Linux `.deb` (`Photrez-0.2.0-linux-amd64.deb`), `.rpm` (`Photrez-0.2.0-linux-x86_64.rpm`), `.AppImage` (`Photrez-0.2.0-linux-x86_64.AppImage`) and portable archive (`Photrez-0.2.0-linux-x64-portable.tar.xz`), each bundled with `LICENSE`, `NOTICE` and `THIRD_PARTY.md`, plus `SHA256SUMS` and SLSA GitHub Build Provenance attestation.
 
 ### Changed
 
@@ -44,14 +44,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - The bundled WebView2 bootstrapper and its installer sections.
-- The NSIS installer. This release ships archives rather than installers, so there is no in-place upgrade path or "delete app data" prompt yet; unpacking over an existing installation replaces it. Signed installers, if they return, will be announced in a later entry.
 
 ### Known limitations
 
 - **Print is Windows-only.** On macOS and Linux the print dialog returns a typed unsupported-platform error instead of printing. PNG/JPEG/WebP export works on all three platforms.
 - **WebP export is lossless-only.** The quality slider in the Export dialog does not change WebP output.
 - **GPU viewport is Windows Direct3D 11 only.** macOS and Linux use the CPU compositor. Users on older Windows GPUs (such as Intel HD 4600, not yet physically verified on the final build) can switch to `Settings -> Performance -> CPU Only`.
-- **Release archives are unsigned.** The operating system may warn on first launch, and `sha256.sum` is the only integrity check. There is no installer, file-association registration, Start Menu entry or auto-updater.
+- **Installers and archives are unsigned / ad-hoc signed.** Windows builds are unsigned and macOS `.app` bundles are ad-hoc signed for Apple Silicon, so Windows SmartScreen or macOS Gatekeeper may warn on first launch. Verify downloads with `SHA256SUMS` and GitHub Build Provenance (`gh attestation verify`). There is no auto-updater.
 - **No screen-reader accessibility tree.** The current GPUI runtime exposes no platform accessibility provider.
 
 ### Performance and quality

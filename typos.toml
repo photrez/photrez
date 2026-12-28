@@ -20,6 +20,8 @@ extend-ignore-re = [
   '\bflate\d*',
   '\bwriteable\b',
   '\bflase\b',
+  '\bStrCpy\b',
+  '/FO\b',
 ]
 extend-ignore-identifiers-re = [
   '\besy\b',

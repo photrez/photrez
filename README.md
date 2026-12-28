@@ -101,17 +101,15 @@ The screenshots come from the native GPUI build, not from the archived predecess
 
 ## Install
 
-Portable archives are published from the [releases page](https://github.com/photrez/photrez/releases):
+Native installers and portable archives are published on the [releases page](https://github.com/photrez/photrez/releases):
 
-- **Windows 10/11 (64-bit):** `photrez-x86_64-pc-windows-msvc.zip`, then run `photrez.exe`.
-- **macOS 12+ (Apple silicon):** `photrez-aarch64-apple-darwin.tar.xz`, then run `photrez`.
-- **Linux (X11 or Wayland, x64):** `photrez-x86_64-unknown-linux-gnu.tar.xz`, then run `photrez`.
+- **Windows 10/11 (64-bit):** recommended `Photrez-0.2.0-x64-setup.exe` (per-user NSIS installer into `%LOCALAPPDATA%\Programs\Photrez` with Start Menu entry, `.ptz` file association and *Open with* registration, no administrator rights needed), or portable `Photrez-0.2.0-windows-x64-portable.zip`.
+- **macOS 12+ (Apple silicon):** recommended `Photrez-0.2.0-macos-arm64.dmg` (drag `Photrez.app` into `Applications`; ad-hoc signed with `.ptz` Finder open support), or portable `Photrez-0.2.0-macos-arm64-portable.tar.gz`.
+- **Linux (X11 or Wayland, x64):** recommended `Photrez-0.2.0-linux-amd64.deb` (Debian/Ubuntu), `Photrez-0.2.0-linux-x86_64.rpm` (Fedora/RHEL), `Photrez-0.2.0-linux-x86_64.AppImage` (universal portable), or `Photrez-0.2.0-linux-x64-portable.tar.xz`.
 
-On Windows, extract the archive anywhere and run `photrez.exe`. There is no installer, Start Menu entry, file-association registration or auto-updater.
+Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. On Windows, the `v0.2.0` installer installs into `%LOCALAPPDATA%\Programs\Photrez` so upgrading over an existing `v0.1.0` installation safely updates shortcuts and Add/Remove Programs entries without touching `%APPDATA%\photrez` or `%LOCALAPPDATA%\photrez`. Existing `.ptz` project files from `v0.1.0` open directly.
 
-Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. If you are upgrading from `v0.1.0`, uninstall the `v0.1.0` installer first (it shared `%LOCALAPPDATA%\photrez`), then extract the `v0.2.0` archive to its own folder. Existing `.ptz` project files from `v0.1.0` open directly.
-
-Each archive contains the executable, `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Every release includes `sha256.sum` (plus per-archive `.sha256` files); verify the archive with `sha256sum -c sha256.sum` before you run it. The archives are unsigned, so Windows SmartScreen or macOS Gatekeeper may warn on first launch.
+Every installer and archive bundles `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Verify downloaded files with `sha256sum -c SHA256SUMS` or GitHub Build Provenance (`gh attestation verify <file> --repo photrez/photrez`) before running. Windows builds are unsigned and macOS bundles are ad-hoc signed, so SmartScreen or Gatekeeper may ask to confirm on first launch. There is no auto-updater.
 
 ## Supported formats
 
@@ -196,7 +194,7 @@ cargo build -p photrez-agent
 | macOS 12+ (Apple silicon) | Supported | Typed unsupported-platform error | Exact CPU compositing; primary shortcuts bind `Cmd`. |
 | Linux (X11 or Wayland, x64) | Supported | Typed unsupported-platform error | Exact CPU compositing. Needs fontconfig, FreeType and a Vulkan or OpenGL driver. |
 
-The archives are unsigned. Verify the checksum before you run them.
+Installers and portable archives are unsigned (ad-hoc signed on macOS). Verify `SHA256SUMS` or GitHub Build Provenance before running.
 
 ## Under the hood
 

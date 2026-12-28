@@ -7,9 +7,6 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[package.metadata.dist]
-dist = true
-
 # The catalog merge macro names gpui_component without a Rust `use`.
 [package.metadata.cargo-machete]
 ignored = ["gpui-component"]
