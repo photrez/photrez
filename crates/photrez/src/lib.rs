@@ -379,6 +379,7 @@ pub fn run() {
                 appears_transparent: true,
                 ..Default::default()
             }),
+            app_id: Some("photrez".to_owned()),
             window_bounds: Some(window_bounds),
             display_id,
             is_resizable: true,
@@ -400,11 +401,21 @@ pub fn run() {
                 push_pending_paths(&mut open_paths, std::mem::take(pending));
             }
             let app = cx.new(|cx| app::App::new_with_paths(window, settings, open_paths, cx));
-            if let Ok(mut guard) = open_url_sink.try_borrow_mut() {
-                *guard = OpenUrlSink::Attached {
-                    app: app.downgrade(),
-                    async_app: cx.to_async(),
-                };
+            let late_paths = open_url_sink.try_borrow_mut().ok().and_then(|mut guard| {
+                let previous = std::mem::replace(
+                    &mut *guard,
+                    OpenUrlSink::Attached {
+                        app: app.downgrade(),
+                        async_app: cx.to_async(),
+                    },
+                );
+                match previous {
+                    OpenUrlSink::Pending(paths) if !paths.is_empty() => Some(paths),
+                    _ => None,
+                }
+            });
+            if let Some(paths) = late_paths {
+                app.update(cx, |app, cx| app.open_external_paths(paths, cx));
             }
             #[cfg(feature = "agent-bridge")]
             start_bridge_after_recovery(&app, cx, agent_bridge::start);
@@ -483,6 +494,15 @@ mod startup_args_tests {
         assert_eq!(
             parse_file_url("file:///Users/alice/My%20Art%20%E2%9C%A8.ptz"),
             Some(PathBuf::from("/Users/alice/My Art ✨.ptz"))
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn file_url_normalizes_windows_drive_prefix() {
+        assert_eq!(
+            parse_file_url("file:///C:/Users/alice/My%20Project.ptz"),
+            Some(PathBuf::from("C:/Users/alice/My Project.ptz"))
         );
     }
 

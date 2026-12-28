@@ -27,11 +27,11 @@ done
 
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
-WORK_DIR="$(mktemp -d)"
+WORK_DIR="$(cd "$(mktemp -d)" && pwd -P)"
 MOUNT_DIR=""
 cleanup() {
-  if [ -n "${MOUNT_DIR}" ] && mount | grep -q "on ${MOUNT_DIR} "; then
-    hdiutil detach "${MOUNT_DIR}" -quiet || true
+  if [ -n "${MOUNT_DIR}" ]; then
+    hdiutil detach "${MOUNT_DIR}" -quiet 2>/dev/null || true
   fi
   rm -rf "${WORK_DIR}"
 }
@@ -54,7 +54,7 @@ codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
 PORTABLE_TAR="${OUT_DIR}/Photrez-${VERSION}-macos-arm64-portable.tar.gz"
-tar -czf "${PORTABLE_TAR}" -C "${WORK_DIR}" Photrez.app
+COPYFILE_DISABLE=1 tar -czf "${PORTABLE_TAR}" -C "${WORK_DIR}" Photrez.app
 
 DMG_STAGE="${WORK_DIR}/dmg-stage"
 mkdir -p "${DMG_STAGE}"

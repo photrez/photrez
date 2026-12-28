@@ -74,11 +74,23 @@ FunctionEnd
 
 Function .onInit
   Call CheckPhotrezRunning
-  ; Reuse a prior custom install directory, but migrate legacy v0.1.0 installs away from the cache directory.
-  ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
-  ${If} $0 != ""
-    ${If} $0 != "$LOCALAPPDATA\Photrez"
-    ${AndIf} $0 != "$LOCALAPPDATA\Photrez\"
+  ; Reuse a prior custom install directory unless overridden via /D=, and migrate legacy v0.1.0 installs away from the cache directory.
+  ${If} $INSTDIR == "$LOCALAPPDATA\Programs\Photrez"
+    ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+    StrCpy $1 $0 1
+    ${If} $1 == '"'
+      StrCpy $0 $0 "" 1
+    ${EndIf}
+    StrCpy $1 $0 1 -1
+    ${If} $1 == '"'
+      StrCpy $0 $0 -1
+    ${EndIf}
+    StrCpy $1 $0 1 -1
+    ${If} $1 == '\'
+      StrCpy $0 $0 -1
+    ${EndIf}
+    ${If} $0 != ""
+    ${AndIf} $0 != "$LOCALAPPDATA\Photrez"
       StrCpy $INSTDIR $0
     ${EndIf}
   ${EndIf}
@@ -99,6 +111,12 @@ FunctionEnd
 Section "Install"
   Call CheckPhotrezRunning
 
+  ${If} $INSTDIR == "$LOCALAPPDATA\Photrez"
+  ${OrIf} $INSTDIR == "$LOCALAPPDATA\Photrez\"
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   File "/oname=photrez.exe" "${BINARY_PATH}"
   File "${ROOT_DIR}\LICENSE"
@@ -106,6 +124,12 @@ Section "Install"
   File "${ROOT_DIR}\THIRD_PARTY.md"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; Remove legacy v0.1.0 top-level Start Menu shortcut and refresh any existing Desktop shortcut.
+  Delete "$SMPROGRAMS\Photrez.lnk"
+  ${If} ${FileExists} "$DESKTOP\Photrez.lnk"
+    CreateShortcut "$DESKTOP\Photrez.lnk" "$INSTDIR\photrez.exe" "" "$INSTDIR\photrez.exe" 0
+  ${EndIf}
 
   CreateDirectory "$SMPROGRAMS\Photrez"
   CreateShortcut "$SMPROGRAMS\Photrez\Photrez.lnk" "$INSTDIR\photrez.exe" "" "$INSTDIR\photrez.exe" 0

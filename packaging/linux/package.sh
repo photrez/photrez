@@ -16,6 +16,7 @@ if [ -z "${VERSION}" ]; then
   exit 1
 fi
 RPM_VERSION="${VERSION//-/\~}"
+DEB_VERSION="${VERSION//-/\~}"
 
 if [ ! -f "${BINARY_PATH}" ]; then
   echo "error: missing Photrez binary at ${BINARY_PATH}" >&2
@@ -93,7 +94,7 @@ INSTALLED_KB="$(du -sk "${DEB_ROOT}/usr" | awk '{print $1}')"
 
 cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
 Package: photrez
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: graphics
 Priority: optional
 Architecture: amd64

@@ -942,6 +942,7 @@ impl App {
         for path in paths.into_iter().take(cross_doc::MAX_DOCUMENTS) {
             if let Err(error) = self.open_startup_path(&path, cx) {
                 eprintln!("photrez: external document was not opened: {error}");
+                self.set_status_error(Some(error), cx);
             }
         }
     }

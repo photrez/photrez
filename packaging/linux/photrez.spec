@@ -26,6 +26,7 @@ cp -a %{photrez_stage}/* %{buildroot}/
 /usr/share/icons/hicolor/128x128/apps/photrez.png
 /usr/share/icons/hicolor/512x512/apps/photrez.png
 /usr/share/icons/hicolor/scalable/apps/photrez.svg
+%dir /usr/share/doc/photrez
 %doc /usr/share/doc/photrez/LICENSE
 %doc /usr/share/doc/photrez/NOTICE
 %doc /usr/share/doc/photrez/THIRD_PARTY.md
