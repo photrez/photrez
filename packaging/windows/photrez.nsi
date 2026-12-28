@@ -173,11 +173,11 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\Photrez.Project"
   DeleteRegKey HKCU "Software\Classes\Applications\photrez.exe"
   DeleteRegValue HKCU "Software\Classes\.ptz\OpenWithProgids" "Photrez.Project"
+  DeleteRegKey /ifempty HKCU "Software\Classes\.ptz\OpenWithProgids"
   ReadRegStr $0 HKCU "Software\Classes\.ptz" ""
   ${If} $0 == "Photrez.Project"
     DeleteRegValue HKCU "Software\Classes\.ptz" ""
     DeleteRegValue HKCU "Software\Classes\.ptz" "Content Type"
-    DeleteRegKey /ifempty HKCU "Software\Classes\.ptz\OpenWithProgids"
     DeleteRegKey /ifempty HKCU "Software\Classes\.ptz"
   ${EndIf}
 

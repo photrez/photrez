@@ -109,11 +109,6 @@ jobs:
 
       - uses: ./.github/actions/pinned-toolchain
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-release-dist
-          save-if: ${{ github.ref_type == 'tag' }}
-
       - name: Build release binary
         shell: pwsh
         run: cargo build --profile dist --locked -p photrez
@@ -153,11 +148,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/pinned-toolchain
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-release-dist
-          save-if: ${{ github.ref_type == 'tag' }}
 
       - name: Verify Apple Silicon runner
         run: |
@@ -199,11 +189,6 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libfontconfig1-dev libfreetype6-dev libvulkan-dev \
             dpkg-dev rpm desktop-file-utils shared-mime-info file
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-release-dist
-          save-if: ${{ github.ref_type == 'tag' }}
 
       - name: Build release binary
         run: cargo build --profile dist --locked -p photrez

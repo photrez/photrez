@@ -21,6 +21,7 @@ if [ ! -f "${BINARY_PATH}" ]; then
   echo "error: missing Photrez binary at ${BINARY_PATH}" >&2
   exit 1
 fi
+BINARY_PATH="$(cd "$(dirname "${BINARY_PATH}")" && pwd)/$(basename "${BINARY_PATH}")"
 
 for notice in LICENSE NOTICE THIRD_PARTY.md; do
   if [ ! -s "${ROOT_DIR}/${notice}" ]; then
@@ -37,6 +38,7 @@ echo "Shared library linkage for ${BINARY_PATH}:"
 ldd "${BINARY_PATH}"
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 WORK_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "${WORK_DIR}"
