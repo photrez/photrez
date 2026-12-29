@@ -78,7 +78,7 @@ ignore = [
     "RUSTSEC-2024-0436", # paste - via gpui-component / pulp / metal
     # Font and text shaping stack: pinned by the vector-graphics and font crates.
     "RUSTSEC-2026-0192", # ttf-parser - via fontdb / cosmic-text / resvg
-    # Unmaintained notice pulled in via rmcp 3.11.0 and schemars 1.2.x.
+    # Unmaintained notice pulled in via rmcp 3.17.1 and schemars 1.2.x.
     "RUSTSEC-2026-0543", # chrono - unmaintained, via rmcp / schemars
 ]
 

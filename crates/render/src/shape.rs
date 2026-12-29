@@ -173,12 +173,10 @@ fn gradient_shader(
             if gradient.radius <= 0.0 {
                 return Err(ShapeError::InvalidGradient);
             }
-            // The Gradient tool's `start` is the centre and `radius` is the
-            // outer edge. A coincident end makes tiny-skia build a true radial:
-            // a two-point conical gradient masks pixels when the radius is
-            // shorter than the start-to-end distance, so Pad stops leave gaps.
+            // Coincident centers with start_radius 0 build a true radial gradient without conical Pad gaps.
             RadialGradient::new(
                 start,
+                0.0,
                 start,
                 gradient.radius as f32 * scale,
                 stops,

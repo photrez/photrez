@@ -254,8 +254,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | http | 1.4.2 | MIT OR Apache-2.0 |
 | http-body | 1.0.1 | MIT |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 |
-| iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |
-| iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 |
 | icu_collections | 2.4.0 | Unicode-3.0 |
 | icu_locale_core | 2.4.0 | Unicode-3.0 |
 | icu_locale_fallback | 2.4.0 | Unicode-3.0 |
@@ -334,7 +332,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | memoffset | 0.9.1 | MIT |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| mio | 1.2.1 | MIT |
+| mio | 1.2.6 | MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | naga | 31.0.1 | MIT OR Apache-2.0 |
@@ -410,7 +408,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | piper | 0.2.5 | MIT OR Apache-2.0 |
 | pkg-config | 0.3.33 | MIT OR Apache-2.0 |
-| png | 0.17.16 | MIT OR Apache-2.0 |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polling | 3.11.0 | Apache-2.0 OR MIT |
 | pollster | 0.2.5 | Apache-2.0 OR MIT |
@@ -468,8 +465,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
 | resvg | 0.49.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
-| rmcp | 3.11.0 | Apache-2.0 |
-| rmcp-macros | 3.11.0 | Apache-2.0 |
+| rmcp | 3.17.1 | Apache-2.0 |
+| rmcp-macros | 3.17.1 | Apache-2.0 |
 | ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
@@ -553,14 +550,12 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | time | 0.3.53 | MIT OR Apache-2.0 |
 | time-core | 0.1.9 | MIT OR Apache-2.0 |
 | tiny-keccak | 2.0.2 | CC0-1.0 |
-| tiny-skia | 0.11.4 | BSD-3-Clause |
 | tiny-skia | 0.12.0 | BSD-3-Clause |
-| tiny-skia-path | 0.11.4 | BSD-3-Clause |
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinystr | 0.8.5 | Unicode-3.0 |
 | tinyvec | 1.12.0 | Zlib OR Apache-2.0 OR MIT |
 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib |
-| tokio | 1.54.2 | MIT |
+| tokio | 1.55.1 | MIT |
 | tokio-macros | 2.7.2 | MIT |
 | tokio-util | 0.7.18 | MIT |
 | toml | 0.8.23 | MIT OR Apache-2.0 |
@@ -599,7 +594,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT |
-| uuid | 1.29.3 | Apache-2.0 OR MIT |
+| uuid | 1.30.0 | Apache-2.0 OR MIT |
+| uuid-rng-internal | 1.30.0 | Apache-2.0 OR MIT |
 | version_check | 0.9.5 | MIT OR Apache-2.0 |
 | vswhom | 0.1.0 | MIT |
 | vswhom-sys | 0.1.3 | MIT |
@@ -722,7 +718,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
 | zgvariant | 2.0.0 | MIT |
 | zgvariant_derive | 2.0.0 | MIT |
-| zip | 9.9.0 | MIT |
+| zip | 9.10.1 | MIT |
 | zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.21 | MIT |
 | zocket | 0.2.3 | MIT |
