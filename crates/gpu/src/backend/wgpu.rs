@@ -296,7 +296,7 @@ impl GpuBackend {
         let uniform_stride = COMPOSITE_PARAMS_BYTES.next_multiple_of(alignment);
         let buffer_size = uniform_stride * u64::from(max_layers);
         if buffer_size > limits.max_buffer_size
-            || COMPOSITE_PARAMS_BYTES > u64::from(limits.max_uniform_buffer_binding_size)
+            || COMPOSITE_PARAMS_BYTES > limits.max_uniform_buffer_binding_size
         {
             return Err(GpuError::DeviceUnavailable);
         }
