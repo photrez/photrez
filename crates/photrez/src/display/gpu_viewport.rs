@@ -1712,7 +1712,7 @@ mod tests {
         use gpui_kit::{
             AppContext as _, ContentMask, DynamicTexture, DynamicTextureId,
             LAYER_TILE_TEXTURE_BASE, ParentElement as _, Render, Styled as _, canvas, div, fill,
-            point, px, rgb,
+            point, px, rgb, size,
         };
 
         struct DynamicTextureView {
