@@ -77,6 +77,9 @@ default-locale = "en"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSCursor"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+# Shared with gpui-fast-linux; exposes WgpuContext and WgpuDynamicTexture (+0 Cargo.lock packages).
+gpui_renderer_wgpu = { package = "gpui-fast-wgpu", version = "0.1.25", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # GDI capture for the Windows print adapter.
 # windows-sys 0.52 is already in this crate's lock via the gpui-kit dependency

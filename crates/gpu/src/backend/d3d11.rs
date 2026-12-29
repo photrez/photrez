@@ -37,6 +37,7 @@ use windows::core::{Interface, PCSTR};
 
 use crate::frame::{CropPreview, FrameSource, LayerDesc, Viewport};
 use crate::lod::{PRELOAD_LOD, mip_dim, select_lod};
+use crate::self_test::{CanaryFixture, canary_viewport, verify_canary_rgba};
 use crate::shader_asm::{Kernel, ShaderProfile, VERTEX_TARGET};
 use crate::shader_cache::ShaderCache;
 use crate::tile_pool::{Resident, TileKey, TilePool, indirection_map, pool_capacity};
@@ -59,6 +60,7 @@ pub enum GpuError {
     TextureTooLarge { width: u32, height: u32 },
     ShaderCompile(String),
     Direct3D { operation: &'static str, code: i32 },
+    SelfTestFailed(String),
     SimulatedFailure,
     NoTextureBudget,
 }
@@ -76,6 +78,9 @@ impl std::fmt::Display for GpuError {
             GpuError::ShaderCompile(message) => write!(f, "shader compile failed: {message}"),
             GpuError::Direct3D { operation, code } => {
                 write!(f, "{operation} failed with 0x{code:08X}")
+            }
+            GpuError::SelfTestFailed(message) => {
+                write!(f, "GPU startup self-test failed: {message}")
             }
             GpuError::SimulatedFailure => write!(f, "simulated GPU failure"),
             GpuError::NoTextureBudget => write!(f, "the tile pool has no free slice"),
@@ -266,7 +271,7 @@ impl GpuBackend {
         let (tiles, tiles_view) = create_tile_array(device, capacity)?;
         let (indirection, indirection_view) = create_indirection(device)?;
 
-        Ok(Self {
+        let mut backend = Self {
             device: device.clone(),
             context,
             generation,
@@ -293,7 +298,43 @@ impl GpuBackend {
             fail_after: crate::fail_after_from_env(),
             frames: 0,
             stats: FrameStats::default(),
-        })
+        };
+        backend.run_startup_self_test()?;
+        Ok(backend)
+    }
+
+    fn run_startup_self_test(&mut self) -> Result<(), GpuError> {
+        let fixture = CanaryFixture::new();
+        let expected = fixture.expected_rgba();
+        let saved_fail_after = self.fail_after.take();
+        let saved_budget = self.upload_budget;
+        self.upload_budget = Duration::MAX;
+
+        let result = (|| -> Result<(), GpuError> {
+            let presented = self.compose(&fixture, canary_viewport(), None)?;
+            let actual = read_texture(
+                &self.device,
+                &self.context,
+                &presented.texture,
+                presented.width,
+                presented.height,
+            )
+            .ok_or_else(|| GpuError::SelfTestFailed("canary readback failed".to_owned()))?;
+            verify_canary_rgba(&actual, &expected).map_err(GpuError::SelfTestFailed)
+        })();
+
+        // Reset transient state so the startup canary leaves zero residual counters or targets.
+        self.fail_after = saved_fail_after;
+        self.upload_budget = saved_budget;
+        self.frames = 0;
+        self.stats = FrameStats::default();
+        self.pool.reset();
+        self.indirection_hashes.clear();
+        self.last_resident.clear();
+        self.layer_dims.clear();
+        self.targets = None;
+        self.below = None;
+        result
     }
 
     pub fn generation(&self) -> u64 {
@@ -1388,7 +1429,6 @@ pub fn create_test_device() -> Option<ID3D11Device> {
 }
 
 /// Read a texture back as row-major RGBA8.
-#[cfg(any(test, feature = "test-support"))]
 fn read_texture(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,

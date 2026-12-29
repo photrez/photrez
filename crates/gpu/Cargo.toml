@@ -32,3 +32,12 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Strict feature subset of gpui-fast-wgpu's Linux wgpu edge (+0 Cargo.lock packages).
+wgpu = { version = "31.0.1", default-features = false, features = [
+  "std",
+  "vulkan",
+  "gles",
+  "wgsl",
+] }

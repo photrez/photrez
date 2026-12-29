@@ -1,4 +1,4 @@
-//! The platform backends. Only Windows has a native implementation.
+//! Platform GPU viewport backends.
 
 #[cfg(windows)]
 mod d3d11;
@@ -6,6 +6,13 @@ mod d3d11;
 pub use d3d11::create_test_device;
 #[cfg(windows)]
 pub use d3d11::{FrameStats, GpuBackend, GpuError, PresentedTexture};
+
+#[cfg(target_os = "linux")]
+mod wgpu;
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub use wgpu::create_test_device;
+#[cfg(target_os = "linux")]
+pub use wgpu::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 
 #[cfg(windows)]
 pub fn prewarm_shaders() {
@@ -15,7 +22,7 @@ pub fn prewarm_shaders() {
 #[cfg(not(windows))]
 pub fn prewarm_shaders() {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use unsupported::{FrameStats, GpuBackend, GpuError, PresentedTexture};

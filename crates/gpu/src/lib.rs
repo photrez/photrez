@@ -22,21 +22,33 @@ pub mod blend;
 pub mod frame;
 pub mod lod;
 pub mod mips;
+pub mod self_test;
 pub mod shader_asm;
 pub mod shader_cache;
+pub mod shader_wgsl;
 pub mod tile_pool;
 
 mod backend;
-// The reference compositor only backs the Windows D3D11 differential tests.
-#[cfg(all(test, windows))]
 mod reference;
 
 pub use adjustment::BasicAdjustment;
-#[cfg(all(feature = "test-support", windows))]
+#[cfg(all(feature = "test-support", any(windows, target_os = "linux")))]
 pub use backend::create_test_device;
 pub use backend::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 pub use blend::BlendMode;
 pub use frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
+
+/// Whether this OS has a native GPU viewport backend enabled by default.
+pub const PLATFORM_HAS_GPU_BACKEND: bool = cfg!(any(windows, target_os = "linux"));
+
+/// Human-readable renderer label shown in About when the GPU viewport is active.
+pub const BACKEND_NAME: &str = if cfg!(windows) {
+    "GPU (D3D11)"
+} else if cfg!(target_os = "linux") {
+    "GPU (wgpu)"
+} else {
+    "CPU tile renderer"
+};
 
 /// Environment variable that overrides the viewport renderer.
 pub const VIEWPORT_FLAG: &str = "PHOTREZ_GPU_VIEWPORT";
@@ -78,20 +90,23 @@ impl ViewportMode {
     }
 
     /// Resolve the mode: environment override (`0` CPU, `1` Auto), then the
-    /// stored setting, then the platform default (Auto on Windows, CPU
-    /// elsewhere).
-    pub fn resolve(env: Option<&str>, stored: Option<&str>, windows: bool) -> Self {
+    /// stored setting, then the platform default.
+    pub fn resolve(env: Option<&str>, stored: Option<&str>, platform_gpu_default: bool) -> Self {
         match env {
             Some("0") => return Self::Cpu,
             Some("1") => return Self::Auto,
             _ => {}
         }
-        Self::from_setting(stored).unwrap_or(if windows { Self::Auto } else { Self::Cpu })
+        Self::from_setting(stored).unwrap_or(if platform_gpu_default {
+            Self::Auto
+        } else {
+            Self::Cpu
+        })
     }
 }
 
 /// Compile the shader kernels into the disk cache off the UI thread. A no-op
-/// on platforms without a GPU backend.
+/// on platforms without a GPU shader cache.
 pub fn prewarm_shader_cache() {
     backend::prewarm_shaders();
 }
@@ -102,7 +117,7 @@ pub fn viewport_enabled() -> bool {
     ViewportMode::resolve(
         std::env::var(VIEWPORT_FLAG).ok().as_deref(),
         None,
-        cfg!(windows),
+        PLATFORM_HAS_GPU_BACKEND,
     )
     .enabled()
 }
@@ -118,6 +133,12 @@ pub mod native {
     pub use windows::Win32::Graphics::Direct3D11::{
         ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
     };
+}
+
+/// Native platform types the application needs to name at the seam.
+#[cfg(target_os = "linux")]
+pub mod native {
+    pub use wgpu;
 }
 
 #[cfg(test)]

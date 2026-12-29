@@ -126,8 +126,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
-            libfontconfig1-dev libfreetype6-dev libvulkan-dev mold
+            libfontconfig1-dev libfreetype6-dev libvulkan-dev \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgles2 libegl-mesa0 mold
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
 
       - name: Install mold-link (Windows)
         if: runner.os == 'Windows'

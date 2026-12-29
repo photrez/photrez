@@ -177,6 +177,11 @@ pub fn pool_capacity(feature_level_10_1: bool, dedicated_video_memory: u64) -> u
     }
 }
 
+/// Clamp a preferred pool slice count to a live device's texture-array layer limit.
+pub fn pool_capacity_for_limits(max_texture_array_layers: u32, preferred: u32) -> u32 {
+    preferred.clamp(1, max_texture_array_layers.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +263,13 @@ mod tests {
         assert_eq!(pool_capacity(true, 8 << 30), 512);
         assert_eq!(pool_capacity(false, 0), 512);
         assert_eq!(pool_capacity(false, 4 << 30), 1024);
+    }
+
+    #[test]
+    fn capacity_clamps_to_downlevel_array_layer_limits() {
+        assert_eq!(pool_capacity_for_limits(256, 1024), 256);
+        assert_eq!(pool_capacity_for_limits(256, 512), 256);
+        assert_eq!(pool_capacity_for_limits(2048, 512), 512);
+        assert_eq!(pool_capacity_for_limits(0, 512), 1);
     }
 }

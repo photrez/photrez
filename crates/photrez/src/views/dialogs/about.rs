@@ -89,7 +89,7 @@ pub(super) fn about_spec_values(gpu_healthy: bool) -> [&'static str; 4] {
     [
         "Rust (photrez-core)", // i18n-exempt: tech value, not in catalog
         if gpu_healthy {
-            "GPU (D3D11)" // i18n-exempt: tech value, not in catalog
+            photrez_gpu::BACKEND_NAME // i18n-exempt: tech value, not in catalog
         } else {
             "CPU tile renderer" // i18n-exempt: tech value, not in catalog
         },
