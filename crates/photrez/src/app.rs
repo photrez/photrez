@@ -626,6 +626,10 @@ impl App {
         }
         // Keep the last frame drawable while a background command owns the session.
         if self.document_job.is_some() {
+            if !self.gpu_viewport.can_reuse_cached_present() {
+                self.last_gpu_present = None;
+                return None;
+            }
             let active = self
                 .active_document
                 .as_ref()

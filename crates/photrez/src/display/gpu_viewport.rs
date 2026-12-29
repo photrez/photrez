@@ -9,8 +9,10 @@
 //! nodes, so it reads canonical tiles without aliasing the mutable document.
 
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Weak;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use gpui_kit::size;
 use gpui_kit::{Bounds, DevicePixels, Pixels, Size, Window};
 use photrez_core::document::content::{
@@ -25,17 +27,23 @@ use photrez_gpu::{
     ViewportMode,
 };
 
+use crate::services::gpu_sentinel::GpuSentinel;
+
 #[cfg(windows)]
 use gpui_kit::{DynamicTexture, GpuHandle};
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+use gpui_renderer_wgpu::{WgpuContext, WgpuDynamicTexture, wgpu_context};
+#[cfg(any(windows, target_os = "linux"))]
 use photrez_gpu::GpuBackend;
 
 /// One composed viewport texture handed to the paint pass.
 #[derive(Clone)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) struct GpuPresent {
     #[cfg(windows)]
     texture: DynamicTexture,
+    #[cfg(target_os = "linux")]
+    texture: Weak<WgpuDynamicTexture>,
     size: Size<DevicePixels>,
 }
 
@@ -43,7 +51,7 @@ impl GpuPresent {
     /// Paint the texture over the canvas element. The platform skips it
     /// cleanly when the device generation moved since it was composed.
     pub(crate) fn paint(&self, window: &mut Window, bounds: Bounds<Pixels>) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             // A resize between compose and paint leaves the texture sized for
             // the old bounds; ask for the frame that recomposes it.
@@ -55,9 +63,14 @@ impl GpuPresent {
             if current != self.size {
                 window.request_animation_frame();
             }
+            #[cfg(windows)]
             let _ = window.paint_dynamic_texture(bounds, self.texture);
+            #[cfg(target_os = "linux")]
+            if let Some(texture) = self.texture.upgrade() {
+                let _ = texture.paint(window, bounds);
+            }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (window, bounds);
     }
 }
@@ -65,10 +78,13 @@ impl GpuPresent {
 /// GPU viewport state for one window.
 pub(crate) struct GpuViewport {
     enabled: bool,
-    #[cfg(windows)]
+    sentinel: GpuSentinel,
+    #[cfg(any(windows, target_os = "linux"))]
     backend: Option<GpuBackend>,
     #[cfg(windows)]
     dynamic_texture: Option<DynamicTexture>,
+    #[cfg(target_os = "linux")]
+    dynamic_texture: Option<(Size<DevicePixels>, Arc<WgpuDynamicTexture>)>,
     failed: bool,
     last_frame_ok: bool,
     #[cfg(test)]
@@ -76,26 +92,39 @@ pub(crate) struct GpuViewport {
     uploads_deferred: bool,
     #[cfg(windows)]
     generation: Option<u64>,
+    #[cfg(target_os = "linux")]
+    wgpu_device: Option<Arc<photrez_gpu::native::wgpu::Device>>,
+    #[cfg(target_os = "linux")]
+    wgpu_generation: u64,
     /// The document the backend's resident fallbacks belong to.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     document_id: Option<String>,
     shape_text: ShapeTextCache,
 }
 
-#[cfg(windows)]
 impl Drop for GpuViewport {
     fn drop(&mut self) {
+        self.sentinel.disarm();
+        #[cfg(any(windows, target_os = "linux"))]
         self.release_dynamic_texture();
     }
 }
 
 impl GpuViewport {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(mode: ViewportMode) -> Self {
+        Self::with_sentinel(mode, GpuSentinel::disabled())
+    }
+
+    pub(crate) fn with_sentinel(mode: ViewportMode, sentinel: GpuSentinel) -> Self {
         let mut viewport = Self {
             enabled: false,
-            #[cfg(windows)]
+            sentinel,
+            #[cfg(any(windows, target_os = "linux"))]
             backend: None,
             #[cfg(windows)]
+            dynamic_texture: None,
+            #[cfg(target_os = "linux")]
             dynamic_texture: None,
             failed: false,
             last_frame_ok: false,
@@ -104,11 +133,15 @@ impl GpuViewport {
             uploads_deferred: false,
             #[cfg(windows)]
             generation: None,
-            #[cfg(windows)]
+            #[cfg(target_os = "linux")]
+            wgpu_device: None,
+            #[cfg(target_os = "linux")]
+            wgpu_generation: 0,
+            #[cfg(any(windows, target_os = "linux"))]
             document_id: None,
             shape_text: ShapeTextCache::new(),
         };
-        viewport.set_mode(mode);
+        viewport.apply_mode(mode, false);
         viewport
     }
 
@@ -119,18 +152,32 @@ impl GpuViewport {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn release_dynamic_texture(&mut self) {
+        self.dynamic_texture = None;
+    }
+
     /// Switch renderer live from Settings. Auto enables the path and warms the
     /// shader cache; CPU drops the GPU health and backend so the next frame
-    /// paints the CPU canvas. Non-Windows stays CPU-only.
+    /// paints the CPU canvas.
     pub(crate) fn set_mode(&mut self, mode: ViewportMode) {
-        let enabled = mode.enabled() && cfg!(windows);
+        self.apply_mode(mode, true);
+    }
+
+    fn apply_mode(&mut self, mode: ViewportMode, manual_switch: bool) {
+        let enabled = mode.enabled() && photrez_gpu::PLATFORM_HAS_GPU_BACKEND;
         self.enabled = enabled;
-        // A live switch is an explicit retry: a previous refusal must not keep
-        // the freshly chosen path off.
         self.failed = false;
         self.last_frame_ok = false;
         self.uploads_deferred = false;
-        #[cfg(windows)]
+        if enabled {
+            if manual_switch {
+                self.sentinel.reset_for_manual_retry();
+            }
+        } else {
+            self.sentinel.disarm();
+        }
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.backend = None;
             self.release_dynamic_texture();
@@ -200,14 +247,14 @@ impl GpuViewport {
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
         self.shape_text.evict_document(doc_id);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(backend) = &mut self.backend {
             backend.clear_resident_fallbacks();
         }
     }
 
     /// Bind resident fallbacks to the active document; a switch forgets them.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn set_document(&mut self, document_id: &str) {
         if self.document_id.as_deref() == Some(document_id) {
             return;
@@ -218,8 +265,8 @@ impl GpuViewport {
         }
     }
 
-    /// Non-Windows has no GPU backend to rebind.
-    #[cfg(not(windows))]
+    /// Platforms without a GPU backend have no resident fallbacks to rebind.
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) fn set_document(&mut self, _document_id: &str) {}
 
     /// Bytes held by the shape and text bitmap cache.
@@ -284,6 +331,24 @@ impl GpuViewport {
         }
     }
 
+    /// Whether a cached GPU present still belongs to the active GPU context.
+    pub(crate) fn can_reuse_cached_present(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(context) = wgpu_context() else {
+                self.backend = None;
+                self.release_dynamic_texture();
+                self.wgpu_device = None;
+                return false;
+            };
+            self.sync_wgpu_context(&context) && self.dynamic_texture.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
     /// Compose the frame, or refuse it and leave the CPU path in charge.
     #[cfg(windows)]
     pub(crate) fn present(
@@ -305,6 +370,7 @@ impl GpuViewport {
             return None;
         }
         let frame = frame?;
+        self.sentinel.arm_probe();
         if self.backend.is_none() {
             let native = device
                 .native
@@ -312,6 +378,7 @@ impl GpuViewport {
             match GpuBackend::new(native, device.generation) {
                 Ok(backend) => self.backend = Some(backend),
                 Err(_) => {
+                    self.sentinel.disarm();
                     self.failed = true;
                     return None;
                 }
@@ -347,12 +414,14 @@ impl GpuViewport {
                         let Ok(created) =
                             window.create_gpu_dynamic_texture(tex_size, handle, generation)
                         else {
+                            self.sentinel.disarm();
                             return None;
                         };
                         self.dynamic_texture = Some(created);
                         created
                     }
                 };
+                self.sentinel.mark_present_ok();
                 self.last_frame_ok = true;
                 self.uploads_deferred = uploads_deferred;
                 Some(GpuPresent {
@@ -361,14 +430,145 @@ impl GpuViewport {
                 })
             }
             Err(error) => {
+                self.sentinel.disarm();
                 self.record_compose_error(&error);
                 None
             }
         }
     }
 
+    /// Observe device loss or replacement on Linux `wgpu`.
+    #[cfg(target_os = "linux")]
+    fn sync_wgpu_context(&mut self, context: &WgpuContext) -> bool {
+        if context.device_lost() {
+            self.backend = None;
+            self.release_dynamic_texture();
+            self.wgpu_device = None;
+            self.failed = false;
+            self.sentinel.disarm();
+            return false;
+        }
+        let same_device = self
+            .wgpu_device
+            .as_ref()
+            .is_some_and(|existing| Arc::ptr_eq(existing, &context.device));
+        if !same_device {
+            self.backend = None;
+            self.release_dynamic_texture();
+            self.failed = false;
+            self.wgpu_generation = self.wgpu_generation.wrapping_add(1);
+            self.wgpu_device = Some(Arc::clone(&context.device));
+        }
+        true
+    }
+
+    /// Compose the frame on Linux `wgpu`, or refuse it and leave the CPU path in charge.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn present(
+        &mut self,
+        window: &mut Window,
+        frame: Option<&GpuDocumentFrame>,
+        viewport: Viewport,
+        active_layer: Option<usize>,
+        crop: CropPreview,
+    ) -> Option<GpuPresent> {
+        self.last_frame_ok = false;
+        self.uploads_deferred = false;
+        if !self.enabled {
+            return None;
+        }
+        let context = wgpu_context()?;
+        if !self.sync_wgpu_context(&context) || self.failed {
+            return None;
+        }
+        let frame = frame?;
+        self.sentinel.arm_probe();
+        if self.backend.is_none() {
+            match GpuBackend::new(
+                Arc::clone(&context.device),
+                Arc::clone(&context.queue),
+                self.wgpu_generation,
+            ) {
+                Ok(backend) => self.backend = Some(backend),
+                Err(_) => {
+                    self.sentinel.disarm();
+                    self.failed = true;
+                    return None;
+                }
+            }
+        }
+        let max_dim = self.backend.as_ref()?.max_texture_dim();
+        if viewport.texture_width == 0
+            || viewport.texture_height == 0
+            || viewport.texture_width > max_dim
+            || viewport.texture_height > max_dim
+        {
+            self.sentinel.disarm();
+            self.record_compose_error(&photrez_gpu::GpuError::TextureTooLarge {
+                width: viewport.texture_width,
+                height: viewport.texture_height,
+            });
+            return None;
+        }
+        let tex_size = size(
+            DevicePixels(viewport.texture_width as i32),
+            DevicePixels(viewport.texture_height as i32),
+        );
+        let dynamic_texture = match &self.dynamic_texture {
+            Some((existing_size, existing)) if *existing_size == tex_size => Arc::clone(existing),
+            _ => {
+                self.release_dynamic_texture();
+                let Ok(created) = context.create_dynamic_texture(tex_size) else {
+                    self.sentinel.disarm();
+                    self.failed = true;
+                    self.backend = None;
+                    return None;
+                };
+                let created = Arc::new(created);
+                self.dynamic_texture = Some((tex_size, Arc::clone(&created)));
+                created
+            }
+        };
+        let target_format = context.color_texture_format();
+        let backend = self.backend.as_mut()?;
+        backend.set_crop_preview(crop);
+        let mut compose_error: Option<photrez_gpu::GpuError> = None;
+        let render_result = dynamic_texture.render(window, |view| {
+            if let Err(error) =
+                backend.compose_into(frame, viewport, active_layer, view, target_format)
+            {
+                compose_error = Some(error);
+                return Err(std::io::Error::other("gpu viewport compose failed").into());
+            }
+            Ok(())
+        });
+        let uploads_deferred = backend.stats().uploads_deferred;
+        match render_result {
+            Ok(()) => {
+                self.sentinel.mark_present_ok();
+                self.last_frame_ok = true;
+                self.uploads_deferred = uploads_deferred;
+                Some(GpuPresent {
+                    texture: Arc::downgrade(&dynamic_texture),
+                    size: tex_size,
+                })
+            }
+            Err(_) => {
+                self.sentinel.disarm();
+                if let Some(error) = compose_error {
+                    self.record_compose_error(&error);
+                } else {
+                    self.failed = true;
+                    self.backend = None;
+                    self.release_dynamic_texture();
+                }
+                None
+            }
+        }
+    }
+
     /// A per-document limit is retried; only a device failure retires the path.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn record_compose_error(&mut self, error: &photrez_gpu::GpuError) {
         if matches!(
             error,
@@ -383,8 +583,8 @@ impl GpuViewport {
         self.release_dynamic_texture();
     }
 
-    /// The GPU viewport is Windows-only until the other backends land.
-    #[cfg(not(windows))]
+    /// Platforms without a GPU viewport backend stay on the CPU path.
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) fn present(
         &mut self,
         _window: &mut Window,
@@ -1033,7 +1233,7 @@ mod tests {
         assert!(viewport.enabled, "a refusal is not a permanent failure");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_resource_limit_refusal_keeps_the_gpu_path_alive() {
         let mut viewport = GpuViewport::new(ViewportMode::Auto);
@@ -1054,6 +1254,9 @@ mod tests {
         }
         viewport.record_compose_error(&photrez_gpu::GpuError::SimulatedFailure);
         assert!(viewport.failed, "a device failure retires the GPU path");
+        viewport.failed = false;
+        viewport.record_compose_error(&photrez_gpu::GpuError::SelfTestFailed("mismatch".into()));
+        assert!(viewport.failed, "a self-test failure retires the GPU path");
     }
 
     #[cfg(windows)]
@@ -1081,8 +1284,8 @@ mod tests {
         viewport.set_mode(ViewportMode::Auto);
         assert_eq!(
             viewport.enabled(),
-            cfg!(windows),
-            "non-Windows stays CPU-only"
+            photrez_gpu::PLATFORM_HAS_GPU_BACKEND,
+            "platforms without a GPU backend stay CPU-only"
         );
     }
 
@@ -1596,13 +1799,26 @@ mod tests {
         assert!(!pixel_within_parity([0, 0, 0, 100], [0, 0, 0, 102]));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn a_mixed_frame_composites_on_direct3d_within_parity_of_the_cpu_compositor() {
-        let Some(device) = photrez_gpu::create_test_device() else {
-            panic!("no Direct3D device from hardware or WARP");
+    fn a_mixed_frame_composites_on_gpu_within_parity_of_the_cpu_compositor() {
+        #[cfg(windows)]
+        let mut backend = {
+            let Some(device) = photrez_gpu::create_test_device() else {
+                panic!("no Direct3D device from hardware or WARP");
+            };
+            photrez_gpu::GpuBackend::new(&device, 1).expect("gpu backend")
         };
-        let mut backend = photrez_gpu::GpuBackend::new(&device, 1).expect("gpu backend");
+        #[cfg(target_os = "linux")]
+        let mut backend = {
+            let Some((device, queue)) = photrez_gpu::create_test_device() else {
+                if std::env::var("CI").is_ok() {
+                    panic!("no wgpu device available in CI");
+                }
+                return;
+            };
+            photrez_gpu::GpuBackend::new(device, queue, 1).expect("gpu backend")
+        };
         backend.set_upload_budget(std::time::Duration::MAX);
 
         let shape = shape_params();

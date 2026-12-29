@@ -25,7 +25,7 @@ fn about_strings_are_ascii_and_the_version_is_the_crates() {
     let cpu = about::about_spec_values(false);
     let gpu = about::about_spec_values(true);
     assert_eq!(cpu[1], "CPU tile renderer");
-    assert_eq!(gpu[1], "GPU (D3D11)");
+    assert_eq!(gpu[1], photrez_gpu::BACKEND_NAME);
     for text in [ABOUT_LINK_GITHUB, ABOUT_LINK_WEBSITE] {
         assert!(!text.is_empty());
         assert!(text.is_ascii(), "`{text}` left the Latin subset");
@@ -42,10 +42,6 @@ fn about_strings_are_ascii_and_the_version_is_the_crates() {
 /// row, which is exactly [`color::BORDER`]. Fills are not affected by that
 /// rule, so the accent/10 fill does paint. The 1px border is present in both
 /// states, so this pins colour only - toggling the lock cannot reflow the pill.
-/// RED proof: hand `resize_pill_colours` the values this function had before
-/// the correction (an accent/40 edge when locked, a transparent edge when not)
-/// and the locked edge, the unlocked edge and the unlocked fill assertions all
-/// fail by name.
 #[test]
 fn resize_pill_colours_are_the_pinned_tiers() {
     let locked = resize_pill_colours(true);
@@ -74,10 +70,6 @@ fn resize_pill_colours_are_the_pinned_tiers() {
 /// accent/10. The measured About capture shows rgb(51,51,51) on the pill's
 /// border rows over an accent wash, which is what separates a measured edge
 /// from a reading of the rule.
-///
-/// RED proof: hand [`about_pill_colours`] the accent/40 edge it carried before
-/// this correction and the edge assertion fails by name while the fill and
-/// text assertions stay green.
 #[test]
 fn about_pill_edge_is_the_global_grey() {
     let (edge, fill, text) = about::about_pill_colours();

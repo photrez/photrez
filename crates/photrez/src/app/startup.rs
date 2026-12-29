@@ -153,13 +153,18 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::empty();
-        let gpu_mode = photrez_gpu::ViewportMode::resolve(
+        #[cfg(not(test))]
+        let gpu_sentinel = services::gpu_sentinel::GpuSentinel::new(cache_root.clone());
+        #[cfg(test)]
+        let gpu_sentinel = services::gpu_sentinel::GpuSentinel::disabled();
+        let gpu_mode = services::gpu_sentinel::resolve_startup_gpu_mode(
             std::env::var(photrez_gpu::VIEWPORT_FLAG).ok().as_deref(),
             settings
                 .as_ref()
                 .and_then(|store| store.read(photrez_gpu::SETTINGS_KEY))
                 .as_deref(),
-            cfg!(windows),
+            photrez_gpu::PLATFORM_HAS_GPU_BACKEND,
+            &gpu_sentinel,
         );
         let memory_limit_mb = settings
             .as_ref()
@@ -701,7 +706,10 @@ impl App {
             paint_as_is_adjustments: std::collections::HashSet::new(),
             picker_focus: cx.focus_handle(),
             active_document: None,
-            gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(gpu_mode),
+            gpu_viewport: crate::display::gpu_viewport::GpuViewport::with_sentinel(
+                gpu_mode,
+                gpu_sentinel,
+            ),
             document_tabs: Vec::new(),
             tab_cameras: HashMap::new(),
             layer_thumbs: Vec::new(),
