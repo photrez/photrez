@@ -191,10 +191,14 @@ fn run_full_differential_suite(kind: TestBackendKind) {
         backend.max_layers(),
     );
 
-    if matches!(kind, TestBackendKind::GlesDownlevel) {
-        assert_eq!(backend.capacity(), 256);
-        assert_eq!(backend.max_texture_dim(), 2048);
-        assert_eq!(backend.max_layers(), 256);
+    match kind {
+        TestBackendKind::Vulkan => assert_eq!(info.backend, wgpu::Backend::Vulkan),
+        TestBackendKind::GlesDownlevel => {
+            assert_eq!(info.backend, wgpu::Backend::Gl);
+            assert_eq!(backend.capacity(), 256);
+            assert_eq!(backend.max_texture_dim(), 2048);
+            assert_eq!(backend.max_layers(), 256);
+        }
     }
 
     // 1. Asymmetric Y-orientation corner markers (catches any vertical/horizontal flip).
@@ -389,10 +393,14 @@ fn failure_injection_and_limit_refusals_return_typed_errors() {
         Err(GpuError::TooManyLayers { .. })
     ));
 
-    backend.set_simulated_fail_after(Some(1));
-    assert!(backend.compose(&frame, frame.viewport, None).is_ok());
+    // Use a fresh backend so prior refusal calls do not advance the frame counter.
+    let Some((_info, mut fail_backend)) = backend_for(TestBackendKind::Vulkan) else {
+        return;
+    };
+    fail_backend.set_simulated_fail_after(Some(1));
+    assert!(fail_backend.compose(&frame, frame.viewport, None).is_ok());
     assert!(matches!(
-        backend.compose(&frame, frame.viewport, None),
+        fail_backend.compose(&frame, frame.viewport, None),
         Err(GpuError::SimulatedFailure)
     ));
 }

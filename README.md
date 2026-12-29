@@ -40,7 +40,7 @@
 
 Photrez is a local-first image editor written in Rust. GPUI draws the window, menus, canvas and panels. The `photrez-core` engine owns the document, pixels and history. The two parts share one process, so the UI projects core state and never becomes a second document authority.
 
-It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP), saves `.ptz` projects or flat images, and exports PNG, JPEG or WebP files. Photrez ships in 15 UI languages and runs with Direct3D 11 GPU viewport acceleration on Windows (with automatic CPU fallback) and exact CPU compositing on macOS and Linux.
+It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP), saves `.ptz` projects or flat images, and exports PNG, JPEG or WebP files. Photrez ships in 15 UI languages and runs with GPU viewport acceleration on Windows (Direct3D 11) and Linux (`wgpu` Vulkan and OpenGL/GLES 3.0, guarded by a startup self-test and crash sentinel with automatic CPU fallback), and exact CPU compositing on macOS.
 
 ## Features
 
@@ -49,7 +49,7 @@ It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP)
     <td width="50%" valign="top">
       <h3>One native process</h3>
       <p>GPUI draws the window and the Rust core owns the document. Sparse 256 px copy-on-write tiles and lazy mipmaps keep memory bounded with no embedded browser, JavaScript runtime or IPC bridge.</p>
-      <p>Windows defaults to a Direct3D 11 GPU viewport with automatic CPU fallback and a live <code>CPU Only</code> toggle; macOS and Linux use exact CPU compositing.</p>
+      <p>Windows (Direct3D 11) and Linux (<code>wgpu</code> Vulkan / OpenGL ES 3.0, guarded by a startup self-test and crash sentinel) default to <code>Auto (GPU)</code> with automatic CPU fallback and a live <code>CPU Only</code> toggle; macOS uses exact CPU compositing.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Layers and history</h3>
@@ -192,7 +192,7 @@ cargo build -p photrez-agent
 | --- | --- | --- | --- |
 | Windows 10/11 (x64) | Supported | Native print dialog, live preview and `Print Settings...` | Primary development platform. Defaults to Direct3D 11 `Auto (GPU)` viewport with automatic CPU fallback and a `CPU Only` toggle in `Settings -> Performance`. |
 | macOS 12+ (Apple silicon) | Supported | Typed unsupported-platform error | Exact CPU compositing; primary shortcuts bind `Cmd`. |
-| Linux (X11 or Wayland, x64) | Supported | Typed unsupported-platform error | Exact CPU compositing. Needs fontconfig, FreeType and a Vulkan or OpenGL driver. |
+| Linux (X11 or Wayland, x64) | Supported | Typed unsupported-platform error | Defaults to `wgpu` `Auto (GPU)` (Vulkan and OpenGL/GLES 3.0, guarded by a startup self-test and crash sentinel with automatic CPU fallback and a live `CPU Only` toggle; physical Linux GPU testing is pending). Needs fontconfig, FreeType and a Vulkan or OpenGL driver. |
 
 Installers and portable archives are unsigned (ad-hoc signed on macOS). Verify `SHA256SUMS` or GitHub Build Provenance before running.
 
@@ -206,7 +206,7 @@ Installers and portable archives are unsigned (ad-hoc signed on macOS). Verify `
 | `crates/raster` | Pixel buffers, tiles, copy-on-write state and brush geometry |
 | `crates/format` | `.ptz` envelope, reader, writer and image codecs |
 | `crates/render` | CPU compositing, shape rasterization and text rasterization |
-| `crates/gpu` | Windows Direct3D 11 tiled GPU viewport backend and shaders |
+| `crates/gpu` | Windows Direct3D 11 and Linux `wgpu` tiled GPU viewport backends, shaders and startup self-test |
 | `crates/storage` | Headless document loading and saving, file boundary and archive limits |
 | `crates/agent` | Headless document operations, MCP server and live CLI |
 | `crates/xtask` | Repository tasks and version reporting |

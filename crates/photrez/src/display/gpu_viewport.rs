@@ -331,6 +331,24 @@ impl GpuViewport {
         }
     }
 
+    /// Whether a cached GPU present still belongs to the active GPU context.
+    pub(crate) fn can_reuse_cached_present(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(context) = wgpu_context() else {
+                self.backend = None;
+                self.release_dynamic_texture();
+                self.wgpu_device = None;
+                return false;
+            };
+            self.sync_wgpu_context(&context) && self.dynamic_texture.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
     /// Compose the frame, or refuse it and leave the CPU path in charge.
     #[cfg(windows)]
     pub(crate) fn present(

@@ -760,6 +760,10 @@ impl GpuBackend {
         self.prune_last_resident();
 
         if let Some(error) = draw_error {
+            // Invalidate any below-layer cache key recorded for an unsubmitted copy.
+            if let Some(cache) = &mut self.below {
+                cache.key = None;
+            }
             return Err(error);
         }
         Ok((read, frame_encoder))

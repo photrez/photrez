@@ -102,31 +102,34 @@ impl GpuSentinel {
     /// Clear `gpu-probe.lock` after the first GPU frame presents cleanly.
     #[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
     pub(crate) fn mark_present_ok(&mut self) {
-        if self.armed {
-            self.remove_lock();
+        if !self.armed || self.remove_lock() {
             self.armed = false;
+            self.verified_this_session = true;
         }
-        self.verified_this_session = true;
     }
 
     /// Remove `gpu-probe.lock` on graceful refusal, mode switch to CPU, or clean shutdown.
     pub(crate) fn disarm(&mut self) {
-        if self.armed {
-            self.remove_lock();
+        if self.armed && self.remove_lock() {
             self.armed = false;
         }
     }
 
     /// Clear any previous tripped sentinel when the user explicitly selects Auto (GPU).
     pub(crate) fn reset_for_manual_retry(&mut self) {
-        self.remove_lock();
-        self.armed = false;
-        self.verified_this_session = false;
+        if self.remove_lock() {
+            self.armed = false;
+            self.verified_this_session = false;
+        }
     }
 
-    fn remove_lock(&self) {
-        if let Some(path) = self.lock_path() {
-            let _ = std::fs::remove_file(path);
+    fn remove_lock(&self) -> bool {
+        let Some(path) = self.lock_path() else {
+            return true;
+        };
+        match std::fs::remove_file(path) {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         }
     }
 }
