@@ -27,14 +27,6 @@ impl FileDropSurface {
     }
 }
 
-impl IntoElement for FileDropSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for FileDropSurface {
     type RequestLayoutState = ();
     type PrepaintState = ();

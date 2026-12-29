@@ -1,10 +1,11 @@
-# gpui-fast 0.1.13 plus `App::set_pointer_hidden` and the external texture
-# presentation seam (`PlatformWindow::gpu_device`, `Window::paint_external_texture`)
-# from photrez/gpui-fast, until crates.io publishes the API.
+# gpui-fast 0.1.25 plus `App::set_pointer_hidden`, Linux pointer hold,
+# `PlatformWindow::gpu_device`, and external GPU dynamic texture binding
+# from photrez/gpui-fast.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "a1a2f45766a94be9168c585683b02be467d2cd67" }
-gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "a1a2f45766a94be9168c585683b02be467d2cd67", package = "gpui-fast-linux" }
-gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "a1a2f45766a94be9168c585683b02be467d2cd67", package = "gpui-fast-windows" }
+gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a" }
+gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-linux" }
+gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-windows" }
+gpui-fast-d3d11 = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-d3d11" }
 
 [workspace]
 resolver = "2"
@@ -20,7 +21,7 @@ zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate
 cap-std = "4.0.3"
 
 [workspace.package]
-rust-version = "1.98.1"
+rust-version = "1.100.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/photrez/photrez"

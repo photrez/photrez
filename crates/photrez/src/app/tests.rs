@@ -67,12 +67,12 @@ fn open_argument_composes_local_approval_loader_and_canvas(cx: &mut gpui_kit::Te
     });
 
     let settings_for_app = settings.clone();
-    let (window, content) = cx.update(|cx| {
+    let open_task = cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
             size: size(px(1366.), px(820.)),
         };
-        let (window, content) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -82,9 +82,10 @@ fn open_argument_composes_local_approval_loader_and_canvas(cx: &mut gpui_kit::Te
                 cx.new(|cx| App::new(window, Some(settings_for_app), Some(open_path), cx))
             },
         )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("base root"), content)
     });
+    cx.run_until_parked();
+    let (window, content) = gpui_kit::block_on(open_task).expect("open test window");
+    let window = window.downcast::<Root>().expect("base root");
 
     let approved = |path: &Path| {
         let paths: Vec<String> = serde_json::from_slice(
@@ -170,12 +171,12 @@ fn startup_positional_opens_project_and_raster_with_source_and_recents(
     });
 
     let open_paths = startup_args.open_paths;
-    let (window, content) = cx.update(|cx| {
+    let open_task = cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
             size: size(px(1366.), px(820.)),
         };
-        let (window, content) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -187,9 +188,10 @@ fn startup_positional_opens_project_and_raster_with_source_and_recents(
                 })
             },
         )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("base root"), content)
     });
+    cx.run_until_parked();
+    let (window, content) = gpui_kit::block_on(open_task).expect("open test window");
+    let window = window.downcast::<Root>().expect("base root");
 
     cx.update_window(window.into(), |_, _window, cx| {
         content.update(cx, |app, _cx| {
@@ -273,7 +275,7 @@ pub(super) fn open_test_window(
     build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<App>) -> App,
 ) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<App>) {
     use gpui_kit::base::Root;
-    use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AppContext, px, size};
 
     cx.update(|cx| {
         crate::init_gpui_host(cx, None);
@@ -282,22 +284,13 @@ pub(super) fn open_test_window(
         crate::views::title_bar::init(&cx.svg_renderer());
         load_fonts(cx);
     });
-    cx.update(|cx| {
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(px(width), px(820.)),
-        };
-        let (window, content) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| cx.new(|cx| build(window, cx)),
-        )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("base root"), content)
-    })
+    let mut content = None;
+    let window = cx.open_window(size(px(width), px(820.)), |window, cx| {
+        let view = cx.new(|cx| build(window, cx));
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, content.expect("open test window ran builder"))
 }
 
 /// Mount an app whose startup recovery reads a cache the test owns, so the

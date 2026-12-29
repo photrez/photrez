@@ -57,14 +57,6 @@ impl BarSliderSurface {
     }
 }
 
-impl IntoElement for BarSliderSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for BarSliderSurface {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;

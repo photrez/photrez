@@ -82,13 +82,6 @@ impl PreviewDragSurface {
     }
 }
 
-impl IntoElement for PreviewDragSurface {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PreviewDragSurface {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;

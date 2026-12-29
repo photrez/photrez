@@ -364,7 +364,7 @@ pub fn run() {
                 // size rather than the whole display. A saved geometry still
                 // wins, so a window the user resized last session is restored.
                 WindowBounds::Maximized(
-                    WindowBounds::centered(size(px(CLIENT_W), px(CLIENT_H)), cx).get_bounds(),
+                    WindowBounds::centered(None, size(px(CLIENT_W), px(CLIENT_H)), cx).get_bounds(),
                 ),
                 None,
             ),
@@ -390,9 +390,7 @@ pub fn run() {
             ..Default::default()
         };
 
-        #[allow(clippy::expect_used)]
-        // startup cannot proceed without a window; the message is the diagnostic
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             #[cfg(not(test))]
             app::window_icon::apply_main_window_icon();
             if let Ok(mut guard) = open_url_sink.try_borrow_mut()
@@ -420,8 +418,13 @@ pub fn run() {
             #[cfg(feature = "agent-bridge")]
             start_bridge_after_recovery(&app, cx, agent_bridge::start);
             app
+        });
+        cx.spawn(async move |_| {
+            #[allow(clippy::expect_used)]
+            // startup cannot proceed without a window; the message is the diagnostic
+            open_task.await.expect("failed to open window");
         })
-        .expect("failed to open window");
+        .detach();
     });
 }
 

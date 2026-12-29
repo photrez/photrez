@@ -163,10 +163,10 @@ pub fn run() {
         let closure_fixture = fixture_path.clone();
         let settings_path = sandbox.root.join("settings.json");
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(1366.), px(820.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1366.), px(820.)), cx)),
             ..Default::default()
         };
-        let (window_handle, app) = match gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 let mut app = App::new_sandboxed(
                     window,
@@ -182,34 +182,35 @@ pub fn run() {
                 }
                 app
             })
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                sandbox.cleanup();
-                emit(
-                    failure_json(format!("cannot open native window: {error:?}")),
-                    2,
-                );
-            }
-        };
-        if let Some(error) = startup_error.borrow_mut().take() {
-            sandbox.cleanup();
-            emit(failure_json(format!("fixture load failed: {error}")), 2);
-        }
-        let Some(window) = window_handle.downcast::<gpui_kit::base::Root>() else {
-            sandbox.cleanup();
-            emit(failure_json("cannot downcast native window root".into()), 2);
-        };
-        let runner = Runner {
-            config,
-            fixture_label,
-            window,
-            window_identity: window_handle,
-            app: app.downgrade(),
-            sandbox,
-            drag_ordinal: Cell::new(0),
-        };
+        });
         cx.spawn(async move |async_cx: &mut gpui_kit::AsyncApp| {
+            let (window_handle, app) = match open_task.await {
+                Ok(result) => result,
+                Err(error) => {
+                    sandbox.cleanup();
+                    emit(
+                        failure_json(format!("cannot open native window: {error:?}")),
+                        2,
+                    );
+                }
+            };
+            if let Some(error) = startup_error.borrow_mut().take() {
+                sandbox.cleanup();
+                emit(failure_json(format!("fixture load failed: {error}")), 2);
+            }
+            let Some(window) = window_handle.downcast::<gpui_kit::base::Root>() else {
+                sandbox.cleanup();
+                emit(failure_json("cannot downcast native window root".into()), 2);
+            };
+            let runner = Runner {
+                config,
+                fixture_label,
+                window,
+                window_identity: window_handle,
+                app: app.downgrade(),
+                sandbox,
+                drag_ordinal: Cell::new(0),
+            };
             runner.run(async_cx).await;
         })
         .detach();

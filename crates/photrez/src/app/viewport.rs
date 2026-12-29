@@ -407,6 +407,10 @@ impl App {
         let (delta_x, delta_y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
             ScrollDelta::Lines(delta) => (delta.x * WHEEL_LINE_PX, delta.y * WHEEL_LINE_PX),
+            ScrollDelta::Pages(delta) => (
+                delta.x * f32::from(bounds.size.width),
+                delta.y * f32::from(bounds.size.height),
+            ),
         };
         let Some(mut camera) = self.effective_camera() else {
             return;

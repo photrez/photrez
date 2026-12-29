@@ -25,12 +25,15 @@ workspace = true
 
 [dependencies]
 getrandom = { version = "0.4", optional = true }
-# Exact pin (`=0.9.0`): which GPUI API this builds against must be
-# readable from the manifest alone. The profiler feature belongs to the
-# measurement crate (`photrez-bench`), not the application.
-gpui-kit = { version = "=0.9.0", features = ["gpui-fast"] }
+# Exact pin (`=1.2.0`) with `default-features = false` so only `gpui-fast` is built
+# (preserving Linux Wayland via `gpui-fast-platform` plus X11 via `x11`).
+gpui-kit = { version = "=1.2.0", default-features = false, features = [
+  "gpui-fast",
+  "component",
+  "x11",
+] }
 # Same pin as gpui-kit so `rust_i18n::extend!(gpui_component)` merges catalogs.
-gpui-component = { version = "=0.9.0", default-features = false, features = [
+gpui-component = { version = "=1.2.0", default-features = false, features = [
   "gpui-fast",
 ] }
 photrez-core = { path = "../core" }
@@ -107,11 +110,13 @@ photrez-storage = { path = "../storage", features = ["test-hooks"] }
 # `add_fonts`. Already present in this crate's lock via the gpui-kit dependency
 # tree; the direct edge fetches no new package.
 ttf-parser = "0.25"
-# Mounted UI wiring tests use gpui-kit's test harness. gpui-fast 0.1.9
-# exact-pins two transitive versions (cocoa 0.26.0, unicode-properties
-# 0.1.3); Cargo.lock holds those pins. Re-run the test build after any
-# dependency update that moves them.
-gpui-kit = { version = "=0.9.0", features = ["test-support"] }
+# Mounted UI wiring tests use gpui-kit's test harness on the same gpui-fast backend.
+gpui-kit = { version = "=1.2.0", default-features = false, features = [
+  "gpui-fast",
+  "component",
+  "x11",
+  "test-support",
+] }
 # Crop-preview tests release a frame through a one-shot channel; 0.3.34 is
 # already in the lock via the gpui-kit tree.
 futures = "0.3"

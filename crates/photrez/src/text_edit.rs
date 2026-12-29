@@ -688,14 +688,6 @@ struct InlineTextPrepaint {
     text_origin_x: f32,
 }
 
-impl IntoElement for InlineTextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for InlineTextElement {
     type RequestLayoutState = ();
     type PrepaintState = InlineTextPrepaint;

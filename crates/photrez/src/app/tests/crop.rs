@@ -3715,7 +3715,15 @@ fn crop_shield_clip_is_limited_to_the_canvas_viewport(cx: &mut gpui_kit::TestApp
             let shield = scene
                 .paths
                 .iter()
-                .find(|path| path.color == expected_color)
+                .find_map(|path| {
+                    let mut paints = Vec::new();
+                    let mut curves = Vec::new();
+                    let mut tiles = Vec::new();
+                    path.append_to(&mut paints, &mut curves, &mut tiles);
+                    paints
+                        .into_iter()
+                        .find(|paint| paint.color == expected_color)
+                })
                 .unwrap_or_else(|| panic!("crop shield path with {expected_color:?}"));
             let mask = shield.content_mask.bounds;
             assert_eq!(

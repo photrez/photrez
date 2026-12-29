@@ -24,14 +24,6 @@ impl SelectPanelSurface {
     }
 }
 
-impl IntoElement for SelectPanelSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for SelectPanelSurface {
     type RequestLayoutState = ();
     type PrepaintState = ();
