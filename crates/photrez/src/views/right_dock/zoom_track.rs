@@ -49,14 +49,6 @@ impl PointerCaptureSurface {
     }
 }
 
-impl IntoElement for PointerCaptureSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for PointerCaptureSurface {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;

@@ -47,14 +47,6 @@ impl CanvasPointerSurface {
     }
 }
 
-impl IntoElement for CanvasPointerSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for CanvasPointerSurface {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;

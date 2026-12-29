@@ -116,6 +116,7 @@ pub(super) fn run() {
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::centered(
+                None,
                 size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
                 cx,
             )),
@@ -127,26 +128,28 @@ pub(super) fn run() {
             image: initial,
             retired: Vec::new(),
         };
-        let (handle, entity) =
-            match gpui_kit::open_window(options, cx, |_window, cx| cx.new(|_| view)) {
+        let open_task = gpui_kit::open_window(options, cx, |_window, cx| cx.new(|_| view));
+        cx.spawn(async move |async_cx: &mut gpui_kit::AsyncApp| {
+            let (handle, entity) = match open_task.await {
                 Ok(value) => value,
                 Err(error) => fail(
                     &cfg,
                     &format!("cannot open the measurement window: {error:?}"),
                 ),
             };
-        let weak = entity.downgrade();
-        let runner = Runner {
-            cfg,
-            handle,
-            weak,
-            base,
-            width,
-            height,
-            fixture_digest,
-        };
-        cx.spawn(async move |async_cx: &mut gpui_kit::AsyncApp| runner.run(async_cx).await)
-            .detach();
+            let weak = entity.downgrade();
+            let runner = Runner {
+                cfg,
+                handle,
+                weak,
+                base,
+                width,
+                height,
+                fixture_digest,
+            };
+            runner.run(async_cx).await;
+        })
+        .detach();
     });
 }
 

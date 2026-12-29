@@ -66,12 +66,12 @@ fn open_app_sized(
         crate::app::load_fonts(cx);
     });
 
-    cx.update(|cx| {
+    let open_task = cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
             size: size(px(width), px(height)),
         };
-        let (window, content) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -90,9 +90,10 @@ fn open_app_sized(
                 })
             },
         )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("Base Root"), content)
-    })
+    });
+    cx.run_until_parked();
+    let (window, content) = gpui_kit::block_on(open_task).expect("open test window");
+    (window.downcast::<Root>().expect("Base Root"), content)
 }
 
 /// The active tab's underline must not move the label: active and inactive
@@ -353,20 +354,46 @@ fn layer_drag_paints_the_insertion_edge(cx: &mut TestAppContext) {
             let target_top = f32::from(target.origin.y) * scale;
             let target_bottom =
                 (f32::from(target.origin.y) + f32::from(target.size.height)) * scale;
-            let edge = window.painted_quads().into_iter().find(|quad| {
-                quad.border_color == accent
-                    && if top {
-                        quad.border_widths.top.0 > quad.border_widths.bottom.0
-                    } else {
-                        quad.border_widths.bottom.0 > quad.border_widths.top.0
+            let target_mid = (target_top + target_bottom) * 0.5;
+            let accent_edges: Vec<bool> = window
+                .painted_quads()
+                .into_iter()
+                .filter_map(|quad| {
+                    if quad.border_color != accent {
+                        return None;
                     }
-                    && quad.bounds.origin.y.0 <= target_bottom
-                    && quad.bounds.origin.y.0 + quad.bounds.size.height.0 >= target_top
-            });
+                    let clipped = quad.bounds.intersect(&quad.content_mask.bounds);
+                    if clipped.size.height.0 <= 0.0
+                        || clipped.origin.y.0 > target_bottom
+                        || clipped.origin.y.0 + clipped.size.height.0 < target_top
+                    {
+                        return None;
+                    }
+                    if quad.border_widths.top.0 > quad.border_widths.bottom.0 {
+                        Some(true)
+                    } else if quad.border_widths.bottom.0 > quad.border_widths.top.0 {
+                        Some(false)
+                    } else if clipped.size.height.0 < (target_bottom - target_top) * 0.5 {
+                        if clipped.origin.y.0 + clipped.size.height.0 <= target_mid {
+                            Some(true)
+                        } else if clipped.origin.y.0 >= target_mid {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             assert!(
-                edge.is_some(),
+                accent_edges.contains(&top),
                 "the {fraction} drop must paint an accent insertion edge on the {} of row 2",
                 if top { "top" } else { "bottom" }
+            );
+            assert!(
+                !accent_edges.contains(&!top),
+                "the {fraction} drop must not paint an accent insertion edge on the opposite side of row 2"
             );
             content.update(cx, |app, cx| app.clear_layer_drag_and_hover(cx));
         })

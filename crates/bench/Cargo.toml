@@ -21,7 +21,11 @@ photrez = { path = "../photrez" }
 photrez-core = { path = "../core" }
 # `profiler` enables the platform present trace both binaries read. Keeping it
 # here, not in `photrez`, keeps the application's default build free of it.
-gpui-kit = { version = "=0.9.0", features = ["profiler", "gpui-fast"] }
+gpui-kit = { version = "=1.2.0", default-features = false, features = [
+  "gpui-fast",
+  "x11",
+  "profiler",
+] }
 # One-shot frame wake for the measurement binary's on_next_frame wait.
 futures = "0.3"
 serde_json.workspace = true

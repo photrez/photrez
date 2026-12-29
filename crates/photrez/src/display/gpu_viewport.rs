@@ -26,7 +26,7 @@ use photrez_gpu::{
 };
 
 #[cfg(windows)]
-use gpui_kit::GpuHandle;
+use gpui_kit::{DynamicTexture, GpuHandle};
 #[cfg(windows)]
 use photrez_gpu::GpuBackend;
 
@@ -35,9 +35,8 @@ use photrez_gpu::GpuBackend;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct GpuPresent {
     #[cfg(windows)]
-    view: photrez_gpu::native::ID3D11ShaderResourceView,
+    texture: DynamicTexture,
     size: Size<DevicePixels>,
-    generation: u64,
 }
 
 impl GpuPresent {
@@ -56,12 +55,7 @@ impl GpuPresent {
             if current != self.size {
                 window.request_animation_frame();
             }
-            window.paint_external_texture(
-                bounds,
-                self.size,
-                GpuHandle::new(self.view.clone()),
-                self.generation,
-            );
+            let _ = window.paint_dynamic_texture(bounds, self.texture);
         }
         #[cfg(not(windows))]
         let _ = (window, bounds);
@@ -73,6 +67,8 @@ pub(crate) struct GpuViewport {
     enabled: bool,
     #[cfg(windows)]
     backend: Option<GpuBackend>,
+    #[cfg(windows)]
+    dynamic_texture: Option<DynamicTexture>,
     failed: bool,
     last_frame_ok: bool,
     #[cfg(test)]
@@ -86,12 +82,21 @@ pub(crate) struct GpuViewport {
     shape_text: ShapeTextCache,
 }
 
+#[cfg(windows)]
+impl Drop for GpuViewport {
+    fn drop(&mut self) {
+        self.release_dynamic_texture();
+    }
+}
+
 impl GpuViewport {
     pub(crate) fn new(mode: ViewportMode) -> Self {
         let mut viewport = Self {
             enabled: false,
             #[cfg(windows)]
             backend: None,
+            #[cfg(windows)]
+            dynamic_texture: None,
             failed: false,
             last_frame_ok: false,
             #[cfg(test)]
@@ -105,6 +110,13 @@ impl GpuViewport {
         };
         viewport.set_mode(mode);
         viewport
+    }
+
+    #[cfg(windows)]
+    fn release_dynamic_texture(&mut self) {
+        if let Some(texture) = self.dynamic_texture.take() {
+            texture.remove();
+        }
     }
 
     /// Switch renderer live from Settings. Auto enables the path and warms the
@@ -121,6 +133,7 @@ impl GpuViewport {
         #[cfg(windows)]
         {
             self.backend = None;
+            self.release_dynamic_texture();
         }
         if enabled {
             photrez_gpu::prewarm_shader_cache();
@@ -265,6 +278,7 @@ impl GpuViewport {
     fn sync_device_generation(&mut self, generation: u64) {
         if self.generation != Some(generation) {
             self.backend = None;
+            self.release_dynamic_texture();
             self.failed = false;
             self.generation = Some(generation);
         }
@@ -274,7 +288,7 @@ impl GpuViewport {
     #[cfg(windows)]
     pub(crate) fn present(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         frame: Option<&GpuDocumentFrame>,
         viewport: Viewport,
         active_layer: Option<usize>,
@@ -305,17 +319,45 @@ impl GpuViewport {
         }
         let backend = self.backend.as_mut()?;
         backend.set_crop_preview(crop);
-        match backend.compose(frame, viewport, active_layer) {
+        let composed = backend.compose(frame, viewport, active_layer);
+        let uploads_deferred = backend.stats().uploads_deferred;
+        match composed {
             Ok(presented) => {
+                let tex_size = size(
+                    DevicePixels(presented.width() as i32),
+                    DevicePixels(presented.height() as i32),
+                );
+                let handle = GpuHandle::new(presented.view().clone());
+                let generation = presented.generation();
+                let texture = match self.dynamic_texture {
+                    Some(existing)
+                        if window
+                            .update_gpu_dynamic_texture(
+                                existing,
+                                tex_size,
+                                handle.clone(),
+                                generation,
+                            )
+                            .is_ok() =>
+                    {
+                        existing
+                    }
+                    _ => {
+                        self.release_dynamic_texture();
+                        let Ok(created) =
+                            window.create_gpu_dynamic_texture(tex_size, handle, generation)
+                        else {
+                            return None;
+                        };
+                        self.dynamic_texture = Some(created);
+                        created
+                    }
+                };
                 self.last_frame_ok = true;
-                self.uploads_deferred = backend.stats().uploads_deferred;
+                self.uploads_deferred = uploads_deferred;
                 Some(GpuPresent {
-                    view: presented.view().clone(),
-                    size: size(
-                        DevicePixels(presented.width() as i32),
-                        DevicePixels(presented.height() as i32),
-                    ),
-                    generation: presented.generation(),
+                    texture,
+                    size: tex_size,
                 })
             }
             Err(error) => {
@@ -338,13 +380,14 @@ impl GpuViewport {
         }
         self.failed = true;
         self.backend = None;
+        self.release_dynamic_texture();
     }
 
     /// The GPU viewport is Windows-only until the other backends land.
     #[cfg(not(windows))]
     pub(crate) fn present(
         &mut self,
-        _window: &Window,
+        _window: &mut Window,
         _frame: Option<&GpuDocumentFrame>,
         _viewport: Viewport,
         _active_layer: Option<usize>,
@@ -1633,5 +1676,150 @@ mod tests {
                 "pixel {index}: gpu {g:?} vs cpu {c:?}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_device_generation_clears_failure_and_releases_dynamic_texture() {
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
+        let stale_texture =
+            gpui_kit::DynamicTexture::new_gpu(size(DevicePixels(16), DevicePixels(16)))
+                .expect("dynamic texture");
+        viewport.generation = Some(1);
+        viewport.failed = true;
+        viewport.dynamic_texture = Some(stale_texture);
+
+        viewport.sync_device_generation(1);
+        assert!(viewport.failed, "same generation must preserve failed flag");
+        assert_eq!(viewport.dynamic_texture, Some(stale_texture));
+
+        viewport.sync_device_generation(2);
+        assert!(
+            !viewport.failed,
+            "new generation must clear failed flag for device-loss recovery"
+        );
+        assert_eq!(viewport.generation, Some(2));
+        assert!(
+            viewport.dynamic_texture.is_none(),
+            "new generation must drop stale dynamic texture handle"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_texture_paints_below_overlay_within_content_mask_and_disjoint_from_layer_tiles(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext as _, ContentMask, DynamicTexture, DynamicTextureId,
+            LAYER_TILE_TEXTURE_BASE, ParentElement as _, Render, Styled as _, canvas, div, fill,
+            point, px, rgb, size,
+        };
+
+        struct DynamicTextureView {
+            texture: DynamicTexture,
+        }
+
+        impl Render for DynamicTextureView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                let texture = self.texture;
+                div().size_full().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let clip_bounds = Bounds {
+                                origin: point(px(16.0), px(20.0)),
+                                size: size(px(120.0), px(80.0)),
+                            };
+                            let draw_bounds = Bounds {
+                                origin: point(px(10.0), px(10.0)),
+                                size: size(px(200.0), px(140.0)),
+                            };
+                            window.with_content_mask(
+                                Some(ContentMask {
+                                    bounds: clip_bounds,
+                                }),
+                                |window| {
+                                    window
+                                        .paint_dynamic_texture(draw_bounds, texture)
+                                        .expect("paint dynamic texture");
+                                },
+                            );
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(px(40.0), px(40.0)),
+                                    size: size(px(60.0), px(40.0)),
+                                },
+                                rgb(0x222222),
+                            ));
+                        },
+                    )
+                    .size_full(),
+                )
+            }
+        }
+
+        let texture = DynamicTexture::new_gpu(size(DevicePixels(64), DevicePixels(64)))
+            .expect("gpu dynamic texture");
+        let window = cx.open_window(size(px(320.0), px(240.0)), |_, _| DynamicTextureView {
+            texture,
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            let _ = cx;
+        })
+        .expect("refresh");
+        cx.run_until_parked();
+
+        let (sprite_order, overlay_order, texture_id, mask_bounds, scale) = window
+            .update(cx, |_, window, _| {
+                let scene = window.painted_scene();
+                let sprite = scene
+                    .polychrome_sprites
+                    .iter()
+                    .find(|sprite| {
+                        DynamicTextureId::from_atlas_texture_id(sprite.tile.texture_id)
+                            == Some(texture.id())
+                    })
+                    .expect("dynamic texture sprite must be painted");
+                let overlay = scene
+                    .quads
+                    .last()
+                    .expect("overlay quad must be painted after dynamic texture");
+                (
+                    sprite.order,
+                    overlay.order,
+                    sprite.tile.texture_id,
+                    sprite.content_mask.bounds,
+                    window.scale_factor(),
+                )
+            })
+            .expect("read painted scene");
+
+        assert!(
+            texture_id.index < LAYER_TILE_TEXTURE_BASE,
+            "dynamic texture id {:#x} must stay disjoint from scroll-layer tile range {:#x}",
+            texture_id.index,
+            LAYER_TILE_TEXTURE_BASE
+        );
+        assert!(
+            sprite_order < overlay_order,
+            "dynamic texture ({sprite_order}) must paint underneath later overlay ({overlay_order})"
+        );
+        assert_eq!(
+            [
+                mask_bounds.origin.x.0,
+                mask_bounds.origin.y.0,
+                mask_bounds.size.width.0,
+                mask_bounds.size.height.0,
+            ],
+            [16.0 * scale, 20.0 * scale, 120.0 * scale, 80.0 * scale],
+            "dynamic texture must honor active content_mask clipping"
+        );
+
+        texture.remove();
     }
 }

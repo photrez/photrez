@@ -270,12 +270,12 @@ mod tests {
             crate::app::load_fonts(cx);
         });
 
-        cx.update(|cx| {
+        let open_task = cx.update(|cx| {
             let bounds = Bounds {
                 origin: Point::default(),
                 size: size(px(1366.), px(820.)),
             };
-            let (window, content) = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
@@ -285,14 +285,15 @@ mod tests {
                     cx.new(|cx| App::new_sandboxed(window, None, Some(source), file_io, cx))
                 },
             )
-            .expect("open test window");
-            (
-                window
-                    .downcast::<gpui_kit::base::Root>()
-                    .expect("base root"),
-                content,
-            )
-        })
+        });
+        cx.run_until_parked();
+        let (window, content) = gpui_kit::block_on(open_task).expect("open test window");
+        (
+            window
+                .downcast::<gpui_kit::base::Root>()
+                .expect("base root"),
+            content,
+        )
     }
 
     fn set_brush(content: &Entity<App>, cx: &mut gpui_kit::TestAppContext) {
@@ -592,12 +593,12 @@ mod tests {
             crate::app::load_fonts(cx);
         });
         let settings_path = directory.path().join("settings.json");
-        cx.update(|cx| {
+        let open_task = cx.update(|cx| {
             let bounds = Bounds {
                 origin: Point::default(),
                 size: size(px(1366.), px(820.)),
             };
-            let (_window, content) = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
@@ -615,7 +616,10 @@ mod tests {
                     })
                 },
             )
-            .expect("open test window");
+        });
+        cx.run_until_parked();
+        let (_window, content) = gpui_kit::block_on(open_task).expect("open test window");
+        cx.update(|cx| {
             cx.read_entity(&content, |app, cx| {
                 assert!(
                     app.autosave_cache_root.is_none(),
