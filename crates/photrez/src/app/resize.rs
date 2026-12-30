@@ -30,7 +30,7 @@ impl App {
                 height_px,
                 width: TextEditBuffer::new_selected(DimensionUnit::Px.format(width_px)),
                 height: TextEditBuffer::new_selected(DimensionUnit::Px.format(height_px)),
-                field: 0,
+                field: Some(0),
                 unit: DimensionUnit::Px,
                 aspect: f64::from(width_px) / f64::from(height_px.max(1)),
                 aspect_locked: true,
@@ -48,7 +48,12 @@ impl App {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.resize_canvas.as_mut() {
                 let next = field.min(1);
-                session.field = next;
+                if let Some(prev) = session.field
+                    && prev != next
+                {
+                    commit_resize_field_value(session, prev);
+                }
+                session.field = Some(next);
                 if next == 0 {
                     session.width.select_all();
                 } else {
@@ -56,6 +61,27 @@ impl App {
                 }
             }
         });
+        cx.notify();
+    }
+
+    pub(crate) fn blur_resize_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self
+            .state
+            .read(cx)
+            .resize_canvas
+            .as_ref()
+            .and_then(|session| session.field)
+        else {
+            return;
+        };
+        self.inline_text_mouse_up(cx);
+        self.state.update(cx, |state, _| {
+            if let Some(session) = state.resize_canvas.as_mut() {
+                commit_resize_field_value(session, field);
+                session.field = None;
+            }
+        });
+        window.focus(&self.resize_focus, cx);
         cx.notify();
     }
 
@@ -114,7 +140,10 @@ impl App {
             if let Some(session) = state.resize_canvas.as_mut() {
                 session.aspect_locked = !session.aspect_locked;
                 if session.aspect_locked {
-                    sync_linked_resize_field(session, session.edited.unwrap_or(session.field));
+                    sync_linked_resize_field(
+                        session,
+                        session.edited.or(session.field).unwrap_or(0),
+                    );
                 }
             }
         });
@@ -141,7 +170,12 @@ impl App {
         // Tab is a real focus move, applied by the platform before this handler
         // runs, so the session follows the field that ended up focused.
         if let Some(focused) = self.focused_resize_field(window, cx) {
-            let current = self.state.read(cx).resize_canvas.as_ref().map(|s| s.field);
+            let current = self
+                .state
+                .read(cx)
+                .resize_canvas
+                .as_ref()
+                .and_then(|session| session.field);
             if current != Some(focused) {
                 self.set_resize_field(focused, cx);
             }
@@ -168,7 +202,7 @@ impl App {
                 true
             }
             _ => {
-                let Some((field, unit)) = self
+                let Some((Some(field), unit)) = self
                     .state
                     .read(cx)
                     .resize_canvas
@@ -192,7 +226,9 @@ impl App {
                         &mut session.height
                     };
                     let outcome = buffer.handle_key(event, filter);
-                    if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_)) {
+                    if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_))
+                        && text_to_px(buffer, session.unit).is_some()
+                    {
                         session.edited = Some(field);
                         if session.aspect_locked {
                             sync_linked_resize_field(session, field);
@@ -225,7 +261,9 @@ impl App {
                                     } else {
                                         &mut session.height
                                     };
-                                    if buffer.insert_filtered(&pasted, filter) {
+                                    if buffer.insert_filtered(&pasted, filter)
+                                        && text_to_px(buffer, session.unit).is_some()
+                                    {
                                         session.edited = Some(field);
                                         if session.aspect_locked {
                                             sync_linked_resize_field(session, field);
@@ -315,6 +353,54 @@ impl App {
                 session.height.as_str().to_string(),
             )
         })
+    }
+}
+
+fn commit_resize_field_value(session: &mut ResizeSession, field: u8) {
+    if field == 0 {
+        if let Some(parsed) = text_to_px(&session.width, session.unit) {
+            let clamped = parsed.clamp(1, MAX_CANVAS_DIM);
+            session.width_px = clamped;
+            session
+                .width
+                .set_text_selected(session.unit.format(clamped));
+            if session.aspect_locked && session.edited == Some(0) {
+                sync_linked_resize_field(session, 0);
+            }
+        } else {
+            session
+                .width
+                .set_text_selected(session.unit.format(session.width_px));
+            if session.aspect_locked && session.edited == Some(0) {
+                let linked = (f64::from(session.width_px) / session.aspect)
+                    .round()
+                    .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
+                session.height_px = linked;
+                session
+                    .height
+                    .set_text_selected(session.unit.format(linked));
+            }
+        }
+    } else if let Some(parsed) = text_to_px(&session.height, session.unit) {
+        let clamped = parsed.clamp(1, MAX_CANVAS_DIM);
+        session.height_px = clamped;
+        session
+            .height
+            .set_text_selected(session.unit.format(clamped));
+        if session.aspect_locked && session.edited == Some(1) {
+            sync_linked_resize_field(session, 1);
+        }
+    } else {
+        session
+            .height
+            .set_text_selected(session.unit.format(session.height_px));
+        if session.aspect_locked && session.edited == Some(1) {
+            let linked = (f64::from(session.height_px) * session.aspect)
+                .round()
+                .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
+            session.width_px = linked;
+            session.width.set_text_selected(session.unit.format(linked));
+        }
     }
 }
 

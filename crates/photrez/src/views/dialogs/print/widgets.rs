@@ -259,6 +259,7 @@ where
     let box_ = div()
         .id(id)
         .test_support()
+        .relative()
         .h(px(ROW_H))
         .w(px(width))
         .flex()
@@ -275,6 +276,7 @@ where
         .bg(color::FIELD)
         .text_size(px(11.5))
         .text_color(color::TEXT)
+        .cursor(gpui_kit::CursorStyle::IBeam)
         .aria_label(label.to_string())
         .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(
@@ -289,7 +291,12 @@ where
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(value_child);
+        .child(value_child)
+        .when(active, |el| {
+            el.child(crate::text_edit::active_field_bounds_probe(
+                crate::text_edit::ActiveTextTarget::NumField(id),
+            ))
+        });
     match focus {
         Some(handle) => ui::tabbable_focus(box_, &handle)
             .key_context("NumField")

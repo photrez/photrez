@@ -155,6 +155,7 @@ const STRIP_CHECK: Hsla = Hsla {
 };
 
 const PILL_LABEL_MOVE_KEY: &str = "tools.move";
+const PILL_LABEL_SELECT_KEY: &str = "tools.select";
 const PILL_LABEL_BRUSH_KEY: &str = "tools.brush";
 const PILL_LABEL_ERASER_KEY: &str = "tools.eraser";
 const PILL_LABEL_EYEDROPPER_KEY: &str = "tools.eyedropper";
@@ -204,7 +205,7 @@ pub(super) const RAIL_W: f32 = 52.0;
 /// Per-tool content-width budgets, measured from each bar's control set.
 // Move controls (755) + gap (6) + Align/Flip/Reset with 960px labels (345) = 1106 -> 1120.
 pub(super) const MOVE_MAIN_MIN: f32 = 1120.0;
-pub(super) const SELECTION_ACTIONS_MIN: f32 = 720.0;
+pub(super) const SELECTION_ACTIONS_MIN: f32 = 820.0;
 pub(super) const BRUSH_SECONDARY_MIN: f32 = 640.0;
 pub(super) const BRUSH_SLIDER_MIN: f32 = 820.0;
 pub(super) const ERASER_SECONDARY_MIN: f32 = 700.0;
@@ -376,15 +377,17 @@ mod tests {
 
     #[test]
     fn selection_pill_names_the_marquee_shape() {
+        assert_eq!(t(PILL_LABEL_SELECT_KEY), "Select");
         assert_eq!(
             super::variants::selection_pill_key(false),
-            "tools.rectSelect"
+            "tools.options.shapes.rect"
         );
         assert_eq!(
             super::variants::selection_pill_key(true),
-            "tools.ellipseSelect"
+            "tools.options.shapes.ellipse"
         );
-        assert_eq!(t("tools.ellipseSelect"), "Elliptical Select");
+        assert_eq!(t("tools.options.shapes.rect"), "Rectangle");
+        assert_eq!(t("tools.options.shapes.ellipse"), "Ellipse");
     }
 
     #[test]
@@ -483,7 +486,6 @@ mod bar_width_tests {
         set_bar_width(781.0);
         assert_eq!(bar_content_width(), 757.0);
         for min in [
-            SELECTION_ACTIONS_MIN,
             BRUSH_SECONDARY_MIN,
             ERASER_SECONDARY_MIN,
             CROP_INLINE_MIN,
@@ -495,6 +497,10 @@ mod bar_width_tests {
             assert!(bar_fits(min), "757 px carries the {min} group");
         }
         assert!(!bar_fits(MOVE_MAIN_MIN), "Move's main group waits for 1120");
+        assert!(
+            !bar_fits(SELECTION_ACTIONS_MIN),
+            "Selection's inline actions fold at 757 px so the Select pill fits cleanly"
+        );
         assert!(!bar_fits(BRUSH_SLIDER_MIN), "the brush slider needs 820");
         assert!(!bar_fits(ERASER_SLIDER_MIN), "the eraser slider needs 850");
         assert!(!bar_fits(TEXT_STYLE_MIN), "S/TT wait for 830");

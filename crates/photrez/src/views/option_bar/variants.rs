@@ -368,16 +368,17 @@ pub(super) fn compact_field_value(value: f64) -> String {
     }
 }
 
-/// The pill names the marquee shape the next drag draws.
+/// The shape dropdown label for the marquee mode the next drag draws.
 pub(super) fn selection_pill_key(elliptical: bool) -> &'static str {
     if elliptical {
-        "tools.ellipseSelect"
+        "tools.options.shapes.ellipse"
     } else {
-        "tools.rectSelect"
+        "tools.options.shapes.rect"
     }
 }
 
-const SELECTION_SHAPE_OPTIONS: [&str; 2] = ["tools.rectSelect", "tools.ellipseSelect"];
+const SELECTION_SHAPE_OPTIONS: [&str; 2] =
+    ["tools.options.shapes.rect", "tools.options.shapes.ellipse"];
 
 /// The header dropdown's localized labels, cached per locale.
 fn selection_shape_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str] {
@@ -431,7 +432,21 @@ fn selection_items(
         };
     let pill_label = selection_pill_key(elliptical);
     let shape_labels = selection_shape_option_labels(crate::i18n::locale());
+    let active_shape_icon = if elliptical {
+        icons::CIRCLE_DASHED
+    } else {
+        icons::SQUARE_DASHED
+    };
     let row = row
+        .child(
+            tool_pill(
+                icons::with_stroke(active_shape_icon, STROKE_PILL),
+                String::from(t!(PILL_LABEL_SELECT_KEY)),
+            )
+            .id("opt-select-pill")
+            .test_support(),
+        )
+        .child(divider())
         .child(tooltip(
             state,
             "opt-select-shape",
@@ -440,11 +455,7 @@ fn selection_items(
             cx,
             live_select(
                 "opt-select-shape",
-                Some(if elliptical {
-                    icons::CIRCLE_DASHED
-                } else {
-                    icons::SQUARE_DASHED
-                }),
+                Some(active_shape_icon),
                 None,
                 String::from(t!(pill_label)),
                 shape_labels,

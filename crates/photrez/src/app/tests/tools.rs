@@ -1159,7 +1159,7 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
                     height_px: 100,
                     width: crate::text_edit::TextEditBuffer::new_selected("500"),
                     height: crate::text_edit::TextEditBuffer::new_selected("100"),
-                    field: 0,
+                    field: Some(0),
                     unit: crate::units::DimensionUnit::Px,
                     aspect: 1.0,
                     aspect_locked: false,

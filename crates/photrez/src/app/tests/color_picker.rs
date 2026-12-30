@@ -868,9 +868,9 @@ fn swatch_edits_rewrite_the_channels_and_typed_hex_only_moves_the_hex_field(
             "the HSB/RGB readouts follow the swatch"
         );
 
-        // Typing runs the other way: it only rewrites the hex buffer. The
-        // readouts keep the surface value and the live paint colour is not
-        // retargeted from the text until the commit.
+        // Re-focus Hex after the swatch click; typing updates only the buffer until commit.
+        window.click("color-picker-hex", cx);
+        window.render_frame(cx);
         window.input("00FF00", cx);
         let after_entry = read_session(&content, cx);
         assert_eq!(
@@ -1013,7 +1013,10 @@ fn color_picker_editable_hsb_rgb_channels_clamp_step_tab_and_sync(
                 .color_picker
                 .as_ref()
                 .expect("picker open");
-            assert_eq!(session.active_field, crate::state::ColorPickerField::G);
+            assert_eq!(
+                session.active_field,
+                Some(crate::state::ColorPickerField::G)
+            );
             assert_eq!(session.channels[4].as_str(), "128");
             assert_eq!(session.hex.as_str(), "#F48017");
         });

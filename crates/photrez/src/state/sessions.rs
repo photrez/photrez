@@ -165,7 +165,7 @@ pub struct ColorPickerSession {
     pub original: [u8; 4],
     pub hex: crate::text_edit::TextEditBuffer,
     pub channels: [crate::text_edit::TextEditBuffer; 6],
-    pub active_field: ColorPickerField,
+    pub active_field: Option<ColorPickerField>,
     /// The uncommitted drag colour: core is written once on release or OK.
     pub preview: Option<[u8; 4]>,
     /// The drag colour already written to core on release, if any.

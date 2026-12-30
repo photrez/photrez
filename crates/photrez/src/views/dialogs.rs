@@ -603,6 +603,12 @@ pub fn render_dialog(
         .justify_center()
         .occlude()
         .cursor(gpui_kit::CursorStyle::Arrow)
+        // Occluding modals block workspace-root capture, so blur active dialog text fields here.
+        .capture_any_mouse_down(
+            cx.listener(|app, event: &gpui_kit::MouseDownEvent, window, cx| {
+                app.blur_active_inline_text_outside(event.position, window, cx);
+            }),
+        )
         // Modal curtain: a press on the overlay stops here so no surface under the dialog starts a gesture.
         .on_mouse_down(
             gpui_kit::MouseButton::Left,

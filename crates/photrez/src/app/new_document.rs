@@ -187,6 +187,27 @@ impl App {
         double
     }
 
+    pub(crate) fn blur_new_document_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self
+            .state
+            .read(cx)
+            .new_document
+            .as_ref()
+            .and_then(|session| session.field)
+        else {
+            return;
+        };
+        self.inline_text_mouse_up(cx);
+        self.commit_new_document_dimension(field, cx);
+        self.state.update(cx, |state, _| {
+            if let Some(session) = state.new_document.as_mut() {
+                session.field = None;
+            }
+        });
+        window.focus(&self.new_document_focus, cx);
+        cx.notify();
+    }
+
     fn commit_new_document_dimension(&mut self, field: NewDocField, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.new_document.as_mut() {

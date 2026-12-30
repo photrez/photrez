@@ -32,7 +32,7 @@ fn fields(hsv: Hsv) -> [Readout; 6] {
         original: [9, 9, 9, 255],
         hex: crate::text_edit::TextEditBuffer::new_selected("#123456"),
         channels: ColorPickerSession::channel_buffers_for_hsv(hsv),
-        active_field: ColorPickerField::Hex,
+        active_field: Some(ColorPickerField::Hex),
         preview: None,
         last_committed: None,
     })

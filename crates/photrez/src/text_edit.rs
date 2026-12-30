@@ -576,6 +576,7 @@ pub struct InlineTextLayout {
     pub(crate) target: Option<ActiveTextTarget>,
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) viewport_bounds: Bounds<Pixels>,
+    pub(crate) field_bounds: Option<(ActiveTextTarget, Bounds<Pixels>)>,
     pub(crate) scroll_x: f32,
     pub(crate) shaped: Option<ShapedLine>,
     pub(crate) text_len: usize,
@@ -602,6 +603,11 @@ impl InlineTextLayout {
         target: ActiveTextTarget,
         position: gpui_kit::Point<Pixels>,
     ) -> bool {
+        if let Some((recorded_target, bounds)) = self.field_bounds
+            && recorded_target == target
+        {
+            return bounds.contains(&position);
+        }
         self.target == Some(target) && self.viewport_bounds.contains(&position)
     }
 
@@ -643,6 +649,18 @@ pub type InlineTextLayoutCell = Rc<RefCell<InlineTextLayout>>;
 pub(crate) struct ActiveTextLayoutGlobal(pub(crate) InlineTextLayoutCell);
 
 impl gpui_kit::Global for ActiveTextLayoutGlobal {}
+
+pub(crate) fn active_field_bounds_probe(target: ActiveTextTarget) -> impl IntoElement {
+    gpui_kit::canvas(
+        move |field_bounds, _window, cx| {
+            let layout_cell = cx.default_global::<ActiveTextLayoutGlobal>().0.clone();
+            layout_cell.borrow_mut().field_bounds = Some((target, field_bounds));
+        },
+        |_bounds, _state, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 pub(crate) fn inline_text_view(
     target: ActiveTextTarget,

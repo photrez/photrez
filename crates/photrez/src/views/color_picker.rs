@@ -132,6 +132,10 @@ fn panel(
         .top(px(top))
         .occlude()
         .cursor(gpui_kit::CursorStyle::Arrow)
+        // Occluding panel blocks workspace-root capture, so blur active picker text fields here.
+        .capture_any_mouse_down(cx.listener(|app, event: &MouseDownEvent, window, cx| {
+            app.blur_active_inline_text_outside(event.position, window, cx);
+        }))
         .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
             cx.stop_propagation()
         })
@@ -408,6 +412,7 @@ fn column(
                     h_flex()
                         .id("color-picker-hex")
                         .test_support()
+                        .relative()
                         .flex_1()
                         .min_w(px(0.0))
                         .h(px(FIELD_H))
@@ -417,7 +422,7 @@ fn column(
                         .rounded(px(4.0))
                         .border_1()
                         .border_color(
-                            if focused && session.active_field == ColorPickerField::Hex {
+                            if focused && session.active_field == Some(ColorPickerField::Hex) {
                                 color::ACCENT
                             } else {
                                 color::FIELD_BORDER
@@ -436,7 +441,7 @@ fn column(
                             }),
                         )
                         .child(
-                            if focused && session.active_field == ColorPickerField::Hex {
+                            if focused && session.active_field == Some(ColorPickerField::Hex) {
                                 crate::text_edit::inline_text_view(
                                     crate::text_edit::ActiveTextTarget::ColorPickerHex,
                                     &session.hex,
@@ -458,6 +463,14 @@ fn column(
                                     .whitespace_nowrap()
                                     .child(session.hex.as_str().to_string())
                                     .into_any_element()
+                            },
+                        )
+                        .when(
+                            focused && session.active_field == Some(ColorPickerField::Hex),
+                            |el| {
+                                el.child(crate::text_edit::active_field_bounds_probe(
+                                    crate::text_edit::ActiveTextTarget::ColorPickerHex,
+                                ))
                             },
                         ),
                 ),
@@ -505,6 +518,7 @@ fn channel_field(
             h_flex()
                 .id(CHANNEL_IDS[index])
                 .test_support()
+                .relative()
                 .w(px(54.0))
                 .h(px(FIELD_H))
                 .px(px(6.0))
@@ -553,6 +567,11 @@ fn channel_field(
                         .text_center()
                         .child(readout.value.clone())
                         .into_any_element()
+                })
+                .when(active, |el| {
+                    el.child(crate::text_edit::active_field_bounds_probe(
+                        crate::text_edit::ActiveTextTarget::ColorPickerChannel(index),
+                    ))
                 }),
         )
         .child(
@@ -625,7 +644,11 @@ fn channel_group(
     let mut group = v_flex().w(px(86.0)).gap(px(6.0));
     for (offset, item) in items.iter().enumerate() {
         let index = base_index + offset;
-        let active = focused && session.active_field.channel_index() == Some(index);
+        let active = focused
+            && session
+                .active_field
+                .and_then(ColorPickerField::channel_index)
+                == Some(index);
         group = group.child(channel_field(
             index,
             item,
