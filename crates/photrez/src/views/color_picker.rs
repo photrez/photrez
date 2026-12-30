@@ -412,6 +412,7 @@ fn column(
                     h_flex()
                         .id("color-picker-hex")
                         .test_support()
+                        .relative()
                         .flex_1()
                         .min_w(px(0.0))
                         .h(px(FIELD_H))
@@ -463,6 +464,14 @@ fn column(
                                     .child(session.hex.as_str().to_string())
                                     .into_any_element()
                             },
+                        )
+                        .when(
+                            focused && session.active_field == Some(ColorPickerField::Hex),
+                            |el| {
+                                el.child(crate::text_edit::active_field_bounds_probe(
+                                    crate::text_edit::ActiveTextTarget::ColorPickerHex,
+                                ))
+                            },
                         ),
                 ),
         )
@@ -509,6 +518,7 @@ fn channel_field(
             h_flex()
                 .id(CHANNEL_IDS[index])
                 .test_support()
+                .relative()
                 .w(px(54.0))
                 .h(px(FIELD_H))
                 .px(px(6.0))
@@ -557,6 +567,11 @@ fn channel_field(
                         .text_center()
                         .child(readout.value.clone())
                         .into_any_element()
+                })
+                .when(active, |el| {
+                    el.child(crate::text_edit::active_field_bounds_probe(
+                        crate::text_edit::ActiveTextTarget::ColorPickerChannel(index),
+                    ))
                 }),
         )
         .child(

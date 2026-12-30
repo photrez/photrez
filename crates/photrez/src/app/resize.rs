@@ -226,7 +226,9 @@ impl App {
                         &mut session.height
                     };
                     let outcome = buffer.handle_key(event, filter);
-                    if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_)) {
+                    if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_))
+                        && text_to_px(buffer, session.unit).is_some()
+                    {
                         session.edited = Some(field);
                         if session.aspect_locked {
                             sync_linked_resize_field(session, field);
@@ -259,7 +261,9 @@ impl App {
                                     } else {
                                         &mut session.height
                                     };
-                                    if buffer.insert_filtered(&pasted, filter) {
+                                    if buffer.insert_filtered(&pasted, filter)
+                                        && text_to_px(buffer, session.unit).is_some()
+                                    {
                                         session.edited = Some(field);
                                         if session.aspect_locked {
                                             sync_linked_resize_field(session, field);
@@ -360,14 +364,14 @@ fn commit_resize_field_value(session: &mut ResizeSession, field: u8) {
             session
                 .width
                 .set_text_selected(session.unit.format(clamped));
-            if session.aspect_locked {
+            if session.aspect_locked && session.edited == Some(0) {
                 sync_linked_resize_field(session, 0);
             }
         } else {
             session
                 .width
                 .set_text_selected(session.unit.format(session.width_px));
-            if session.aspect_locked {
+            if session.aspect_locked && session.edited == Some(0) {
                 let linked = (f64::from(session.width_px) / session.aspect)
                     .round()
                     .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;
@@ -383,14 +387,14 @@ fn commit_resize_field_value(session: &mut ResizeSession, field: u8) {
         session
             .height
             .set_text_selected(session.unit.format(clamped));
-        if session.aspect_locked {
+        if session.aspect_locked && session.edited == Some(1) {
             sync_linked_resize_field(session, 1);
         }
     } else {
         session
             .height
             .set_text_selected(session.unit.format(session.height_px));
-        if session.aspect_locked {
+        if session.aspect_locked && session.edited == Some(1) {
             let linked = (f64::from(session.height_px) * session.aspect)
                 .round()
                 .clamp(1.0, f64::from(MAX_CANVAS_DIM)) as u32;

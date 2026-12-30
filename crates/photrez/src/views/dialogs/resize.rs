@@ -188,6 +188,7 @@ fn resize_field(
             div()
                 .id(id)
                 .test_support()
+                .relative()
                 .h(px(28.0))
                 .flex_1()
                 .min_w(px(0.0))
@@ -214,7 +215,12 @@ fn resize_field(
                         app.focus_resize_field(field, window, cx);
                     }),
                 )
-                .child(value_child),
+                .child(value_child)
+                .when(active, |el| {
+                    el.child(crate::text_edit::active_field_bounds_probe(
+                        crate::text_edit::ActiveTextTarget::Resize(field),
+                    ))
+                }),
             focus,
         ))
         .child(unit_wrapper)

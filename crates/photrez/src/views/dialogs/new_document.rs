@@ -460,6 +460,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(name_active)
             .id("new-doc-name")
             .test_support()
+            .relative()
             .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.name")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
@@ -470,7 +471,12 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 NewDocField::Name,
                 &session.name,
                 name_active,
-            )),
+            ))
+            .when(name_active, |el| {
+                el.child(crate::text_edit::active_field_bounds_probe(
+                    crate::text_edit::ActiveTextTarget::NewDocument(NewDocField::Name),
+                ))
+            }),
         &name_focus,
     );
 
@@ -479,6 +485,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(width_active)
             .id("new-doc-width")
             .test_support()
+            .relative()
             .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.width")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
@@ -489,7 +496,12 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 NewDocField::Width,
                 &session.width_text,
                 width_active,
-            )),
+            ))
+            .when(width_active, |el| {
+                el.child(crate::text_edit::active_field_bounds_probe(
+                    crate::text_edit::ActiveTextTarget::NewDocument(NewDocField::Width),
+                ))
+            }),
         &width_focus,
     );
 
@@ -498,6 +510,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(height_active)
             .id("new-doc-height")
             .test_support()
+            .relative()
             .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.height")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
@@ -508,7 +521,12 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 NewDocField::Height,
                 &session.height_text,
                 height_active,
-            )),
+            ))
+            .when(height_active, |el| {
+                el.child(crate::text_edit::active_field_bounds_probe(
+                    crate::text_edit::ActiveTextTarget::NewDocument(NewDocField::Height),
+                ))
+            }),
         &height_focus,
     );
 

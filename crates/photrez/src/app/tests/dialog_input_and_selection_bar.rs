@@ -231,6 +231,42 @@ fn resize_canvas_outside_click_commits_restores_empty_and_preserves_keyboard_flo
 }
 
 #[gpui_kit::test]
+fn resize_canvas_blurring_unedited_linked_field_preserves_last_edited_dimension(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(4000, 100, cx).expect("wide document");
+            app.begin_resize_canvas(window, cx)
+                .expect("resize dialog opens");
+        });
+        window.render_frame(cx);
+
+        for key in ["1", "0", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).resize_fields_for_test(cx),
+            Some(("100".to_string(), "3".to_string()))
+        );
+
+        window.click("resize-height", cx);
+        window.render_frame(cx);
+        window.click("resize-confirm", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).active_document_dims_for_test(),
+            Some((100, 3)),
+            "blurring an unedited linked height field preserves the typed width 100x3"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn color_picker_outside_click_commits_hex_restores_invalid_and_keeps_keyboard_flow(
     cx: &mut gpui_kit::TestAppContext,
 ) {
@@ -281,6 +317,22 @@ fn color_picker_outside_click_commits_hex_restores_invalid_and_keeps_keyboard_fl
         window.render_frame(cx);
         window.input("12", cx);
         window.render_frame(cx);
+        let hex_bounds = window.find("color-picker-hex").bounds();
+        let hex_padding_point = point(hex_bounds.origin.x + px(3.0), hex_bounds.center().y);
+        click_window_point(window, hex_padding_point, cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .expect("picker open")
+                .hex
+                .as_str(),
+            "12",
+            "clicking inside color-picker-hex horizontal padding preserves the incomplete draft"
+        );
         click_window_point(window, blank_point, cx);
         assert_eq!(
             content
