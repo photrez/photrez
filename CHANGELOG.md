@@ -4,6 +4,37 @@ All notable changes to Photrez will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once stable releases begin.
 
+## [0.2.1] - 2026-12-30
+
+**0.2.1 - GPU & Cursors Everywhere.** Hardware-accelerated GPU viewport rendering and unified native custom cursors now ship across Windows, macOS, and Linux, paired with selection-clipped painting, dialog and toolbar interaction polish, and an updated Rust and GPUI runtime.
+
+### Added
+
+- **macOS Metal GPU viewport backend** - pure-Rust MSL tiled compositor (`MTLStorageMode::Private` 256 px tile pool, indirection table, `BelowCache`, external refcounted `MTLTexture` presentation) with `Auto (GPU)` default on Apple Silicon, live pixel differential verification in CI, and automatic CPU fallback.
+- **Linux `wgpu` GPU viewport backend** - safe-Rust WGSL tiled compositor supporting Vulkan and OpenGL/GLES 3.0 downlevel paths with `Auto (GPU)` default, verified on Mesa Lavapipe and llvmpipe in CI.
+- **3-layer GPU safe-default safeguards** - 16x16 startup canary self-test (verifying alpha, non-Normal blend modes, adjustments, transforms, and Y-orientation against the CPU reference) and a version-stamped crash sentinel (`gpu-probe.lock`) across Windows, macOS, and Linux that prevents crash loops while resetting cleanly on version upgrades and allowing manual retry via `Settings -> Performance` or `PHOTREZ_GPU_VIEWPORT=1`.
+- **Unified 3-OS native custom cursors** - DPI-aware Windows cursors (`CreateIconFromResourceEx`), Retina-ready macOS `NSCursor` images, and Wayland/X11 Linux cursors integrated directly into GPUI hit-testing and pointer capture, retiring Win32 `WM_SETCURSOR` subclassing and macOS `NSCursor::hide()` FFI in `crates/photrez`.
+- **Selection-clipped brush painting & inverted selection marquee** - Brush and Eraser live previews (GPU and CPU) and commits clip to active selections without ghost undo entries on no-op strokes; inverted selections render a 0.5 px inset outer marching-ants ring, suppress empty full-canvas inverted marquees, and highlight the `Invert` option toggle.
+
+### Changed
+
+- **Upgraded GPUI and core dependencies** - upgraded `gpui-kit` and `gpui-component` to `1.2.0`, rebased `photrez/gpui-fast` onto `0.1.25` with external GPU texture binding and native custom cursor support, bumped `rust-version` to `1.100.0`, and upgraded `tiny-skia` (`0.12.0`), `zip` (`9.10.1`), `rmcp` (`3.17.1`), `tokio` (`1.55.1`), and `uuid` (`1.30.0`), removing duplicate raster and UI crates from `Cargo.lock`.
+- **Selection option bar layout** - leads with a consistent `Select` tool pill alongside a compact `Rectangle` / `Ellipse` mode selector and unifies the `Text` tool pill border and dropdown hover feedback.
+- **Unified small icon-button feedback** - standardized hover/press fill states and icon tint inheritance across layers, adjustments, typography, option bars, title bar, document tabs, dock, tool rail, and Print controls.
+
+### Fixed
+
+- **Dialog text-field outside-click commit and blur** - clicking outside active text fields in New Document, Resize Canvas, Color Picker, and Print commits and blurs cleanly while preserving clicks inside horizontal field padding, and idle text fields consistently display an `IBeam` cursor.
+- **Document lifecycle and editor edge cases** - pending inline numeric and crop edits commit cleanly before switching documents or dropping mixed files; crop state clears on document close; `paint_as_is_adjustments` prunes on document close; layer double-click and text edit respect visibility; narrow `< 1024px` title-bar/tab-strip layout stays aligned; mixed `.ptz` and image drops preserve order; `Layer > Delete` and the Layers footer share one delete-eligibility check; inverted selection zoom fits the full canvas and paste starts at `(0, 0)`.
+
+### Known limitations
+
+- **Print is Windows-only.** macOS and Linux return a typed unsupported-platform error in the Print dialog; PNG, JPEG, and WebP export work on all three platforms.
+- **WebP export is lossless-only.** The quality slider in the Export dialog applies to JPEG only.
+- **Hardware validation notes.** macOS Metal and Linux `wgpu` GPU viewports and custom cursors are verified in automated 3-OS CI and guarded by the startup self-test and crash sentinel, but live visual cursor alignment on physical macOS/Linux hardware and legacy Intel HD 4600 Windows GPUs remain community-validation items. Switch to `Settings -> Performance -> CPU Only` anytime if needed.
+- **Installers and archives are unsigned / ad-hoc signed.** Verify downloads with `SHA256SUMS` and GitHub Build Provenance (`gh attestation verify`). There is no auto-updater.
+- **No screen-reader accessibility tree.** The current GPUI runtime exposes no platform accessibility provider.
+
 ## [0.2.0] - 2026-12-28
 
 **0.2.0 - The Native Update.** The editor is one native Rust application: GPUI draws the window, menus, canvas and panels, while `photrez-core` owns the document, pixels and history.

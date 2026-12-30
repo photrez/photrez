@@ -5,14 +5,14 @@
 <h1 align="center">Photrez</h1>
 
 <p align="center">
-  <b>A native image editor for layered work.</b><br>
-  Raster layers, selections, transforms, text, shapes, print and export in one Rust application.<br>
-  No embedded browser, no account, no telemetry.
+  <b>Fast, lightweight image editing that feels familiar.</b><br>
+  Layers, selections, text, shapes, print, and export in a clean desktop app — GPU-accelerated on Windows, macOS, and Linux.<br>
+  Offline, open source, no account or telemetry.
 </p>
 
 <p align="center">
   <a href="https://github.com/photrez/photrez/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/photrez/photrez/ci.yml?branch=main&label=ci&style=flat-square&labelColor=1f1f23"></a>
-  <img alt="Release: v0.2.0" src="https://img.shields.io/badge/release-v0.2.0-E15A17?style=flat-square&labelColor=1f1f23">
+  <img alt="Release: v0.2.1" src="https://img.shields.io/badge/release-v0.2.1-E15A17?style=flat-square&labelColor=1f1f23">
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b7410e?style=flat-square&labelColor=1f1f23">
   <img alt="UI: GPUI" src="https://img.shields.io/badge/ui-GPUI-6b7280?style=flat-square&labelColor=1f1f23">
   <img alt="Windows, macOS and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6b7280?style=flat-square&labelColor=1f1f23">
@@ -38,17 +38,17 @@
 
 ## What this is
 
-Photrez is a local-first image editor written in Rust. GPUI draws the window, menus, canvas and panels. The `photrez-core` engine owns the document, pixels and history. The two parts share one process, so the UI projects core state and never becomes a second document authority.
+Photrez is a fast, local-first desktop image editor built for everyday layered work. It starts quickly, keeps memory use bounded with sparse 256 px copy-on-write tiles and lazy mipmaps, and renders with GPU viewport acceleration on Windows (Direct3D 11), macOS (Metal), and Linux (`wgpu` Vulkan and OpenGL/GLES 3.0), each guarded by a startup self-test, crash sentinel, and automatic CPU fallback.
 
-It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP), saves `.ptz` projects or flat images, and exports PNG, JPEG or WebP files. Photrez ships in 15 UI languages and runs with GPU viewport acceleration on Windows (Direct3D 11), macOS (Metal), and Linux (`wgpu` Vulkan and OpenGL/GLES 3.0), each guarded by a startup self-test and crash sentinel with automatic CPU fallback.
+It opens layered `.ptz` projects and common raster images (PNG, JPEG, WebP, BMP), saves `.ptz` projects or flat images, exports PNG, JPEG, or WebP files, and ships in 15 UI languages. Under the hood, GPUI draws the desktop interface and `photrez-core` owns the document, pixels, and history in one native Rust process.
 
 ## Features
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>One native process</h3>
-      <p>GPUI draws the window and the Rust core owns the document. Sparse 256 px copy-on-write tiles and lazy mipmaps keep memory bounded with no embedded browser, JavaScript runtime or IPC bridge.</p>
+      <h3>Fast, lightweight canvas</h3>
+      <p>Sparse 256 px copy-on-write tiles and lazy mipmaps keep memory bounded while staying responsive on layered documents.</p>
       <p>Windows (Direct3D 11), macOS (Metal), and Linux (<code>wgpu</code> Vulkan / OpenGL ES 3.0) default to <code>Auto (GPU)</code> with a startup self-test, crash sentinel, automatic CPU fallback, and a live <code>CPU Only</code> toggle.</p>
     </td>
     <td width="50%" valign="top">
@@ -103,11 +103,11 @@ The screenshots come from the native GPUI build, not from the archived predecess
 
 Native installers and portable archives are published on the [releases page](https://github.com/photrez/photrez/releases):
 
-- **Windows 10/11 (64-bit):** recommended `Photrez-0.2.0-x64-setup.exe` (per-user NSIS installer into `%LOCALAPPDATA%\Programs\Photrez` with Start Menu entry, `.ptz` file association and *Open with* registration, no administrator rights needed), or portable `Photrez-0.2.0-windows-x64-portable.zip`.
-- **macOS 12+ (Apple silicon):** recommended `Photrez-0.2.0-macos-arm64.dmg` (drag `Photrez.app` into `Applications`; ad-hoc signed with `.ptz` Finder open support), or portable `Photrez-0.2.0-macos-arm64-portable.tar.gz`.
-- **Linux (X11 or Wayland, x64):** recommended `Photrez-0.2.0-linux-amd64.deb` (Debian/Ubuntu), `Photrez-0.2.0-linux-x86_64.rpm` (Fedora/RHEL), `Photrez-0.2.0-linux-x86_64.AppImage` (universal portable), or `Photrez-0.2.0-linux-x64-portable.tar.xz`.
+- **Windows 10/11 (64-bit):** recommended `Photrez-0.2.1-x64-setup.exe` (per-user NSIS installer into `%LOCALAPPDATA%\Programs\Photrez` with Start Menu entry, `.ptz` file association and *Open with* registration, no administrator rights needed), or portable `Photrez-0.2.1-windows-x64-portable.zip`.
+- **macOS 12+ (Apple silicon):** recommended `Photrez-0.2.1-macos-arm64.dmg` (drag `Photrez.app` into `Applications`; ad-hoc signed with `.ptz` Finder open support), or portable `Photrez-0.2.1-macos-arm64-portable.tar.gz`.
+- **Linux (X11 or Wayland, x64):** recommended `Photrez-0.2.1-linux-amd64.deb` (Debian/Ubuntu), `Photrez-0.2.1-linux-x86_64.rpm` (Fedora/RHEL), `Photrez-0.2.1-linux-x86_64.AppImage` (universal portable), or `Photrez-0.2.1-linux-x64-portable.tar.xz`.
 
-Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. On Windows, the `v0.2.0` installer installs into `%LOCALAPPDATA%\Programs\Photrez` so upgrading over an existing `v0.1.0` installation safely updates shortcuts and Add/Remove Programs entries without touching `%APPDATA%\photrez` or `%LOCALAPPDATA%\photrez`. Existing `.ptz` project files from `v0.1.0` open directly.
+Photrez keeps settings in `%APPDATA%\photrez` and its cache and autosave archives in `%LOCALAPPDATA%\photrez`. On Windows, the installer installs into `%LOCALAPPDATA%\Programs\Photrez` so upgrading over an existing installation safely updates shortcuts and Add/Remove Programs entries without touching `%APPDATA%\photrez` or `%LOCALAPPDATA%\photrez`. Existing `.ptz` project files from `v0.1.0` onward open directly.
 
 Every installer and archive bundles `LICENSE`, `NOTICE` and `THIRD_PARTY.md`. Verify downloaded files with `sha256sum -c SHA256SUMS` or GitHub Build Provenance (`gh attestation verify <file> --repo photrez/photrez`) before running. Windows builds are unsigned and macOS bundles are ad-hoc signed, so SmartScreen or Gatekeeper may ask to confirm on first launch. There is no auto-updater.
 
