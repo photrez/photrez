@@ -283,6 +283,8 @@ pub(super) fn position_size(
                             .text_size(px(11.0))
                             .text_color(color::TEXT)
                             .cursor_pointer()
+                            .hover(|s| s.bg(crate::components::ui::HOVER_FILL))
+                            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
                             .on_click(cx.listener(
                                 move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
                                     cx.stop_propagation();
@@ -335,6 +337,8 @@ pub(super) fn position_size(
                             .text_size(px(11.0))
                             .text_color(color::TEXT)
                             .cursor_pointer()
+                            .hover(|s| s.bg(crate::components::ui::HOVER_FILL))
+                            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
                             .on_click(cx.listener(
                                 move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
                                     cx.stop_propagation();
@@ -377,6 +381,8 @@ pub(super) fn position_size(
                             .text_size(px(11.0))
                             .text_color(color::TEXT)
                             .cursor_pointer()
+                            .hover(|s| s.bg(crate::components::ui::HOVER_FILL))
+                            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
                             .on_click(cx.listener(
                                 move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
                                     cx.stop_propagation();
@@ -430,6 +436,8 @@ pub(super) fn position_size(
                             .text_size(px(11.0))
                             .text_color(color::TEXT)
                             .cursor_pointer()
+                            .hover(|s| s.bg(crate::components::ui::HOVER_FILL))
+                            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
                             .on_click(cx.listener(
                                 move |_app, event: &gpui_kit::ClickEvent, _window, cx| {
                                     cx.stop_propagation();

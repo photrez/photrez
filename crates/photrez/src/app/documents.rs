@@ -135,6 +135,8 @@ impl App {
         self.clear_navigator_preview();
         self.cancel_zoom_animation();
         self.cancel_canvas_gesture(cx);
+        self.commit_num_field(cx);
+        self.crop_commit_edit(cx);
         self.cancel_color_picker_for_document_change(cx);
         if self.state.read(cx).text_edit.is_some() {
             // A refused commit keeps the draft open; do not switch away from it.
@@ -289,6 +291,8 @@ impl App {
         self.evict_layer_thumb_cache(doc_id);
         self.paint_job_generations
             .retain(|(cached_doc, _), _| cached_doc != doc_id);
+        self.paint_as_is_adjustments
+            .retain(|(cached_doc, ..)| cached_doc != doc_id);
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self
@@ -348,6 +352,8 @@ impl App {
             state.color_picker = None;
             state.rename_layer = None;
             state.num_field = None;
+            state.crop.edit = None;
+            state.crop.edit_dirty = false;
             state.selected_shape = None;
             state.selection_drag = None;
             state.hud = None;

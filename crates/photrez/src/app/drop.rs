@@ -64,6 +64,8 @@ impl App {
                         }
                     }
                 } else {
+                    self.commit_num_field(cx);
+                    self.crop_commit_edit(cx);
                     let (projects, images): (Vec<_>, Vec<_>) =
                         paths.into_iter().partition(|path| is_project(path));
                     let image_placement = if images.is_empty() {
@@ -84,16 +86,16 @@ impl App {
                             None => ((0.0, 0.0), false),
                         })
                     };
-                    for path in projects {
-                        if let Err(error) = self.open_path_file(&path, cx) {
-                            errors.push(error);
-                        }
-                    }
                     if let Some((base, center)) = image_placement
                         && let Err(error) =
                             self.drop_files_as_layers(&images, &doc_id, base, center, cx)
                     {
                         errors.push(error);
+                    }
+                    for path in projects {
+                        if let Err(error) = self.open_path_file(&path, cx) {
+                            errors.push(error);
+                        }
                     }
                 }
             }

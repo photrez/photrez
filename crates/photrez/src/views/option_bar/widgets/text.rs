@@ -71,6 +71,7 @@ pub(in super::super) fn text_toggle_action(
                 color::WHITE_5
             })
         })
+        .active(|s| s.bg(ui::PRESS_FILL))
         .text_color(if active {
             color::ACCENT
         } else {

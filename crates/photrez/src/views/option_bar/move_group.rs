@@ -125,6 +125,7 @@ pub(super) fn square_icon_button(
     if enabled {
         button = button
             .hover(|s| s.bg(color::FIELD).text_color(color::WHITE))
+            .active(|s| s.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
             );

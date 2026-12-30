@@ -687,6 +687,7 @@ impl App {
                     .as_ref()
                     .map(|document| document.canvas.dimensions()),
             )
+            && !selection.inverted.unwrap_or(false)
             && let Some((x, y)) = canvas_doc_coords_free(
                 position,
                 &self.canvas_bounds,

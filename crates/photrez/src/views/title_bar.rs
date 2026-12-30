@@ -342,7 +342,7 @@ fn undo_group(
             app.history_shortcut(true, cx);
         }))
         .child(rule())
-        .when(window.bounds().size.width < px(1024.0), |row| {
+        .when(window.viewport_size().width < px(1024.0), |row| {
             row.child(panel_toggle(dock_open, state, cx))
         })
 }
@@ -362,7 +362,9 @@ fn panel_toggle(
         .items_center()
         .justify_center()
         .rounded(px(title::RADIUS))
+        .text_color(color::ICON)
         .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(move |_app, _event, _window, cx| {
             state.update(cx, |state, _| state.dock_open = !state.dock_open);
             cx.notify();
@@ -374,8 +376,7 @@ fn panel_toggle(
                 } else {
                     icons::PANEL_RIGHT_OPEN
                 })
-                .size(px(title::ICON_16))
-                .text_color(color::ICON),
+                .size(px(title::ICON_16)),
         )
 }
 
@@ -418,6 +419,7 @@ fn icon_button(
     if enabled {
         button = button
             .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))
+            .active(|s| s.bg(ui::PRESS_FILL))
             .on_click(cx.listener(move |app, _: &ClickEvent, _window, cx| action(app, cx)));
     } else {
         button = button.opacity(0.4);

@@ -298,6 +298,9 @@ impl App {
             .loaded_document()
             .content_snapshot();
         let selection = content.selection.as_ref()?;
+        if selection.inverted == Some(true) {
+            return None;
+        }
         Some((
             selection.x as f32,
             selection.y as f32,

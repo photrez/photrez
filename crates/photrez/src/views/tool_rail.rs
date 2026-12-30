@@ -245,9 +245,12 @@ fn tool_button(
         )
         .on_hover(on_hover);
     if enabled {
-        button = button.on_click(on_click).when(tool.has_variants, |el| {
-            el.on_mouse_down(MouseButton::Right, on_right_click)
-        });
+        button = button
+            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
+            .on_click(on_click)
+            .when(tool.has_variants, |el| {
+                el.on_mouse_down(MouseButton::Right, on_right_click)
+            });
     }
     button
         .when(active, |el| {
@@ -512,7 +515,6 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         .shadow_sm()
         .opacity(0.)
         .group_hover("swatch", |s| s.opacity(1.))
-        .hover(|s| s.text_color(color::TEXT))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|app, _, _, cx| app.dismiss_tooltip_on_click(cx)),
@@ -521,16 +523,21 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
             app.set_tooltip(hovered.then(|| "rail-tooltip-swap".to_string()), cx);
         }));
     if enabled {
-        button = button.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _, cx| {
-            cx.stop_propagation();
-            app.swap_colors(cx);
-        }));
+        button = button
+            .hover(|s| {
+                s.bg(crate::components::ui::HOVER_FILL)
+                    .text_color(color::TEXT)
+            })
+            .active(|s| s.bg(crate::components::ui::PRESS_FILL))
+            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                app.swap_colors(cx);
+            }));
     }
     button.child(
         Icon::default()
             .data(icons::with_stroke(icons::SWAP_COLORS, 2.4))
-            .size(px(dim::SWAP_ICON))
-            .text_color(color::ICON),
+            .size(px(dim::SWAP_ICON)),
     )
 }
 
