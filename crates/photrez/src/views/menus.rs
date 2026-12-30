@@ -545,7 +545,7 @@ fn image_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     menu_shell(menu_entries(entries))
 }
 
-fn can_delete_selected_layers(state: &AppState) -> bool {
+pub(crate) fn can_delete_selected_layers(state: &AppState) -> bool {
     let total_layers = state.layers.len();
     if !state.has_document || total_layers <= 1 || state.selected_layers.is_empty() {
         return false;

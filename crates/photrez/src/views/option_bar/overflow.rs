@@ -196,6 +196,57 @@ pub(super) fn overflow_icon_button(
     if enabled {
         button = button
             .hover(|s| s.bg(color::FIELD).text_color(color::TEXT))
+            .active(|s| s.bg(ui::PRESS_FILL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
+            );
+    } else {
+        button = button.opacity(0.35);
+    }
+    button
+}
+
+pub(super) fn overflow_icon_toggle(
+    id: &'static str,
+    icon: &'static [u8],
+    enabled: bool,
+    active: bool,
+    cx: &Context<crate::app::App>,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> impl IntoElement {
+    let lit = enabled && active;
+    let mut button = div()
+        .id(id)
+        .test_support()
+        .aria_selected(lit)
+        .h(px(26.0))
+        .w(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_SM))
+        .when(lit, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+                .text_color(color::ACCENT)
+        })
+        .when(!lit, |el| el.text_color(color::TEXT_DIM))
+        .child(
+            Icon::default()
+                .data(icons::with_stroke(icon, STROKE_ICON))
+                .size(px(ICON_LG)),
+        );
+    if enabled {
+        button = button
+            .hover(move |s| {
+                if lit {
+                    s.bg(color::ACCENT_15).text_color(color::ACCENT)
+                } else {
+                    s.bg(color::FIELD).text_color(color::TEXT)
+                }
+            })
+            .active(|s| s.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
             );
@@ -320,9 +371,103 @@ pub(super) fn overflow_menu_row(
             )
         });
     if enabled {
-        row = row.hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL)).on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
-        );
+        row = row
+            .hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
+            .active(|s| s.bg(ui::PRESS_FILL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
+            );
+    } else {
+        row = row.opacity(0.35);
+    }
+    row
+}
+
+pub(super) struct OverflowToggleRow {
+    pub id: &'static str,
+    pub label: String,
+    pub icon: &'static [u8],
+    pub shortcut: Option<&'static str>,
+    pub enabled: bool,
+    pub active: bool,
+}
+
+pub(super) fn overflow_menu_toggle_row(
+    spec: OverflowToggleRow,
+    cx: &Context<crate::app::App>,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> impl IntoElement {
+    let OverflowToggleRow {
+        id,
+        label,
+        icon,
+        shortcut,
+        enabled,
+        active,
+    } = spec;
+    let lit = enabled && active;
+    let mut row = div()
+        .id(id)
+        .test_support()
+        .aria_selected(lit)
+        .w_full()
+        .h(px(28.0))
+        .h_flex()
+        .items_center()
+        .gap(px(GAP))
+        .px(px(12.0))
+        .rounded(px(RADIUS_SM))
+        .text_size(px(TEXT_SM))
+        .when(lit, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+                .text_color(color::ACCENT)
+        })
+        .when(!lit, |el| {
+            el.text_color(if enabled {
+                color::TEXT
+            } else {
+                color::TEXT_DIM
+            })
+        })
+        .child(
+            Icon::default()
+                .data(icons::with_stroke(icon, STROKE_ICON))
+                .size(px(ICON_MD))
+                .text_color(if lit { color::ACCENT } else { color::TEXT_DIM }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .when_some(shortcut, |el, shortcut| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(TEXT_XS))
+                    .text_color(if lit { color::ACCENT } else { color::TEXT_DIM })
+                    .child(shortcut),
+            )
+        });
+    if enabled {
+        row = row
+            .hover(move |s| {
+                if lit {
+                    s.bg(color::ACCENT_15)
+                } else {
+                    s.bg(ui::MENU_ROW_HOVER_FILL)
+                }
+            })
+            .active(|s| s.bg(ui::PRESS_FILL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
+            );
     } else {
         row = row.opacity(0.35);
     }

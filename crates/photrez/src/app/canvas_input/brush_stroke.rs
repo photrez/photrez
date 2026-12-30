@@ -545,59 +545,87 @@ impl App {
             commit_phases.raster_us = buffer.raster_us();
         }
         let target_epoch = self.brush_target_epoch.take();
-        let lock_transparency = self
+        let (lock_transparency, selection_coverage) = self
             .sessions
             .get(&doc_id)
             .map(|session| session.loaded_document().content_snapshot())
-            .and_then(|content| {
-                content
-                    .layers
-                    .iter()
-                    .find(|layer| layer.id == layer_id)
-                    .map(|layer| layer.lock_transparency == Some(true))
+            .map(|content| {
+                let layer = content.layers.iter().find(|layer| layer.id == layer_id);
+                let lock = layer.is_some_and(|layer| layer.lock_transparency == Some(true));
+                let coverage = content.selection.and_then(|selection| {
+                    layer.map(|layer| {
+                        crate::app::selection::SelectionCoverage::new(
+                            &layer.transform,
+                            layer.width,
+                            layer.height,
+                            selection,
+                        )
+                    })
+                });
+                (lock, coverage)
             })
-            .unwrap_or(false);
-        let committed = self.sessions.get_mut(&doc_id).and_then(|session| {
-            let document = &mut session.loaded_document_mut().document;
-            let layer = document.get_layer(&layer_id)?;
-            // Another writer (a bridge fill, an adjustment bake) may have changed
-            // the layer while the stroke was live; the seeded tiles would then
-            // overwrite its pixels outside the dab.
-            let stale = target_epoch.is_some_and(|epoch| layer.epoch() != epoch);
-            let (patches, _patch_us) = if stale {
-                photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
-                    layer.width,
-                    layer.height,
-                )
-                .into_patches(layer, &dabs, brush, eraser, &raster_tip)
-            } else {
-                buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip)
-            };
-            let mut patches = patches;
-            if lock_transparency {
-                for patch in &mut patches {
-                    preserve_patch_alpha(layer, patch);
+            .unwrap_or((false, None));
+        let commit_outcome = self
+            .sessions
+            .get_mut(&doc_id)
+            .and_then(|session| {
+                let document = &mut session.loaded_document_mut().document;
+                let layer = document.get_layer(&layer_id)?;
+                // Re-stamp over canonical pixels if another writer mutated the layer mid-stroke.
+                let stale = target_epoch.is_some_and(|epoch| layer.epoch() != epoch);
+                let (mut patches, _patch_us) = if stale {
+                    photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
+                        layer.width,
+                        layer.height,
+                    )
+                    .into_patches(layer, &dabs, brush, eraser, &raster_tip)
+                } else {
+                    buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip)
+                };
+                if lock_transparency {
+                    for patch in &mut patches {
+                        preserve_patch_alpha(layer, patch);
+                    }
                 }
-            }
-            #[cfg(feature = "input-measurement")]
-            {
-                commit_phases.patch_us = _patch_us;
-            }
-            let _started = std::time::Instant::now();
-            let result = document.apply_pixel_patch(&layer_id, patches);
-            #[cfg(feature = "input-measurement")]
-            if result.is_some() {
-                commit_phases.apply_us =
-                    u64::try_from(_started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            }
-            result
-        });
+                if let Some(coverage) = selection_coverage.as_ref() {
+                    for patch in &mut patches {
+                        clip_patch_to_selection(layer, patch, coverage);
+                    }
+                    if !patches
+                        .iter()
+                        .any(|patch| patch_differs_from_layer(layer, patch))
+                    {
+                        return Some(BrushCommitOutcome::NoOp);
+                    }
+                }
+                #[cfg(feature = "input-measurement")]
+                {
+                    commit_phases.patch_us = _patch_us;
+                }
+                let _started = std::time::Instant::now();
+                let result = document.apply_pixel_patch(&layer_id, patches);
+                #[cfg(feature = "input-measurement")]
+                if result.is_some() {
+                    commit_phases.apply_us =
+                        u64::try_from(_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                }
+                result.map(|(after, _epoch, _version)| BrushCommitOutcome::Committed {
+                    after,
+                    #[cfg(feature = "input-measurement")]
+                    epoch: _epoch,
+                    #[cfg(feature = "input-measurement")]
+                    version: _version,
+                })
+            })
+            .unwrap_or(BrushCommitOutcome::Refused);
         #[cfg(feature = "input-measurement")]
-        let commit_stamp = committed
-            .as_ref()
-            .map(|(_, epoch, version)| (std::time::Instant::now(), *epoch, *version));
-        let after = committed.map(|(after, _, _)| after);
-        let committed_ok = after.is_some();
+        let commit_stamp = match &commit_outcome {
+            BrushCommitOutcome::Committed { epoch, version, .. } => {
+                Some((std::time::Instant::now(), *epoch, *version))
+            }
+            BrushCommitOutcome::NoOp | BrushCommitOutcome::Refused => None,
+        };
+        let committed_ok = matches!(commit_outcome, BrushCommitOutcome::Committed { .. });
         let single_layer = self.can_patch_single_layer(&doc_id);
 
         self.input.cleanup();
@@ -609,75 +637,83 @@ impl App {
             .map(|active| active.canvas.discard_preview_patches())
             .unwrap_or_default();
         self.retired_textures.extend(retired_previews);
-        if let Some(after) = after {
-            #[cfg(feature = "input-measurement")]
-            let mut refresh_succeeded = false;
-            if let Err(error) = self.sessions.mark_history_dirty(&doc_id) {
-                self.show_action_error(format!("Brush: dirty state failed: {error:?}"), cx);
-            } else {
-                // A healthy GPU viewport reads canonical tiles, so the CPU
-                // canvas stays stale and is rebuilt only on a refusal.
-                let display = if self.gpu_viewport.healthy() {
-                    self.refresh_after_edit(cx)
-                } else if single_layer {
-                    self.display_after_brush(&doc_id, &after, cx)
+        match commit_outcome {
+            BrushCommitOutcome::Committed { after, .. } => {
+                #[cfg(feature = "input-measurement")]
+                let mut refresh_succeeded = false;
+                if let Err(error) = self.sessions.mark_history_dirty(&doc_id) {
+                    self.show_action_error(format!("Brush: dirty state failed: {error:?}"), cx);
                 } else {
-                    self.display_after_tile_edit(&doc_id, &layer_id, &after, cx)
-                };
-                match display {
-                    Ok(()) => {
-                        self.set_status_error(None, cx);
-                        #[cfg(feature = "input-measurement")]
-                        {
-                            refresh_succeeded = true;
+                    // GPU reads canonical tiles directly; CPU canvas rebuilds only on refusal.
+                    let display = if self.gpu_viewport.healthy() {
+                        self.refresh_after_edit(cx)
+                    } else if single_layer {
+                        self.display_after_brush(&doc_id, &after, cx)
+                    } else {
+                        self.display_after_tile_edit(&doc_id, &layer_id, &after, cx)
+                    };
+                    match display {
+                        Ok(()) => {
+                            self.set_status_error(None, cx);
+                            #[cfg(feature = "input-measurement")]
+                            {
+                                refresh_succeeded = true;
+                            }
                         }
-                    }
-                    Err(patch_error) => {
-                        eprintln!(
-                            "photrez: brush display patch failed: {patch_error}; falling back to full refresh"
-                        );
-                        match self.refresh_after_edit(cx) {
-                            Ok(()) => {
-                                self.set_status_error(None, cx);
-                                #[cfg(feature = "input-measurement")]
-                                {
-                                    refresh_succeeded = true;
+                        Err(patch_error) => {
+                            eprintln!(
+                                "photrez: brush display patch failed: {patch_error}; falling back to full refresh"
+                            );
+                            match self.refresh_after_edit(cx) {
+                                Ok(()) => {
+                                    self.set_status_error(None, cx);
+                                    #[cfg(feature = "input-measurement")]
+                                    {
+                                        refresh_succeeded = true;
+                                    }
+                                }
+                                Err(full_error) => {
+                                    self.show_action_error(
+                                        format!("Brush: display refresh failed: {full_error}"),
+                                        cx,
+                                    );
                                 }
                             }
-                            Err(full_error) => {
-                                self.show_action_error(
-                                    format!("Brush: display refresh failed: {full_error}"),
-                                    cx,
-                                );
-                            }
                         }
                     }
                 }
-            }
-            #[cfg(feature = "input-measurement")]
-            if let Some((at, epoch, version)) = commit_stamp {
-                let refresh = if refresh_succeeded {
-                    crate::app::measurement::RefreshOutcome::Succeeded
-                } else {
-                    crate::app::measurement::RefreshOutcome::Failed
-                };
-                if let Some(receipt) = self.measurement.finish_commit(
-                    at,
-                    &doc_id,
-                    &layer_id,
-                    epoch,
-                    version,
-                    refresh,
-                    commit_phases,
-                ) {
-                    cx.emit(receipt);
+                #[cfg(feature = "input-measurement")]
+                if let Some((at, epoch, version)) = commit_stamp {
+                    let refresh = if refresh_succeeded {
+                        crate::app::measurement::RefreshOutcome::Succeeded
+                    } else {
+                        crate::app::measurement::RefreshOutcome::Failed
+                    };
+                    if let Some(receipt) = self.measurement.finish_commit(
+                        at,
+                        &doc_id,
+                        &layer_id,
+                        epoch,
+                        version,
+                        refresh,
+                        commit_phases,
+                    ) {
+                        cx.emit(receipt);
+                    }
                 }
             }
-        } else {
-            #[cfg(feature = "input-measurement")]
-            self.measurement.refused_commit();
-            let _ = self.refresh_after_edit(cx);
-            self.show_action_error("Brush: the stroke commit was refused", cx);
+            BrushCommitOutcome::NoOp => {
+                #[cfg(feature = "input-measurement")]
+                self.measurement.refused_commit();
+                self.set_status_error(None, cx);
+                cx.notify();
+            }
+            BrushCommitOutcome::Refused => {
+                #[cfg(feature = "input-measurement")]
+                self.measurement.refused_commit();
+                let _ = self.refresh_after_edit(cx);
+                self.show_action_error("Brush: the stroke commit was refused", cx);
+            }
         }
         if committed_ok {
             // The label follows the tool, not the stroke's blend mode.
@@ -866,19 +902,30 @@ impl App {
         else {
             return;
         };
-        let lock_transparency = self
+        let (lock_transparency, selection_coverage) = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| {
-                session
-                    .loaded_document()
-                    .content_snapshot()
+            .map(|session| session.loaded_document().content_snapshot())
+            .map(|content| {
+                let candidate = content
                     .layers
                     .iter()
-                    .find(|candidate| candidate.id == layer_id)
-                    .map(|candidate| candidate.lock_transparency == Some(true))
+                    .find(|candidate| candidate.id == layer_id);
+                let lock =
+                    candidate.is_some_and(|candidate| candidate.lock_transparency == Some(true));
+                let coverage = content.selection.and_then(|selection| {
+                    candidate.map(|candidate| {
+                        crate::app::selection::SelectionCoverage::new(
+                            &candidate.transform,
+                            candidate.width,
+                            candidate.height,
+                            selection,
+                        )
+                    })
+                });
+                (lock, coverage)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
         let layer_epoch = layer.epoch();
         let rebuild = self.stroke_preview.as_ref().is_none_or(|preview| {
             preview.doc_id != doc_id
@@ -919,21 +966,18 @@ impl App {
             let Some(mut rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
                 continue;
             };
-            if lock_transparency {
-                // Same constraint as the CPU preview and the commit: the
-                // layer's alpha wins over the stroke's.
-                let row_bytes = w as usize * 4;
-                let mut canonical = vec![0u8; rgba.len()];
-                for row in 0..h {
-                    layer.read_row_into(
-                        x,
-                        y + row,
-                        w,
-                        &mut canonical[row as usize * row_bytes..][..row_bytes],
-                    );
-                }
-                super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
-            }
+            mask_stroke_region(
+                layer,
+                StrokeRegion {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                },
+                &mut rgba,
+                lock_transparency,
+                selection_coverage.as_ref(),
+            );
             preview.grid.write_region(x, y, w, h, &rgba);
             if w > 0 && h > 0 {
                 min_tile_x = min_tile_x.min(x / tile_size);
@@ -973,12 +1017,20 @@ impl App {
             let Some(layer) = loaded.document.get_layer(layer_id) else {
                 return Ok(false);
             };
-            let lock_transparency = loaded
-                .content_snapshot()
-                .layers
-                .iter()
-                .find(|layer| layer.id == layer_id)
-                .is_some_and(|layer| layer.lock_transparency == Some(true));
+            let content = loaded.content_snapshot();
+            let layer_meta = content.layers.iter().find(|layer| layer.id == layer_id);
+            let lock_transparency =
+                layer_meta.is_some_and(|layer| layer.lock_transparency == Some(true));
+            let selection_coverage = content.selection.and_then(|selection| {
+                layer_meta.map(|layer| {
+                    crate::app::selection::SelectionCoverage::new(
+                        &layer.transform,
+                        layer.width,
+                        layer.height,
+                        selection,
+                    )
+                })
+            });
             let Some(mut rgba) = stroke.buffer.region_rgba(
                 layer,
                 layer_region.0,
@@ -988,19 +1040,18 @@ impl App {
             ) else {
                 return Ok(false);
             };
-            if lock_transparency {
-                let row_bytes = layer_region.2 as usize * 4;
-                let mut canonical = vec![0u8; rgba.len()];
-                for row in 0..layer_region.3 as usize {
-                    layer.read_row_into(
-                        layer_region.0,
-                        layer_region.1 + row as u32,
-                        layer_region.2,
-                        &mut canonical[row * row_bytes..][..row_bytes],
-                    );
-                }
-                super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
-            }
+            mask_stroke_region(
+                layer,
+                StrokeRegion {
+                    x: layer_region.0,
+                    y: layer_region.1,
+                    width: layer_region.2,
+                    height: layer_region.3,
+                },
+                &mut rgba,
+                lock_transparency,
+                selection_coverage.as_ref(),
+            );
             rgba
         };
         let (composite, scaled) = {
@@ -1378,6 +1429,100 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
             pixels: &self.pixels,
         })
     }
+}
+
+enum BrushCommitOutcome {
+    Committed {
+        after: Vec<photrez_core::raster::tile::TilePatch>,
+        #[cfg(feature = "input-measurement")]
+        epoch: u64,
+        #[cfg(feature = "input-measurement")]
+        version: u64,
+    },
+    NoOp,
+    Refused,
+}
+
+struct StrokeRegion {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+fn mask_stroke_region(
+    layer: &photrez_core::raster::layer::PixelLayer,
+    region: StrokeRegion,
+    rgba: &mut [u8],
+    lock_transparency: bool,
+    selection_coverage: Option<&crate::app::selection::SelectionCoverage>,
+) {
+    if !lock_transparency && selection_coverage.is_none() {
+        return;
+    }
+    let row_bytes = region.width as usize * 4;
+    let mut canonical = vec![0u8; rgba.len()];
+    for row in 0..region.height {
+        layer.read_row_into(
+            region.x,
+            region.y + row,
+            region.width,
+            &mut canonical[row as usize * row_bytes..][..row_bytes],
+        );
+    }
+    if lock_transparency {
+        super::tool_applies::preserve_locked_alpha(&canonical, rgba);
+    }
+    if let Some(coverage) = selection_coverage {
+        for row in 0..region.height {
+            let py = (region.y + row) as i32;
+            let row_offset = row as usize * row_bytes;
+            for col in 0..region.width {
+                if !coverage.covers((region.x + col) as i32, py) {
+                    let at = row_offset + col as usize * 4;
+                    rgba[at..at + 4].copy_from_slice(&canonical[at..at + 4]);
+                }
+            }
+        }
+    }
+}
+
+fn clip_patch_to_selection(
+    layer: &photrez_core::raster::layer::PixelLayer,
+    patch: &mut photrez_core::raster::tile::TilePatch,
+    coverage: &crate::app::selection::SelectionCoverage,
+) {
+    let row_bytes = patch.w * 4;
+    let mut canonical_row = vec![0u8; row_bytes];
+    for row in 0..patch.h {
+        let py = patch.y as u32 + row as u32;
+        layer.read_row_into(patch.x as u32, py, patch.w as u32, &mut canonical_row);
+        let row_offset = row * row_bytes;
+        for col in 0..patch.w {
+            if !coverage.covers(patch.x as i32 + col as i32, py as i32) {
+                let src = col * 4;
+                let dst = row_offset + src;
+                patch.data[dst..dst + 4].copy_from_slice(&canonical_row[src..src + 4]);
+            }
+        }
+    }
+}
+
+fn patch_differs_from_layer(
+    layer: &photrez_core::raster::layer::PixelLayer,
+    patch: &photrez_core::raster::tile::TilePatch,
+) -> bool {
+    let row_bytes = patch.w * 4;
+    let mut canonical_row = vec![0u8; row_bytes];
+    for row in 0..patch.h {
+        let py = patch.y as u32 + row as u32;
+        layer.read_row_into(patch.x as u32, py, patch.w as u32, &mut canonical_row);
+        let row_offset = row * row_bytes;
+        if patch.data[row_offset..row_offset + row_bytes] != canonical_row {
+            return true;
+        }
+    }
+    false
 }
 
 /// Keep every patched pixel's canonical alpha while RGB blends.

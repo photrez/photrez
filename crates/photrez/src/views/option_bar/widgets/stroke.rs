@@ -253,6 +253,9 @@ pub(super) fn stroke_toggle(
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .rounded(px(4.0))
+        .hover(|s| s.bg(ui::HOVER_FILL))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(if enabled {
             checked_box()

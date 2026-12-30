@@ -404,6 +404,7 @@ pub(crate) struct SelectionOverlay {
     pub h: f64,
     pub ellipse: bool,
     pub angle: f64,
+    pub inverted: bool,
     pub edit_mode: bool,
 }
 

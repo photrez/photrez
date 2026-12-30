@@ -994,6 +994,8 @@ impl App {
     ) -> Result<(), String> {
         loaded.document.set_max_depth(self.history_states);
         self.cancel_canvas_gesture(cx);
+        self.commit_num_field(cx);
+        self.crop_commit_edit(cx);
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
         }

@@ -328,7 +328,10 @@ fn background_lock_click_shows_the_warn_toast(cx: &mut gpui_kit::TestAppContext)
         {
             let state = content.read(cx).state_for_test().read(cx);
             assert_eq!(state.toasts.len(), 1, "the guarded click posts one toast");
-            assert_eq!(state.toasts[0].message, "Rename the layer to unlock");
+            assert_eq!(
+                state.toasts[0].message,
+                crate::i18n::t("layers.renameToUnlock")
+            );
             assert_eq!(state.toasts[0].severity, crate::state::ToastSeverity::Warn);
         }
         assert!(

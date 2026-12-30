@@ -755,7 +755,7 @@ fn layer_row(
                                 // Background layers never toggle their lock; one
                                 // only unlocks by being renamed.
                                 app.show_toast(
-                                    "Rename the layer to unlock",
+                                    crate::i18n::t("layers.renameToUnlock"),
                                     crate::state::ToastSeverity::Warn,
                                     cx,
                                 );
@@ -835,6 +835,7 @@ fn move_button(
     let button = match target {
         Some(target) => button
             .hover(|style| style.bg(color::WHITE_10))
+            .active(|style| style.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();
@@ -992,6 +993,7 @@ fn row_icon_button(id: String) -> gpui_kit::Stateful<Div> {
         .flex_shrink_0()
         .rounded(px(3.0))
         .hover(|s| s.bg(color::WHITE_5))
+        .active(|s| s.bg(ui::PRESS_FILL))
 }
 
 fn is_double_click(event: &gpui_kit::ClickEvent) -> bool {

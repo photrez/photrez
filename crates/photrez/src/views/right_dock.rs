@@ -305,19 +305,17 @@ fn zoom_button(
     let button = h_flex()
         .id(id)
         .test_support()
-        .size(px(16.0))
+        .size(px(20.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .child(
-            Icon::default()
-                .data(data)
-                .size(px(12.0))
-                .text_color(color::TEXT_DIM),
-        );
+        .rounded(px(3.0))
+        .text_color(color::TEXT_DIM)
+        .child(Icon::default().data(data).size(px(12.0)));
     if enabled {
         button
-            .hover(|style| style.text_color(color::TEXT))
+            .hover(|style| style.bg(ui::HOVER_FILL).text_color(color::TEXT))
+            .active(|style| style.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
             )
@@ -360,15 +358,12 @@ fn navigator(
         .test_support()
         .p(px(4.0))
         .rounded(px(3.0))
-        .child(
-            Icon::default()
-                .data(icons::MAXIMIZE)
-                .size(px(14.0))
-                .text_color(color::TEXT_DIM),
-        );
+        .text_color(color::TEXT_DIM)
+        .child(Icon::default().data(icons::MAXIMIZE).size(px(14.0)));
     let fit = if has_document {
         fit_button = fit_button
-            .hover(|style| style.bg(color::WHITE_5))
+            .hover(|style| style.bg(color::WHITE_5).text_color(color::TEXT))
+            .active(|style| style.bg(ui::PRESS_FILL))
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                 app.fit_to_screen(cx);
             }));
@@ -422,8 +417,10 @@ fn navigator(
         .items_center()
         .justify_center()
         .px(px(6.0))
+        .rounded(px(3.0))
         .text_color(color::TEXT_DIM)
-        .hover(|style| style.text_color(color::TEXT))
+        .hover(|style| style.bg(ui::HOVER_FILL).text_color(color::TEXT))
+        .active(|style| style.bg(ui::PRESS_FILL))
         .on_click(collapse_listener(state, cx))
         .child(
             Icon::default()
@@ -432,8 +429,7 @@ fn navigator(
                 } else {
                     icons::CHEVRON_DOWN
                 })
-                .size(px(14.0))
-                .text_color(color::TEXT_DIM),
+                .size(px(14.0)),
         );
     let header = h_flex()
         .w_full()

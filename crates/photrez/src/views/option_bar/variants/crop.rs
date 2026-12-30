@@ -925,6 +925,7 @@ pub(super) fn crop_size_fields(
                     .justify_center()
                     .rounded(px(RADIUS))
                     .hover(|s| s.bg(color::WHITE_45))
+                    .active(|s| s.bg(ui::PRESS_FILL))
                     .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.crop_swap_size(cx);

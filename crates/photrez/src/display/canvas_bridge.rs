@@ -517,10 +517,14 @@ fn canvas_element_inner(
     // A crop preview replaces the page, and the GPU texture already includes
     // every visible layer, so only one of the two paths paints.
     let gpu_present = gpu_present.filter(|_| crop_preview.is_none());
-    let doc_w = canvas_image.width as f32;
-    let doc_h = canvas_image.height as f32;
+    let doc_w_px = canvas_image.width;
+    let doc_h_px = canvas_image.height;
+    let doc_w = doc_w_px as f32;
+    let doc_h = doc_h_px as f32;
     let bounds_sink = bounds_sink.clone();
-    let animate_ants = overlay.selection.is_some();
+    let animate_ants = overlay
+        .selection
+        .is_some_and(|selection| !selection_is_empty_inverted(selection, doc_w_px, doc_h_px));
     let ants_phase = Rc::new(Cell::new(0.0_f32));
     let paint_phase = Rc::clone(&ants_phase);
     let element = canvas(
@@ -649,7 +653,9 @@ fn canvas_element_inner(
                 if !crop_presented {
                     painted_artboard_chrome(window, page_bounds);
                 }
-                if let Some(selection) = overlay.selection {
+                if let Some(selection) = overlay.selection
+                    && !selection_is_empty_inverted(selection, doc_w_px, doc_h_px)
+                {
                     // Marching ants: black/white 4/4 dashes on the shared 500 ms clock.
                     let phase = paint_phase.get() * 8.0;
                     let ants = |window: &mut gpui_kit::Window, ring: &[(f32, f32)]| {
@@ -758,6 +764,11 @@ fn canvas_element_inner(
                             }
                             ants(window, &screen);
                         }
+                    }
+                    if selection.inverted
+                        && let Some(outer_ring) = inverted_outer_ants_ring(page_bounds)
+                    {
+                        ants(window, &outer_ring);
                     }
                     if selection.edit_mode {
                         let (top_mid, normal) = crate::app::transform_geometry::selection_pin(
@@ -1381,6 +1392,37 @@ fn canvas_element_inner(
     .w_full()
     .bg(color::CANVAS);
     animated_canvas(element, ants_phase, animate_ants)
+}
+
+pub(crate) fn selection_is_empty_inverted(
+    selection: SelectionOverlay,
+    doc_w: u32,
+    doc_h: u32,
+) -> bool {
+    selection.inverted
+        && !selection.ellipse
+        && selection.angle.abs() < 1e-6
+        && selection.x <= 0.0
+        && selection.y <= 0.0
+        && selection.x + selection.w >= f64::from(doc_w)
+        && selection.y + selection.h >= f64::from(doc_h)
+}
+
+pub(crate) fn inverted_outer_ants_ring(page_bounds: Bounds<Pixels>) -> Option<[(f32, f32); 5]> {
+    let left = f32::from(page_bounds.origin.x) + 0.5;
+    let top = f32::from(page_bounds.origin.y) + 0.5;
+    let right = f32::from(page_bounds.origin.x) + f32::from(page_bounds.size.width) - 0.5;
+    let bottom = f32::from(page_bounds.origin.y) + f32::from(page_bounds.size.height) - 0.5;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some([
+        (left, top),
+        (right, top),
+        (right, bottom),
+        (left, bottom),
+        (left, top),
+    ])
 }
 
 pub(crate) fn brush_ring_segments(rx: f32, ry: f32) -> usize {

@@ -512,21 +512,24 @@ fn selection_items(
             el.child(dimmed(editable_field(
                 "sel-r", "R", FIELD_W_R, "0", "\u{b0}",
             ))) // i18n-exempt: technical token (field label glyph)
-        })
-        .when(bar_fits(SELECTION_ACTIONS_MIN), |el| {
-            el.child(divider()).child(selection_inline_actions(
-                state,
-                has_copyable_selection,
-                has_selection_clipboard,
-                committed.is_some(),
-                cx,
-            ))
         });
+    let is_inverted = committed.as_ref().is_some_and(|s| s.inverted == Some(true));
+    let row = row.when(bar_fits(SELECTION_ACTIONS_MIN), |el| {
+        el.child(divider()).child(selection_inline_actions(
+            state,
+            has_copyable_selection,
+            has_selection_clipboard,
+            committed.is_some(),
+            is_inverted,
+            cx,
+        ))
+    });
     if !bar_fits(SELECTION_ACTIONS_MIN) {
         *more = Some(selection_more_dropdown(
             state,
             more_open,
             committed.is_some(),
+            is_inverted,
             has_copyable_selection,
             has_selection_clipboard,
             cx,
@@ -541,6 +544,7 @@ fn selection_inline_actions(
     has_copyable_selection: bool,
     has_selection_clipboard: bool,
     has_selection: bool,
+    is_inverted: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     use crate::app::{
@@ -599,10 +603,11 @@ fn selection_inline_actions(
             String::from(t!("menus.items.invertSelection")),
             Some("Ctrl+Shift+I"),
             cx,
-            overflow_icon_button(
+            overflow_icon_toggle(
                 "opt-sel-invert",
                 icons::INVERT_SELECTION,
                 has_selection,
+                is_inverted,
                 cx,
                 |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
             ),
@@ -649,6 +654,7 @@ fn selection_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     open: bool,
     has_selection: bool,
+    is_inverted: bool,
     has_copyable_selection: bool,
     has_selection_clipboard: bool,
     cx: &Context<crate::app::App>,
@@ -686,12 +692,15 @@ fn selection_more_dropdown(
             |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
         ))
         .child(overflow_divider())
-        .child(overflow_menu_row(
-            "opt-sel-invert",
-            String::from(t!("menus.items.invertSelection")),
-            icons::INVERT_SELECTION,
-            Some("Ctrl+Shift+I"),
-            has_selection,
+        .child(overflow_menu_toggle_row(
+            OverflowToggleRow {
+                id: "opt-sel-invert",
+                label: String::from(t!("menus.items.invertSelection")),
+                icon: icons::INVERT_SELECTION,
+                shortcut: Some("Ctrl+Shift+I"),
+                enabled: has_selection,
+                active: is_inverted,
+            },
             cx,
             |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
         ))

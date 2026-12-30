@@ -91,7 +91,8 @@ impl App {
                 .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| content.layers.iter().find(|layer| layer.id == core_id))
                 .and_then(|layer| {
-                    if !matches!(layer.layer_type, LayerType::Text)
+                    if !layer.visible
+                        || !matches!(layer.layer_type, LayerType::Text)
                         || layer.locked
                         || layer.is_background == Some(true)
                     {
@@ -124,7 +125,8 @@ impl App {
             .iter()
             .find(|layer| layer.id == core_id)
             .filter(|layer| {
-                matches!(layer.layer_type, LayerType::Text)
+                layer.visible
+                    && matches!(layer.layer_type, LayerType::Text)
                     && layer.text_data.is_some()
                     && !layer.locked
                     && layer.is_background != Some(true)

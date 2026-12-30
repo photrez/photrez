@@ -195,6 +195,14 @@ impl App {
         if self.state.read(cx).active_tool == crate::state::ToolId::Selection
             && self.pixel_selection_present()
         {
+            if self
+                .committed_selection()
+                .is_some_and(|selection| selection.inverted == Some(true))
+            {
+                self.selection_edit_mode = false;
+                cx.notify();
+                return;
+            }
             self.selection_edit_mode = !self.selection_edit_mode;
             cx.notify();
             return;
@@ -1141,7 +1149,13 @@ impl App {
         let (doc_w, doc_h) = self.active_document_size()?;
         let (origin_x, origin_y) = self
             .selection_state()
-            .map(|(_, selection)| (selection.x, selection.y))
+            .map(|(_, selection)| {
+                if selection.inverted == Some(true) {
+                    (0.0, 0.0)
+                } else {
+                    (selection.x, selection.y)
+                }
+            })
             .unwrap_or((0.0, 0.0));
         let max_x = (doc_w - clip.width as f64).max(0.0);
         let max_y = (doc_h - clip.height as f64).max(0.0);

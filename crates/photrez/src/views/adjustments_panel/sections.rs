@@ -132,7 +132,10 @@ pub(super) fn basic_section(
     let adjustable = has_pixels && !locked;
     let mut reset = reset_button().id("adj-reset").test_support();
     if has_pending && adjustable {
-        reset = reset.opacity(1.0);
+        reset = reset
+            .opacity(1.0)
+            .hover(|s| s.bg(ui::HOVER_FILL).text_color(color::TEXT))
+            .active(|s| s.bg(ui::PRESS_FILL));
     }
     let reset = reset
         .on_click(
@@ -357,11 +360,11 @@ fn reset_button() -> Div {
         .rounded(px(R3))
         .flex_shrink_0()
         .opacity(0.4)
+        .text_color(color::TEXT_DIM)
         .child(
             Icon::default()
                 .data(icons::with_stroke(icons::ROTATE_CCW, 1.75))
-                .size(px(RESET_ICON))
-                .text_color(color::TEXT_DIM),
+                .size(px(RESET_ICON)),
         )
 }
 

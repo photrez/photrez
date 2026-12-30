@@ -22,6 +22,7 @@ impl App {
                 .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| content.selection)
         {
+            let inverted = selection.inverted.unwrap_or(false);
             overlay.selection = Some(crate::display::canvas_bridge::SelectionOverlay {
                 x: selection.x,
                 y: selection.y,
@@ -29,9 +30,10 @@ impl App {
                 h: selection.height,
                 ellipse: matches!(selection.shape, Some(CoreSelectionShape::Ellipse)),
                 angle: selection.angle,
+                inverted,
                 edit_mode: false,
             });
-            selection_inverted = selection.inverted.unwrap_or(false);
+            selection_inverted = inverted;
         }
         let state = self.state.read(cx);
         if let Some(drag) = state.selection_drag {
@@ -42,6 +44,7 @@ impl App {
                 h: drag.rect[3],
                 ellipse: drag.ellipse,
                 angle: drag.angle,
+                inverted: false,
                 edit_mode: false,
             });
         }

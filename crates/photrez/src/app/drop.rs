@@ -84,16 +84,16 @@ impl App {
                             None => ((0.0, 0.0), false),
                         })
                     };
-                    for path in projects {
-                        if let Err(error) = self.open_path_file(&path, cx) {
-                            errors.push(error);
-                        }
-                    }
                     if let Some((base, center)) = image_placement
                         && let Err(error) =
                             self.drop_files_as_layers(&images, &doc_id, base, center, cx)
                     {
                         errors.push(error);
+                    }
+                    for path in projects {
+                        if let Err(error) = self.open_path_file(&path, cx) {
+                            errors.push(error);
+                        }
                     }
                 }
             }

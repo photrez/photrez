@@ -208,6 +208,7 @@ fn text_stroke_stepper(
         .font_weight(FontWeight(700.))
         .text_color(color::TEXT)
         .hover(|el| el.bg(ui::HOVER_FILL))
+        .active(|el| el.bg(ui::PRESS_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 if app.effective_text_stroke_width(cx) > 0.0 {

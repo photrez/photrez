@@ -32,8 +32,9 @@ const ROW_GAP: f32 = 10.0;
 const SELECT_H: f32 = 26.0;
 const SELECT_W: f32 = 120.0;
 
-const LOCK_BOX: f32 = 16.0;
+const LOCK_BOX: f32 = 22.0;
 const LOCK_ICON: f32 = 15.0;
+const LOCK_GAP: f32 = 10.0;
 
 const ROW_H: f32 = 50.0;
 
@@ -59,13 +60,13 @@ const TEXT_12: f32 = 12.0;
 
 const ROW_TEXT: f32 = 12.5;
 
-const FOOT_GAP: f32 = 20.0;
+const FOOT_GAP: f32 = 12.0;
 
-const FOOT_PAD_X: f32 = 16.0;
+const FOOT_PAD_X: f32 = 12.0;
 
-/// A 10px vertical inset and 17px icon make the footer's 37px content height.
-const FOOT_PAD_Y: f32 = 10.0;
+const FOOT_PAD_Y: f32 = 7.0;
 
+const FOOT_BTN: f32 = 24.0;
 const FOOT_ICON: f32 = 17.0;
 
 /// Footer SVGs need a 1.75px stroke because icon constants use different defaults.
@@ -580,7 +581,7 @@ fn lock_header(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(GAP_4))
+                .gap(px(LOCK_GAP))
                 .children(toggles.into_iter().map(|spec| {
                     let core_id = active.map(|(id, _)| id.clone());
                     lock_button(spec, core_id, state, cx).into_any_element()
@@ -598,6 +599,7 @@ fn lock_button(
     state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    let locked = spec.locked;
     let mut button = div()
         .id(format!("layer-lock-header-{}", spec.id))
         .test_support()
@@ -607,29 +609,35 @@ fn lock_button(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .child(
-            Icon::default()
-                .data(spec.svg)
-                .size(px(LOCK_ICON))
-                .text_color(if spec.locked {
-                    color::ACCENT
-                } else {
-                    color::TEXT_DIM
-                }),
-        );
+        .rounded(px(R4))
+        .text_color(if locked {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
+        .child(Icon::default().data(spec.svg).size(px(LOCK_ICON)));
     if spec.disabled {
         if spec.dimmed {
             button = button.opacity(0.35);
         }
     } else {
         let kind = spec.kind;
-        button = button.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                if let Some(core_id) = core_id.clone() {
-                    app.toggle_layer_lock(core_id, kind.clone(), cx);
+        button = button
+            .hover(move |s| {
+                if locked {
+                    s.bg(ui::HOVER_FILL)
+                } else {
+                    s.bg(ui::HOVER_FILL).text_color(color::TEXT)
                 }
-            }),
-        );
+            })
+            .active(|s| s.bg(ui::PRESS_FILL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    if let Some(core_id) = core_id.clone() {
+                        app.toggle_layer_lock(core_id, kind.clone(), cx);
+                    }
+                }),
+            );
     }
     tooltip(
         state,
@@ -660,12 +668,13 @@ fn actions_footer(
     let at_bottom = position.is_none_or(|index| index + 1 >= layers.len());
     let single = layers.len() <= 1;
     let multi_selected = selected_layers.len() > 1;
+    let can_delete = crate::views::menus::can_delete_selected_layers(state.read(cx));
     let states = footer_button_states(
         !layers.is_empty(),
         has_active,
         at_bottom,
         single,
-        background,
+        can_delete,
         multi_selected,
     );
     let texts = [
@@ -673,7 +682,7 @@ fn actions_footer(
         t("layers.duplicateLayer"),
         t("layers.mergeDown"),
         t("layers.flattenAll"),
-        if background {
+        if background && !can_delete {
             t("layers.cannotDeleteBackground")
         } else {
             t("layers.deleteLayer")
@@ -702,29 +711,33 @@ fn actions_footer(
             button = button.opacity(0.35);
         }
         if clickable {
-            button = button.on_click(cx.listener(
-                move |app: &mut crate::app::App, _: &gpui_kit::ClickEvent, _window, cx| match index
-                {
-                    0 => app.add_empty_layer(cx),
-                    1 => {
-                        let result = app.duplicate_selected_layer(cx);
-                        app.report_layer_op_for_view(result, cx);
-                    }
-                    2 => {
-                        let result = if app.selected_layer_count(cx) > 1 {
-                            app.merge_selected_layers(cx)
-                        } else {
-                            app.merge_selected_layer_down(cx)
-                        };
-                        app.report_layer_op_for_view(result, cx);
-                    }
-                    3 => {
-                        let result = app.flatten_document(cx);
-                        app.report_layer_op_for_view(result, cx);
-                    }
-                    _ => app.delete_selected_layer(cx),
-                },
-            ));
+            button = button
+                .hover(|s| s.bg(ui::HOVER_FILL).text_color(color::TEXT))
+                .active(|s| s.bg(ui::PRESS_FILL))
+                .on_click(cx.listener(
+                    move |app: &mut crate::app::App, _: &gpui_kit::ClickEvent, _window, cx| {
+                        match index {
+                            0 => app.add_empty_layer(cx),
+                            1 => {
+                                let result = app.duplicate_selected_layer(cx);
+                                app.report_layer_op_for_view(result, cx);
+                            }
+                            2 => {
+                                let result = if app.selected_layer_count(cx) > 1 {
+                                    app.merge_selected_layers(cx)
+                                } else {
+                                    app.merge_selected_layer_down(cx)
+                                };
+                                app.report_layer_op_for_view(result, cx);
+                            }
+                            3 => {
+                                let result = app.flatten_document(cx);
+                                app.report_layer_op_for_view(result, cx);
+                            }
+                            _ => app.delete_selected_layer(cx),
+                        }
+                    },
+                ));
         }
         let tagged = tooltip(
             state,
@@ -748,7 +761,7 @@ fn footer_button_states(
     has_active: bool,
     at_bottom: bool,
     single: bool,
-    background: bool,
+    can_delete: bool,
     multi_selected: bool,
 ) -> [(bool, bool); 5] {
     let can_stack = multi_selected || (has_active && !at_bottom);
@@ -757,24 +770,25 @@ fn footer_button_states(
         (has_active, !has_active),
         (can_stack, !can_stack),
         (!single, single),
-        (!single && !background, single || background),
+        (can_delete, !can_delete),
     ]
 }
 
-/// Footer SVGs use 17px glyphs and an explicit 1.75px stroke because icon defaults vary.
+/// Footer SVGs use 17px glyphs inside 24px rounded hit boxes.
 fn footer_icon(icon: &'static [u8]) -> Div {
     div()
-        .w(px(FOOT_ICON))
-        .h(px(FOOT_ICON))
+        .w(px(FOOT_BTN))
+        .h(px(FOOT_BTN))
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .rounded(px(R4))
+        .text_color(color::ICON)
         .child(
             Icon::default()
                 .data(icons::with_stroke(icon, STROKE))
-                .size(px(FOOT_ICON))
-                .text_color(color::ICON),
+                .size(px(FOOT_ICON)),
         )
 }
 
@@ -932,20 +946,16 @@ mod tests {
 
     #[test]
     fn footer_buttons_keep_their_pinned_rules_while_a_document_is_open() {
-        let open = footer_button_states(true, true, false, false, false, false);
+        let open = footer_button_states(true, true, false, false, true, false);
         assert!(open.iter().all(|(clickable, _)| *clickable));
         assert!(open.iter().all(|(_, dimmed)| !dimmed));
 
-        // No active layer gates duplicate, merge and flatten; delete refuses
-        // the last layer and the Background on top of that.
-        let gated = footer_button_states(true, false, true, true, true, false);
+        let gated = footer_button_states(true, false, true, true, false, false);
         assert!(gated[0].0, "New Layer only needs the document");
         assert!(!gated[1].0 && !gated[2].0 && !gated[3].0 && !gated[4].0);
         assert!(gated[1].1 && gated[2].1 && gated[3].1 && gated[4].1);
 
-        // Merge-down runs with a layer beneath and refuses the bottom row;
-        // flatten and delete refuse a one-layer stack.
-        let bottom = footer_button_states(true, true, true, false, false, false);
+        let bottom = footer_button_states(true, true, true, false, true, false);
         assert!(!bottom[2].0, "merge-down refuses the bottom layer");
         assert!(bottom[1].0, "duplicate runs on the bottom layer");
         let last = footer_button_states(true, true, false, true, false, false);
@@ -955,9 +965,18 @@ mod tests {
         );
         assert!(last[1].0, "duplicate runs on the only layer");
 
-        // A multi-selection merges validly even when the active row is last.
-        let multi = footer_button_states(true, true, true, false, false, true);
-        assert!(multi[2].0, "merge-selected runs on a multi-selection");
+        let multi_with_deletable = footer_button_states(true, true, true, false, true, true);
+        assert!(
+            multi_with_deletable[2].0,
+            "merge-selected runs on a multi-selection"
+        );
+        assert!(
+            multi_with_deletable[4].0,
+            "delete follows can_delete_selected_layers"
+        );
+
+        let multi_all_selected = footer_button_states(true, true, false, false, false, true);
+        assert!(!multi_all_selected[4].0 && multi_all_selected[4].1);
     }
 }
 

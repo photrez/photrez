@@ -82,11 +82,13 @@ pub(super) fn typography_section(
             })
             .bg(color::FIELD)
             .when(!locked, |el| {
-                el.on_click(
-                    cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        let _ = app.set_text_align(target, cx);
-                    }),
-                )
+                el.hover(|s| s.bg(ui::HOVER_FILL))
+                    .active(|s| s.bg(ui::PRESS_FILL))
+                    .on_click(
+                        cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            let _ = app.set_text_align(target, cx);
+                        }),
+                    )
             })
             .child(
                 Icon::default()
@@ -181,11 +183,13 @@ pub(super) fn typography_section(
                                 })
                                 .bg(color::FIELD)
                                 .when(!locked, |el| {
-                                    el.on_click(cx.listener(
-                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                            let _ = app.toggle_text_italic(cx);
-                                        },
-                                    ))
+                                    el.hover(|s| s.bg(ui::HOVER_FILL))
+                                        .active(|s| s.bg(ui::PRESS_FILL))
+                                        .on_click(cx.listener(
+                                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                                let _ = app.toggle_text_italic(cx);
+                                            },
+                                        ))
                                 })
                                 .child(
                                     div()
@@ -215,11 +219,13 @@ pub(super) fn typography_section(
                                 })
                                 .bg(color::FIELD)
                                 .when(!locked, |el| {
-                                    el.on_click(cx.listener(
-                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                            let _ = app.toggle_text_underline(cx);
-                                        },
-                                    ))
+                                    el.hover(|s| s.bg(ui::HOVER_FILL))
+                                        .active(|s| s.bg(ui::PRESS_FILL))
+                                        .on_click(cx.listener(
+                                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                                let _ = app.toggle_text_underline(cx);
+                                            },
+                                        ))
                                 })
                                 .child(
                                     div()
@@ -343,11 +349,13 @@ pub(super) fn typography_section(
                                 })
                                 .bg(color::FIELD)
                                 .when(!locked, |el| {
-                                    el.on_click(cx.listener(
-                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                            app.toggle_text_stroke(cx);
-                                        },
-                                    ))
+                                    el.hover(|s| s.bg(ui::HOVER_FILL))
+                                        .active(|s| s.bg(ui::PRESS_FILL))
+                                        .on_click(cx.listener(
+                                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                                app.toggle_text_stroke(cx);
+                                            },
+                                        ))
                                 })
                                 .child(
                                     div()

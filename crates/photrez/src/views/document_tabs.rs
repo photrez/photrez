@@ -113,6 +113,7 @@ fn overflow_button(
         .rounded(px(RADIUS_4))
         .aria_label(t("menus.items.openTabs"))
         .hover(|s| s.bg(color::WHITE_45))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 app.toggle_select("tab-overflow", active, count, window, cx);
@@ -362,6 +363,7 @@ fn tab_icon_button(id: &'static str) -> gpui_kit::Stateful<Div> {
         .rounded(px(RADIUS_4))
         .flex_none()
         .hover(|s| s.bg(color::WHITE_45))
+        .active(|s| s.bg(ui::PRESS_FILL))
 }
 
 /// The 28px dock-close control appears below 1024px and hides the right dock.
@@ -412,7 +414,7 @@ fn cluster(
         .border_color(color::BORDER)
         .child(layout_toggle_button(state, cx))
         .child(export_button(state, cx))
-        .when(window.bounds().size.width < px(1024.0), |cluster| {
+        .when(window.viewport_size().width < px(1024.0), |cluster| {
             cluster.child(dock_close_button(state, cx))
         })
 }
@@ -477,6 +479,7 @@ fn export_button(
         .text_size(px(EXPORT_TEXT))
         .text_color(color::TEXT)
         .hover(|s| s.bg(color::WHITE_45))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(
             |app, _: &gpui_kit::ClickEvent, window, cx: &mut Context<crate::app::App>| {
                 app.toggle_select("tab-export", 0, 4, window, cx);
