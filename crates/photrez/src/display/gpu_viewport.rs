@@ -346,7 +346,11 @@ impl GpuViewport {
             };
             self.sync_wgpu_context(&context) && self.dynamic_texture.is_some()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            !self.failed && self.dynamic_texture.is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             true
         }

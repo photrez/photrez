@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -193,7 +193,7 @@ pub struct GpuBackend {
 
     targets: Option<Targets>,
     below: Option<BelowCache>,
-    last_command_buffer: Option<CommandBuffer>,
+    in_flight_command_buffers: VecDeque<CommandBuffer>,
     upload_budget: Duration,
     cold_upload_cap: Duration,
     fail_after: Option<u64>,
@@ -285,7 +285,7 @@ impl GpuBackend {
                 composite_pipeline,
                 targets: None,
                 below: None,
-                last_command_buffer: None,
+                in_flight_command_buffers: VecDeque::new(),
                 upload_budget: Duration::from_millis(2),
                 cold_upload_cap: COLD_UPLOAD_CAP,
                 fail_after: crate::fail_after_from_env(),
@@ -326,7 +326,7 @@ impl GpuBackend {
         self.layer_dims.clear();
         self.targets = None;
         self.below = None;
-        self.last_command_buffer = None;
+        self.in_flight_command_buffers.clear();
         result
     }
 
@@ -381,22 +381,47 @@ impl GpuBackend {
         autoreleasepool(|_| self.compose_in_pool(source, viewport, active_layer))
     }
 
+    fn check_in_flight_errors(&mut self) -> Result<(), GpuError> {
+        let mut failed_message: Option<String> = None;
+        self.in_flight_command_buffers
+            .retain(|buffer| match buffer.status() {
+                MTLCommandBufferStatus::Completed => false,
+                MTLCommandBufferStatus::Error => {
+                    if failed_message.is_none() {
+                        failed_message = Some(
+                            buffer
+                                .error()
+                                .map(|error| error.to_string())
+                                .unwrap_or_else(|| "previous command buffer failed".to_owned()),
+                        );
+                    }
+                    false
+                }
+                _ => true,
+            });
+        if let Some(message) = failed_message {
+            self.in_flight_command_buffers.clear();
+            return Err(metal_err("command_buffer", message));
+        }
+        Ok(())
+    }
+
+    fn invalidate_unsubmitted_state(&mut self) {
+        self.pool.reset();
+        self.indirection_hashes.clear();
+        self.last_resident.clear();
+        if let Some(cache) = &mut self.below {
+            cache.key = None;
+        }
+    }
+
     fn compose_in_pool(
         &mut self,
         source: &dyn FrameSource,
         viewport: Viewport,
         active_layer: Option<usize>,
     ) -> Result<PresentedTexture, GpuError> {
-        if let Some(previous) = &self.last_command_buffer
-            && previous.status() == MTLCommandBufferStatus::Error
-        {
-            let message = previous
-                .error()
-                .map(|error| error.to_string())
-                .unwrap_or_else(|| "previous command buffer failed".to_owned());
-            self.last_command_buffer = None;
-            return Err(metal_err("command_buffer", message));
-        }
+        self.check_in_flight_errors()?;
 
         self.frames = self.frames.wrapping_add(1);
         if let Some(limit) = self.fail_after
@@ -442,10 +467,38 @@ impl GpuBackend {
             command_buffer: &command_buffer,
         };
 
-        self.preload(&frame_ctx)?;
+        let read = match self.record_frame(&frame_ctx, active_layer) {
+            Ok(read) => read,
+            Err(error) => {
+                self.invalidate_unsubmitted_state();
+                return Err(error);
+            }
+        };
+
+        command_buffer.commit();
+        self.in_flight_command_buffers.push_back(command_buffer);
+
+        let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
+        Ok(PresentedTexture {
+            texture: targets.textures[read].clone(),
+            width: targets.width,
+            height: targets.height,
+            generation: self.generation,
+        })
+    }
+
+    fn record_frame(
+        &mut self,
+        frame_ctx: &FrameContext<'_>,
+        active_layer: Option<usize>,
+    ) -> Result<usize, GpuError> {
+        let layers = frame_ctx.source.layer_count();
+        self.preload(frame_ctx)?;
 
         let active = active_layer.unwrap_or(layers).min(layers);
-        let below_key = (active > 0).then(|| self.below_cache_key(source, viewport, lod, active));
+        let below_key = (active > 0).then(|| {
+            self.below_cache_key(frame_ctx.source, frame_ctx.viewport, frame_ctx.lod, active)
+        });
 
         let mut read = 0usize;
         let mut write = 1usize;
@@ -457,7 +510,7 @@ impl GpuBackend {
                 (Some(cache), Some(key)) if cache.key == Some(key) => {
                     let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
                     copy_texture_2d(
-                        &command_buffer,
+                        frame_ctx.command_buffer,
                         &cache.texture,
                         &targets.textures[read],
                         targets.width,
@@ -475,59 +528,29 @@ impl GpuBackend {
             }
         }
         if start_layer == 0 {
-            self.clear_target(&command_buffer, read)?;
+            self.clear_target(frame_ctx.command_buffer, read)?;
         }
 
-        let mut draw_error = None;
         for index in start_layer..layers {
             let pass = LayerPass {
                 index,
-                layer: source.layer(index),
+                layer: frame_ctx.source.layer(index),
                 read,
                 write,
             };
-            match self.draw_layer(&frame_ctx, pass) {
-                Ok(true) => {
-                    read = write;
-                    write = 1 - write;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    draw_error = Some(error);
-                    break;
-                }
+            if self.draw_layer(frame_ctx, pass)? {
+                read = write;
+                write = 1 - write;
             }
             self.stats.layers += 1;
-            if active > 0
-                && index + 1 == active
-                && !self.stats.uploads_deferred
-                && let Err(error) = self.store_below(&command_buffer, read, below_key)
-            {
-                draw_error = Some(error);
-                break;
+            if active > 0 && index + 1 == active && !self.stats.uploads_deferred {
+                self.store_below(frame_ctx.command_buffer, read, below_key)?;
             }
         }
         self.stats.tiles_resident = self.pool.len() as u32;
         self.stats.tile_evictions = self.pool.evictions();
         self.prune_last_resident();
-
-        if let Some(error) = draw_error {
-            if let Some(cache) = &mut self.below {
-                cache.key = None;
-            }
-            return Err(error);
-        }
-
-        command_buffer.commit();
-        self.last_command_buffer = Some(command_buffer);
-
-        let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
-        Ok(PresentedTexture {
-            texture: targets.textures[read].clone(),
-            width: targets.width,
-            height: targets.height,
-            generation: self.generation,
-        })
+        Ok(read)
     }
 
     fn preload(&mut self, frame_ctx: &FrameContext<'_>) -> Result<(), GpuError> {

@@ -64,10 +64,24 @@ fn layer(width: u32, height: u32, blend: BlendMode, opacity: u8) -> LayerDesc {
     }
 }
 
+fn remap_source_pixels(pixels: &mut [u8]) {
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[0] = 255u8.wrapping_sub(px[0]);
+        px[1] = px[2].wrapping_add(97);
+        px[2] = px[0].wrapping_add(43);
+    }
+}
+
 fn two_layer_frame(blend: BlendMode) -> TestFrame {
     let mut frame = TestFrame::new(viewport());
     frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
-    frame.push(layer(300, 260, blend, 200), 2, 2);
+    let top = frame.push(layer(300, 260, blend, 200), 2, 2);
+    for tile in top.tiles.iter_mut().flatten() {
+        remap_source_pixels(&mut tile.pixels);
+        for (_, _, mip_pixels) in &mut tile.mips {
+            remap_source_pixels(mip_pixels);
+        }
+    }
     frame
 }
 
@@ -154,7 +168,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         return;
     };
 
-    // 1. Asymmetric Y-orientation corner markers (catches vertical/horizontal flip and channel swap).
     {
         let canary = CanaryFixture::new();
         let vp = canary_viewport();
@@ -171,7 +184,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         assert_parity(&format!("{device_name}:y-orientation"), &gpu, &cpu);
     }
 
-    // 2. All 12 blend modes + clipped edge tiles (300x260 is not a multiple of 256).
     for mode in BlendMode::ALL {
         let frame = two_layer_frame(mode);
         let (gpu, _) = compose_and_read(&mut backend, &frame, None);
@@ -179,7 +191,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         assert_parity(&format!("{device_name}:{mode:?}"), &gpu, &cpu);
     }
 
-    // 3. Non-zero Brightness / Contrast / Saturation adjustment.
     {
         let mut frame = TestFrame::new(viewport());
         frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
@@ -193,7 +204,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         assert_parity(&format!("{device_name}:adjustment"), &gpu, &cpu);
     }
 
-    // 4. Scale, rotation, and flip transform.
     {
         let mut frame = TestFrame::new(viewport());
         frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
@@ -211,7 +221,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         assert_parity(&format!("{device_name}:transform"), &gpu, &cpu);
     }
 
-    // 5. CropPreview pan + rotated pivot.
     {
         let frame = two_layer_frame(BlendMode::Normal);
         let (sin, cos) = 15.0_f32.to_radians().sin_cos();
@@ -239,7 +248,6 @@ fn metal_differential_suite_matches_cpu_reference() {
         backend.set_crop_preview(CropPreview::default());
     }
 
-    // 6. BelowCache hit and invalidation.
     {
         let mut frame = two_layer_frame(BlendMode::Multiply);
         let (first, stats1) = compose_and_read(&mut backend, &frame, Some(1));
