@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use photrez_gpu::ViewportMode;
 
 const SENTINEL_FILE_NAME: &str = "gpu-probe.lock";
-#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Stable backend identifier embedded in the crash sentinel stamp.
@@ -21,6 +24,8 @@ pub(crate) const fn backend_tag() -> &'static str {
         "windows-d3d11"
     } else if cfg!(target_os = "linux") {
         "linux-wgpu"
+    } else if cfg!(target_os = "macos") {
+        "macos-metal"
     } else {
         "unsupported"
     }
@@ -86,7 +91,10 @@ impl GpuSentinel {
     }
 
     /// Atomically write `gpu-probe.lock` before the first GPU init/present attempt.
-    #[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos", test)),
+        allow(dead_code)
+    )]
     pub(crate) fn arm_probe(&mut self) {
         if self.verified_this_session || self.armed {
             return;
@@ -100,7 +108,10 @@ impl GpuSentinel {
     }
 
     /// Clear `gpu-probe.lock` after the first GPU frame presents cleanly.
-    #[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos", test)),
+        allow(dead_code)
+    )]
     pub(crate) fn mark_present_ok(&mut self) {
         if !self.armed || self.remove_lock() {
             self.armed = false;
@@ -149,7 +160,10 @@ pub(crate) fn resolve_startup_gpu_mode(
     resolved
 }
 
-#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 fn write_atomic_synced(path: &Path, payload: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -275,6 +289,25 @@ mod tests {
         next.arm_probe();
         assert!(next.lock_path().expect("lock path").exists());
         next.disarm();
+        assert!(!next.lock_path().expect("lock path").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_metal_stamp_demotes_crash_and_resets_across_backends() {
+        let dir = scratch_dir("macos-metal");
+        let mut prior = GpuSentinel::with_stamp(dir.clone(), "0.2.0:macos-metal");
+        prior.arm_probe();
+
+        let next = GpuSentinel::with_stamp(dir.clone(), "0.2.0:macos-metal");
+        assert!(next.startup_tripped());
+        assert_eq!(
+            resolve_startup_gpu_mode(None, None, true, &next),
+            ViewportMode::Cpu
+        );
+
+        let other_backend = GpuSentinel::with_stamp(dir.clone(), "0.2.0:linux-wgpu");
+        assert!(!other_backend.startup_tripped());
         assert!(!next.lock_path().expect("lock path").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

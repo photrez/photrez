@@ -41,3 +41,30 @@ wgpu = { version = "31.0.1", default-features = false, features = [
   "gles",
   "wgsl",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Strict feature subset of gpui-fast-apple's macOS Metal edges (+0 Cargo.lock packages).
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSError",
+  "NSString",
+] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "MTLAllocation",
+  "MTLBlitCommandEncoder",
+  "MTLBuffer",
+  "MTLCommandBuffer",
+  "MTLCommandEncoder",
+  "MTLCommandQueue",
+  "MTLDevice",
+  "MTLLibrary",
+  "MTLPixelFormat",
+  "MTLRenderCommandEncoder",
+  "MTLRenderPass",
+  "MTLRenderPipeline",
+  "MTLResource",
+  "MTLTexture",
+  "MTLTypes",
+] }

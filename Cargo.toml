@@ -2,10 +2,12 @@
 # `PlatformWindow::gpu_device`, and external GPU dynamic texture binding
 # from photrez/gpui-fast.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a" }
-gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-linux" }
-gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-windows" }
-gpui-fast-d3d11 = { git = "https://github.com/photrez/gpui-fast", rev = "1094986117a2c0206257ba74b2ad35dff1cc699a", package = "gpui-fast-d3d11" }
+gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8" }
+gpui-fast-apple = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-apple" }
+gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-linux" }
+gpui-fast-macos = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-macos" }
+gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-windows" }
+gpui-fast-d3d11 = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-d3d11" }
 
 [workspace]
 resolver = "2"
