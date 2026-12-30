@@ -444,6 +444,7 @@ mod properties;
 
 mod canvas_shortcuts_and_transform;
 mod combined_workflows;
+mod dialog_input_and_selection_bar;
 mod io_parity;
 mod keyboard;
 mod logic_regressions;

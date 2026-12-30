@@ -114,7 +114,7 @@ impl App {
                 original,
                 hex: TextEditBuffer::new_selected(to_hex(original)),
                 channels: ColorPickerSession::channel_buffers_for_hsv(hsv),
-                active_field: ColorPickerField::Hex,
+                active_field: Some(ColorPickerField::Hex),
                 preview: None,
                 last_committed: None,
             });
@@ -268,23 +268,87 @@ impl App {
         let preview_update = self.state.update(cx, |state, _| {
             let session = state.color_picker.as_mut()?;
             let mut updated_preview = None;
-            if session.active_field != field {
-                if session.active_field == ColorPickerField::Hex
-                    && let Some(color) = parse_hex(&session.hex)
-                    && color != hsv_to_rgb(session.hsv)
+            if session.active_field != Some(field) {
+                if session.active_field == Some(ColorPickerField::Hex) {
+                    if let Some(color) = parse_hex(&session.hex) {
+                        session.hex.set_text_selected(to_hex(color));
+                        if color != hsv_to_rgb(session.hsv) {
+                            session.hsv = rgb_to_hsv(color);
+                            sync_picker_channels(session, None);
+                            session.preview = Some(color);
+                            updated_preview = Some((session.target, color));
+                        }
+                    } else {
+                        session
+                            .hex
+                            .set_text_selected(to_hex(hsv_to_rgb(session.hsv)));
+                    }
+                } else if let Some(prev_idx) = session
+                    .active_field
+                    .and_then(ColorPickerField::channel_index)
                 {
-                    session.hsv = rgb_to_hsv(color);
-                    sync_picker_channels(session, None);
-                    session.preview = Some(color);
-                    updated_preview = Some((session.target, color));
-                } else if let Some(prev_idx) = session.active_field.channel_index() {
                     let values = ColorPickerSession::channel_values_for_hsv(session.hsv);
                     session.channels[prev_idx].set_text_selected(values[prev_idx].clone());
                 }
-                session.active_field = field;
+                session.active_field = Some(field);
                 match field.channel_index() {
                     Some(index) => session.channels[index].select_all(),
                     None => session.hex.select_all(),
+                }
+            }
+            updated_preview
+        });
+        if let Some((target, color)) = preview_update {
+            self.preview_color(target, color, cx);
+        }
+        window.focus(&self.picker_focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn blur_color_picker_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_active = self
+            .state
+            .read(cx)
+            .color_picker
+            .as_ref()
+            .is_some_and(|session| session.active_field.is_some());
+        if !has_active {
+            return;
+        }
+        self.inline_text_mouse_up(cx);
+        let preview_update = self.state.update(cx, |state, _| {
+            let session = state.color_picker.as_mut()?;
+            let active = session.active_field.take()?;
+            let mut updated_preview = None;
+            match active.channel_index() {
+                None => {
+                    if let Some(color) = parse_hex(&session.hex) {
+                        session.hex.set_text_selected(to_hex(color));
+                        if color != hsv_to_rgb(session.hsv) {
+                            session.hsv = rgb_to_hsv(color);
+                            sync_picker_channels(session, None);
+                            session.preview = Some(color);
+                            updated_preview = Some((session.target, color));
+                        }
+                    } else {
+                        session
+                            .hex
+                            .set_text_selected(to_hex(hsv_to_rgb(session.hsv)));
+                    }
+                }
+                Some(index) => {
+                    let values = ColorPickerSession::channel_values_for_hsv(session.hsv);
+                    if let Ok(parsed) = session.channels[index].as_str().trim().parse::<u32>() {
+                        let clamped = parsed.min(active.max_value());
+                        let formatted = clamped.to_string();
+                        session.channels[index].set_text_selected(formatted.clone());
+                        if formatted != values[index] {
+                            let color = apply_channel_value(session, index, clamped);
+                            updated_preview = Some((session.target, color));
+                        }
+                    } else {
+                        session.channels[index].set_text_selected(values[index].clone());
+                    }
                 }
             }
             updated_preview
@@ -422,7 +486,11 @@ impl App {
         else {
             return;
         };
-        let next = active_field.step_tab(backward);
+        let next = match active_field {
+            Some(field) => field.step_tab(backward),
+            None if backward => ColorPickerField::Hex,
+            None => ColorPickerField::H,
+        };
         self.focus_color_picker_field(next, window, cx);
     }
 
@@ -455,7 +523,11 @@ impl App {
                 true
             }
             "tab" if !mods.control && !mods.alt && !mods.platform => {
-                let next = active_field.step_tab(mods.shift);
+                let next = match active_field {
+                    Some(field) => field.step_tab(mods.shift),
+                    None if mods.shift => ColorPickerField::Hex,
+                    None => ColorPickerField::H,
+                };
                 self.focus_color_picker_field(next, window, cx);
                 cx.stop_propagation();
                 true
@@ -464,9 +536,11 @@ impl App {
                 if !mods.control
                     && !mods.alt
                     && !mods.platform
-                    && active_field.channel_index().is_some() =>
+                    && active_field
+                        .and_then(ColorPickerField::channel_index)
+                        .is_some() =>
             {
-                if let Some(index) = active_field.channel_index() {
+                if let Some(index) = active_field.and_then(ColorPickerField::channel_index) {
                     self.step_color_picker_channel(index, key == "up", mods.shift, cx);
                     cx.stop_propagation();
                     return true;
@@ -474,6 +548,9 @@ impl App {
                 false
             }
             _ => {
+                let Some(active_field) = active_field else {
+                    return false;
+                };
                 let filter = if active_field == ColorPickerField::Hex {
                     InputFilter::Hex
                 } else {
@@ -488,7 +565,7 @@ impl App {
                         .color_picker
                         .as_mut()
                         .map_or(TextEditOutcome::Ignored, |session| {
-                            match session.active_field.channel_index() {
+                            match active_field.channel_index() {
                                 Some(index) => session.channels[index].handle_key(event, filter),
                                 None => session.hex.handle_key(event, filter),
                             }
@@ -525,14 +602,14 @@ impl App {
                         if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
                         {
                             let changed = self.state.update(cx, |state, _| {
-                                state.color_picker.as_mut().is_some_and(|session| {
-                                    match session.active_field.channel_index() {
+                                state.color_picker.as_mut().is_some_and(
+                                    |session| match active_field.channel_index() {
                                         Some(index) => {
                                             session.channels[index].insert_filtered(&pasted, filter)
                                         }
                                         None => session.hex.insert_filtered(&pasted, filter),
-                                    }
-                                })
+                                    },
+                                )
                             });
                             if changed && let Some(index) = active_field.channel_index() {
                                 self.apply_color_picker_channel(index, cx);

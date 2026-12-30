@@ -28,7 +28,7 @@ pub(super) fn resize_canvas_body(
             None => (
                 crate::text_edit::TextEditBuffer::default(),
                 crate::text_edit::TextEditBuffer::default(),
-                0,
+                None,
                 DimensionUnit::Px,
                 true,
                 false,
@@ -52,7 +52,7 @@ pub(super) fn resize_canvas_body(
             "resize-width",
             &String::from(t!("dialogs.resizeCanvas.width")),
             &width,
-            field == 0,
+            field == Some(0),
             0,
             unit,
             unit_open,
@@ -64,7 +64,7 @@ pub(super) fn resize_canvas_body(
             "resize-height",
             &String::from(t!("dialogs.resizeCanvas.height")),
             &height,
-            field == 1,
+            field == Some(1),
             1,
             unit,
             unit_h_open,
@@ -206,6 +206,7 @@ fn resize_field(
                 .shadow(vec![ui::field_well()])
                 .text_size(px(11.5))
                 .text_color(color::TEXT)
+                .cursor(gpui_kit::CursorStyle::IBeam)
                 .aria_label(label.to_string())
                 .on_click(
                     cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {

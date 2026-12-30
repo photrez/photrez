@@ -8,7 +8,7 @@ const PANEL_MAX_H: f32 = 320.0;
 // ── Shared parts ───────────────────────────────────────────────────────────────
 
 /// A quiet tool context: icon plus short title, no border and no fill.
-pub(super) fn tool_pill(icon: &'static [u8], label: String) -> impl IntoElement {
+pub(super) fn tool_pill(icon: &'static [u8], label: String) -> Div {
     h_flex()
         .h(px(CTRL_H))
         .flex_shrink_0()
@@ -441,6 +441,7 @@ fn live_select_sized(
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
+        .when(enabled, |el| el.hover(|s| s.bg(ui::HOVER_FILL)))
         .when(full_width, |el| el.w_full().justify_between());
     let label = match prefix {
         Some(p) => h_flex()

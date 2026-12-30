@@ -460,6 +460,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(name_active)
             .id("new-doc-name")
             .test_support()
+            .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.name")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -478,6 +479,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(width_active)
             .id("new-doc-width")
             .test_support()
+            .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.width")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -496,6 +498,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         new_doc_field_box(height_active)
             .id("new-doc-height")
             .test_support()
+            .cursor(gpui_kit::CursorStyle::IBeam)
             .aria_label(String::from(t!("dialogs.newDocument.height")).to_string())
             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();

@@ -275,6 +275,7 @@ where
         .bg(color::FIELD)
         .text_size(px(11.5))
         .text_color(color::TEXT)
+        .cursor(gpui_kit::CursorStyle::IBeam)
         .aria_label(label.to_string())
         .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(

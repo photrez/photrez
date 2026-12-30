@@ -380,6 +380,7 @@ pub(super) fn stroke_width_field(
         .shadow(ui::ring_cue(active))
         .bg(color::FIELD)
         .px(px(FIELD_PX))
+        .cursor(gpui_kit::CursorStyle::IBeam)
         .on_click(
             cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                 if event.is_keyboard() {

@@ -1034,6 +1034,8 @@ fn resize_canvas_menu_opens_the_dialog_and_enter_resizes(cx: &mut gpui_kit::Test
                 .is_some_and(|session| session.aspect_locked),
             "the aspect lock toggles off"
         );
+        window.click("resize-width", cx);
+        window.render_frame(cx);
         window.press("backspace", cx);
         window.press("4", cx);
         window.click("resize-height", cx);

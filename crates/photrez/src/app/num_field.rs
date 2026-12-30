@@ -117,12 +117,100 @@ impl App {
             .is_some_and(|field| field.id == id)
     }
 
+    pub(crate) fn blur_active_inline_text_outside(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.state.read(cx).num_field.as_ref().map(|field| field.id) {
+            let inside = cx
+                .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                .0
+                .borrow()
+                .contains_target(ActiveTextTarget::NumField(id), position);
+            if !inside {
+                self.commit_num_field(cx);
+                self.release_field_focus(window, cx);
+            }
+        }
+        if self.state.read(cx).crop.edit.is_some() {
+            let inside = cx
+                .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                .0
+                .borrow()
+                .contains_target(ActiveTextTarget::CropEdit, position);
+            if !inside {
+                self.crop_commit_edit(cx);
+                self.release_field_focus(window, cx);
+            }
+        }
+        if let Some(field) = self
+            .state
+            .read(cx)
+            .new_document
+            .as_ref()
+            .and_then(|session| session.field)
+        {
+            let inside = cx
+                .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                .0
+                .borrow()
+                .contains_target(ActiveTextTarget::NewDocument(field), position);
+            if !inside {
+                self.blur_new_document_field(window, cx);
+            }
+        }
+        if let Some(field) = self
+            .state
+            .read(cx)
+            .resize_canvas
+            .as_ref()
+            .and_then(|session| session.field)
+        {
+            let inside = cx
+                .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                .0
+                .borrow()
+                .contains_target(ActiveTextTarget::Resize(field), position);
+            if !inside {
+                self.blur_resize_field(window, cx);
+            }
+        }
+        if let Some(field) = self
+            .state
+            .read(cx)
+            .color_picker
+            .as_ref()
+            .and_then(|session| session.active_field)
+        {
+            let target = match field.channel_index() {
+                Some(index) => ActiveTextTarget::ColorPickerChannel(index),
+                None => ActiveTextTarget::ColorPickerHex,
+            };
+            let inside = cx
+                .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+                .0
+                .borrow()
+                .contains_target(target, position);
+            if !inside {
+                self.blur_color_picker_field(window, cx);
+            }
+        }
+    }
+
     pub(crate) fn release_field_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        if state.active_dialog.is_none()
-            && state.color_picker.is_none()
-            && state.rename_layer.is_none()
-        {
+        if let Some(dialog) = state.active_dialog {
+            let target = match dialog {
+                crate::state::DialogId::ResizeCanvas => &self.resize_focus,
+                crate::state::DialogId::NewDocument => &self.new_document_focus,
+                _ => &self.dialog_focus,
+            };
+            window.focus(target, cx);
+            return;
+        }
+        if state.color_picker.is_none() && state.rename_layer.is_none() {
             window.focus(&self.canvas_focus_handle, cx);
         }
     }

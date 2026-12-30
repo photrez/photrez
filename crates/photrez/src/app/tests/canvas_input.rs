@@ -864,7 +864,7 @@ fn resize_to_a_large_canvas_does_not_composite_inline(cx: &mut gpui_kit::TestApp
                     height_px: 1600,
                     width: crate::text_edit::TextEditBuffer::new_selected("1600"),
                     height: crate::text_edit::TextEditBuffer::new_selected("1600"),
-                    field: 0,
+                    field: Some(0),
                     unit: crate::units::DimensionUnit::Px,
                     aspect: 1.0,
                     aspect_locked: false,

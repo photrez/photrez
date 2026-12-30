@@ -307,8 +307,8 @@ pub struct ResizeSession {
     pub height_px: u32,
     pub width: crate::text_edit::TextEditBuffer,
     pub height: crate::text_edit::TextEditBuffer,
-    /// 0 = width field, 1 = height field.
-    pub field: u8,
+    /// Active field: `Some(0)` = width, `Some(1)` = height, `None` = blurred.
+    pub field: Option<u8>,
     pub unit: DimensionUnit,
     /// The document aspect ratio captured when the dialog opened.
     pub aspect: f64,

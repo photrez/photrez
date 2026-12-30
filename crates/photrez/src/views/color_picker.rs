@@ -132,6 +132,10 @@ fn panel(
         .top(px(top))
         .occlude()
         .cursor(gpui_kit::CursorStyle::Arrow)
+        // Occluding panel blocks workspace-root capture, so blur active picker text fields here.
+        .capture_any_mouse_down(cx.listener(|app, event: &MouseDownEvent, window, cx| {
+            app.blur_active_inline_text_outside(event.position, window, cx);
+        }))
         .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
             cx.stop_propagation()
         })
@@ -417,7 +421,7 @@ fn column(
                         .rounded(px(4.0))
                         .border_1()
                         .border_color(
-                            if focused && session.active_field == ColorPickerField::Hex {
+                            if focused && session.active_field == Some(ColorPickerField::Hex) {
                                 color::ACCENT
                             } else {
                                 color::FIELD_BORDER
@@ -436,7 +440,7 @@ fn column(
                             }),
                         )
                         .child(
-                            if focused && session.active_field == ColorPickerField::Hex {
+                            if focused && session.active_field == Some(ColorPickerField::Hex) {
                                 crate::text_edit::inline_text_view(
                                     crate::text_edit::ActiveTextTarget::ColorPickerHex,
                                     &session.hex,
@@ -625,7 +629,11 @@ fn channel_group(
     let mut group = v_flex().w(px(86.0)).gap(px(6.0));
     for (offset, item) in items.iter().enumerate() {
         let index = base_index + offset;
-        let active = focused && session.active_field.channel_index() == Some(index);
+        let active = focused
+            && session
+                .active_field
+                .and_then(ColorPickerField::channel_index)
+                == Some(index);
         group = group.child(channel_field(
             index,
             item,
