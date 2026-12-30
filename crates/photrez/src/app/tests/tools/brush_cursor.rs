@@ -1,7 +1,5 @@
-//! The brush ring as the pointer: it follows every move, requests a hidden
-//! system pointer, and yields to overlays and locked layers.
-
 use super::*;
+use gpui_kit::{ActiveCursor, CursorStyle};
 
 fn mount_brush(
     cx: &mut gpui_kit::TestAppContext,
@@ -12,7 +10,15 @@ fn mount_brush(
 ) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, _| {
+        window.activate_window();
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.simulate_window_hover(window.into(), true);
     cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
@@ -40,24 +46,17 @@ fn move_pointer(
 #[gpui_kit::test]
 fn brush_hover_hides_the_pointer_and_tracks_every_move(cx: &mut gpui_kit::TestAppContext) {
     let (window, content, _source) = mount_brush(cx);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         let (bounds, placement) = page(window, (400, 200));
         let first = window_point(bounds, placement, (400, 200), 100.0, 50.0);
         let second = window_point(bounds, placement, (400, 200), 260.0, 140.0);
-        let pointer_hidden = true;
 
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
-        let _ = crate::app::cursor::take_brush_hidden_calls_for_test();
         move_pointer(window, cx, first);
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(pointer_hidden),
-            "the brush hover requests the platform pointer state"
-        );
-        assert_eq!(
-            crate::app::cursor::take_brush_hidden_calls_for_test(),
-            1,
-            "the hover runs the branch that requests its frame"
+            test_cx.active_cursor(),
+            ActiveCursor::Hidden,
+            "brush hover hides the OS pointer via ActiveCursor::Hidden"
         );
         window.render_frame(cx);
         let ring = content
@@ -71,14 +70,9 @@ fn brush_hover_hides_the_pointer_and_tracks_every_move(cx: &mut gpui_kit::TestAp
 
         move_pointer(window, cx, second);
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(pointer_hidden),
-            "the next move keeps the same platform pointer state"
-        );
-        assert_eq!(
-            crate::app::cursor::take_brush_hidden_calls_for_test(),
-            1,
-            "every move runs the branch that requests its frame"
+            test_cx.active_cursor(),
+            ActiveCursor::Hidden,
+            "the next move keeps the OS pointer hidden"
         );
         window.render_frame(cx);
         let ring = content
@@ -95,12 +89,11 @@ fn brush_hover_hides_the_pointer_and_tracks_every_move(cx: &mut gpui_kit::TestAp
                 state.open_menu = Some(crate::state::MenuId::File);
             });
         });
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
         window.render_frame(cx);
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(false),
-            "an overlay releases the pointer"
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::Arrow),
+            "an overlay restores the OS pointer"
         );
         assert!(
             content
@@ -109,17 +102,16 @@ fn brush_hover_hides_the_pointer_and_tracks_every_move(cx: &mut gpui_kit::TestAp
             "the overlay hides the ring"
         );
 
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.open_menu = None;
             });
-            app.canvas_hover_end(cx);
+            app.canvas_hover_end(Some(window), cx);
         });
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(false),
-            "leaving the canvas releases the pointer"
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::Arrow),
+            "leaving the canvas restores the OS pointer"
         );
         window.render_frame(cx);
         assert!(
@@ -135,6 +127,7 @@ fn brush_hover_hides_the_pointer_and_tracks_every_move(cx: &mut gpui_kit::TestAp
 #[gpui_kit::test]
 fn a_locked_layer_keeps_its_not_allowed_cursor(cx: &mut gpui_kit::TestAppContext) {
     let (window, content, _source) = mount_brush(cx);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         let core_id = content
             .read(cx)
@@ -147,12 +140,10 @@ fn a_locked_layer_keeps_its_not_allowed_cursor(cx: &mut gpui_kit::TestAppContext
         let (bounds, placement) = page(window, (400, 200));
         let position = window_point(bounds, placement, (400, 200), 100.0, 50.0);
 
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
-        let _ = crate::app::cursor::take_brush_hidden_calls_for_test();
         move_pointer(window, cx, position);
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(false),
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::OperationNotAllowed),
             "the not-allowed cursor stays visible on a locked layer"
         );
         assert_eq!(
@@ -223,6 +214,7 @@ fn bracket_resize_keeps_cursor_hide_mode_disabled_and_ring_alive(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (window, content, _source) = mount_brush(cx);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         assert_eq!(
             cx.cursor_hide_mode(),
@@ -236,7 +228,6 @@ fn bracket_resize_keeps_cursor_hide_mode_disabled_and_ring_alive(
         let before = content
             .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
             .expect("brush ring visible");
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
         let _ = window.dispatch_event(
             PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
                 keystroke: gpui_kit::Keystroke::parse("]").expect("bracket"),
@@ -256,8 +247,8 @@ fn bracket_resize_keeps_cursor_hide_mode_disabled_and_ring_alive(
             before.radii[0]
         );
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(true),
+            test_cx.active_cursor(),
+            ActiveCursor::Hidden,
             "brush pointer stays hidden across bracket resize and repaint"
         );
     })

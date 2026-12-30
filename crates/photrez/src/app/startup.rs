@@ -748,7 +748,9 @@ impl App {
             hover_pos: None,
             window_scale: 1.0,
             native_ring_active: false,
-            system_pointer_hidden: false,
+            custom_cursors: crate::app::cursor::CustomCursorRegistry::register_all(cx),
+            canvas_hitbox: Rc::new(Cell::new(None)),
+            canvas_active_cursor: gpui_kit::ActiveCursor::default(),
             last_cursor: crate::input_policy::CursorPolicy::SystemDefault,
             edge_pointer: None,
             edge_scroll_active: false,
@@ -888,7 +890,7 @@ impl App {
                     this.cancel_canvas_gesture(cx);
                 }
             }
-            this.release_navigation(cx);
+            this.release_navigation(Some(window), cx);
         });
         app._window_watch.push(focus_out);
         // Only a settings-backed launch owns the real app cache; a test mount

@@ -1,12 +1,34 @@
-//! The native tool cursors: custom glyphs for the bitmap tools, system cursors elsewhere.
-
 use super::*;
-#[cfg(windows)]
-use crate::app::cursor::CURSOR_NOT_ALLOWED;
 use crate::app::cursor::{
-    CURSOR_CROSSHAIR, CURSOR_IBEAM, TOOL_BUCKET, TOOL_CLONE, TOOL_EYEDROPPER, TOOL_GRADIENT,
-    TOOL_MOVE, take_tool_cursor_request_for_test,
+    TOOL_BUCKET, TOOL_CLONE, TOOL_EYEDROPPER, TOOL_GRABBING, TOOL_GRADIENT, TOOL_MOVE,
+    TOOL_OPEN_HAND,
 };
+use gpui_kit::{ActiveCursor, CursorStyle};
+
+fn enable_cursor_window(
+    cx: &mut gpui_kit::TestAppContext,
+    window: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+) {
+    cx.update_window(window.into(), |_, window, _| {
+        window.activate_window();
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.simulate_window_hover(window.into(), true);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
+    })
+    .expect("test window remains open");
+}
+
+fn tool_cursor(content: &Entity<App>, cx: &gpui_kit::App, index: u8) -> ActiveCursor {
+    let registry = content
+        .read(cx)
+        .custom_cursors
+        .expect("custom cursors register at startup");
+    ActiveCursor::Custom(registry.tool_id(index).expect("valid tool cursor index"))
+}
 
 fn hover_doc(
     window: &mut gpui_kit::Window,
@@ -31,6 +53,8 @@ fn hover_doc(
 fn tool_cursors_follow_eyedropper_bucket_and_crop(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
@@ -38,27 +62,46 @@ fn tool_cursors_follow_eyedropper_bucket_and_crop(cx: &mut gpui_kit::TestAppCont
         window.render_frame(cx);
         let (bounds, placement) = page(window, (400, 200));
 
-        let mut check = |tool: ToolId, expected: Option<u8>, x: f32, y: f32| {
+        let eyedropper = tool_cursor(&content, cx, TOOL_EYEDROPPER);
+        let bucket = tool_cursor(&content, cx, TOOL_BUCKET);
+        let gradient = tool_cursor(&content, cx, TOOL_GRADIENT);
+        let move_cursor = tool_cursor(&content, cx, TOOL_MOVE);
+
+        let mut check = |tool: ToolId, expected: ActiveCursor, x: f32, y: f32| {
             set_tool(&content, cx, tool, 1.0);
             window.render_frame(cx);
-            let _ = take_tool_cursor_request_for_test();
             hover_doc(window, cx, bounds, placement, (400, 200), x, y);
-            assert_eq!(
-                take_tool_cursor_request_for_test(),
-                Some(expected),
-                "{tool:?} at ({x}, {y})"
-            );
+            assert_eq!(test_cx.active_cursor(), expected, "{tool:?} at ({x}, {y})");
         };
 
-        check(ToolId::Eyedropper, Some(TOOL_EYEDROPPER), 100.0, 50.0);
-        check(ToolId::PaintBucket, Some(TOOL_BUCKET), 100.0, 50.0);
-        check(ToolId::Crop, Some(CURSOR_CROSSHAIR), 200.0, 100.0);
-        // Selection/Shape use a crosshair, Gradient its bitmap, Text an I-beam.
-        check(ToolId::Selection, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
-        check(ToolId::Gradient, Some(TOOL_GRADIENT), 100.0, 50.0);
-        check(ToolId::Shape, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
-        check(ToolId::Text, Some(CURSOR_IBEAM), 100.0, 50.0);
-        check(ToolId::Move, Some(TOOL_MOVE), 100.0, 50.0);
+        check(ToolId::Eyedropper, eyedropper, 100.0, 50.0);
+        check(ToolId::PaintBucket, bucket, 100.0, 50.0);
+        check(
+            ToolId::Crop,
+            ActiveCursor::System(CursorStyle::Crosshair),
+            200.0,
+            100.0,
+        );
+        check(
+            ToolId::Selection,
+            ActiveCursor::System(CursorStyle::Crosshair),
+            100.0,
+            50.0,
+        );
+        check(ToolId::Gradient, gradient, 100.0, 50.0);
+        check(
+            ToolId::Shape,
+            ActiveCursor::System(CursorStyle::Crosshair),
+            100.0,
+            50.0,
+        );
+        check(
+            ToolId::Text,
+            ActiveCursor::System(CursorStyle::IBeam),
+            100.0,
+            50.0,
+        );
+        check(ToolId::Move, move_cursor, 100.0, 50.0);
     })
     .expect("test window remains open");
 }
@@ -67,6 +110,8 @@ fn tool_cursors_follow_eyedropper_bucket_and_crop(cx: &mut gpui_kit::TestAppCont
 fn a_locked_layer_releases_the_bucket_cursor(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
@@ -81,20 +126,11 @@ fn a_locked_layer_releases_the_bucket_cursor(cx: &mut gpui_kit::TestAppContext) 
         set_tool(&content, cx, ToolId::PaintBucket, 1.0);
         window.render_frame(cx);
         let (bounds, placement) = page(window, (400, 200));
-        let _ = take_tool_cursor_request_for_test();
         hover_doc(window, cx, bounds, placement, (400, 200), 100.0, 50.0);
-        #[cfg(windows)]
         assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(Some(CURSOR_NOT_ALLOWED)),
-            "a locked layer keeps the not-allowed cursor"
-        );
-        // Other platforms have no native record for it and leave the fallback.
-        #[cfg(not(windows))]
-        assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(None),
-            "a locked layer keeps the platform fallback"
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::OperationNotAllowed),
+            "a locked layer shows the not-allowed cursor across all platforms"
         );
     })
     .expect("test window remains open");
@@ -140,6 +176,8 @@ fn desktop_controls_do_not_use_a_hand_cursor() {
 fn a_rotated_layer_turns_its_hover_handle_cursor(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Move, 1.0);
         content.update(cx, |app, cx| {
@@ -155,12 +193,16 @@ fn a_rotated_layer_turns_its_hover_handle_cursor(cx: &mut gpui_kit::TestAppConte
         });
         window.render_frame(cx);
         let (bounds, placement) = page(window, (2, 1));
-        // The East edge midpoint of the 20x10 frame turned 90 degrees about its centre.
         hover_doc(window, cx, bounds, placement, (2, 1), 10.0, 15.0);
         assert_eq!(
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::ResizeNs,
             "a quarter turn maps the east handle onto the vertical edge"
+        );
+        assert_eq!(
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::ResizeUpDown),
+            "platform cursor matches the rotated vertical resize handle"
         );
     })
     .expect("test window remains open");
@@ -170,6 +212,8 @@ fn a_rotated_layer_turns_its_hover_handle_cursor(cx: &mut gpui_kit::TestAppConte
 fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
@@ -177,6 +221,8 @@ fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppCo
         unlock_background_transform(&content, cx);
         set_tool(&content, cx, ToolId::Move, 1.0);
         window.render_frame(cx);
+        let clone_cursor = tool_cursor(&content, cx, TOOL_CLONE);
+        let grabbing_cursor = tool_cursor(&content, cx, TOOL_GRABBING);
         let (bounds, placement) = page(window, (400, 200));
         let start = window_point(bounds, placement, (400, 200), 100.0, 50.0);
         let moved = window_point(bounds, placement, (400, 200), 120.0, 60.0);
@@ -195,35 +241,28 @@ fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppCo
             }),
             cx,
         );
-        let _ = take_tool_cursor_request_for_test();
         content.update(cx, |app, cx| {
             app.canvas_modifiers_changed(
                 gpui_kit::Modifiers {
                     alt: true,
                     ..Default::default()
                 },
+                Some(window),
                 cx,
             );
         });
         assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(Some(TOOL_CLONE)),
-            "Alt during the drag asks for the clone cursor without a move"
+            test_cx.active_cursor(),
+            clone_cursor,
+            "Alt during the drag switches to the custom clone cursor without a mouse move"
         );
         content.update(cx, |app, cx| {
-            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
+            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), Some(window), cx);
         });
-        #[cfg(windows)]
         assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(Some(crate::app::cursor::TOOL_GRABBING)),
-            "releasing Alt returns to the grab cursor"
-        );
-        #[cfg(not(windows))]
-        assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(None),
-            "releasing Alt returns to the grab cursor"
+            test_cx.active_cursor(),
+            grabbing_cursor,
+            "releasing Alt returns immediately to the grabbing cursor"
         );
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
@@ -243,17 +282,20 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
 ) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
         set_tool(&content, cx, ToolId::Brush, 20.0);
         window.render_frame(cx);
+        let open_hand = tool_cursor(&content, cx, TOOL_OPEN_HAND);
+        let grabbing = tool_cursor(&content, cx, TOOL_GRABBING);
         let (bounds, placement) = page(window, (400, 200));
         let center = window_point(bounds, placement, (400, 200), 200.0, 100.0);
         hover_doc(window, cx, bounds, placement, (400, 200), 200.0, 100.0);
-        let _ = take_tool_cursor_request_for_test();
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+        assert_eq!(test_cx.active_cursor(), ActiveCursor::Hidden);
 
         let _ = window.dispatch_event(
             PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
@@ -267,14 +309,11 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::OpenHand
         );
-        let open_hand = take_tool_cursor_request_for_test();
-        #[cfg(windows)]
-        assert!(
-            matches!(open_hand, Some(Some(_))),
-            "Windows Space pan must request a custom open-hand cursor, got {open_hand:?}"
+        assert_eq!(
+            test_cx.active_cursor(),
+            open_hand,
+            "Space pan activates the custom open-hand cursor immediately"
         );
-        #[cfg(not(windows))]
-        let _ = open_hand;
 
         let _ = window.dispatch_event(
             PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
@@ -285,9 +324,9 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             cx,
         );
         assert_eq!(
-            take_tool_cursor_request_for_test(),
-            None,
-            "held Space auto-repeat must not re-issue cursor transitions"
+            test_cx.active_cursor(),
+            open_hand,
+            "held Space auto-repeat preserves open-hand without flicker"
         );
 
         let _ = window.dispatch_event(
@@ -302,20 +341,12 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::Grabbing
         );
-        let grabbing = take_tool_cursor_request_for_test();
-        #[cfg(windows)]
-        {
-            assert!(
-                matches!(grabbing, Some(Some(_))),
-                "Windows pan drag must request a custom grabbing cursor, got {grabbing:?}"
-            );
-            assert_ne!(
-                grabbing, open_hand,
-                "grabbing cursor must differ from open-hand cursor"
-            );
-        }
-        #[cfg(not(windows))]
-        let _ = grabbing;
+        assert_eq!(
+            test_cx.active_cursor(),
+            grabbing,
+            "pan drag activates the custom grabbing cursor"
+        );
+        assert_ne!(grabbing, open_hand);
 
         let _ = window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
@@ -330,9 +361,8 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::OpenHand
         );
-        #[cfg(windows)]
         assert_eq!(
-            take_tool_cursor_request_for_test(),
+            test_cx.active_cursor(),
             open_hand,
             "releasing pan drag while Space is held returns to open-hand"
         );
@@ -348,8 +378,8 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             crate::input_policy::CursorPolicy::SystemDefault
         );
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(true),
+            test_cx.active_cursor(),
+            ActiveCursor::Hidden,
             "releasing Space over Brush re-hides the OS pointer for the brush ring"
         );
 
@@ -361,15 +391,17 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
             }),
             cx,
         );
-        assert_eq!(
-            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
-            crate::input_policy::CursorPolicy::OpenHand
-        );
+        assert_eq!(test_cx.active_cursor(), open_hand);
         content.update(cx, |app, cx| app.handle_window_deactivated(window, cx));
         assert_eq!(
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::SystemDefault,
             "window deactivation must clear latched Space pan state"
+        );
+        assert_eq!(
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::Arrow),
+            "window deactivation restores the system arrow cursor"
         );
     })
     .expect("test window remains open");
@@ -379,16 +411,18 @@ fn space_pan_requests_hand_cursors_and_handles_repeat_without_flicker(
 fn alt_over_brush_requests_eyedropper_cursor_without_mouse_move(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
         set_tool(&content, cx, ToolId::Brush, 20.0);
         window.render_frame(cx);
+        let eyedropper = tool_cursor(&content, cx, TOOL_EYEDROPPER);
         let (bounds, placement) = page(window, (400, 200));
         hover_doc(window, cx, bounds, placement, (400, 200), 200.0, 100.0);
-        let _ = take_tool_cursor_request_for_test();
-        let _ = crate::app::cursor::take_brush_hidden_request_for_test();
+        assert_eq!(test_cx.active_cursor(), ActiveCursor::Hidden);
 
         content.update(cx, |app, cx| {
             app.canvas_modifiers_changed(
@@ -396,22 +430,135 @@ fn alt_over_brush_requests_eyedropper_cursor_without_mouse_move(cx: &mut gpui_ki
                     alt: true,
                     ..Default::default()
                 },
+                Some(window),
                 cx,
             );
         });
         assert_eq!(
-            take_tool_cursor_request_for_test(),
-            Some(Some(TOOL_EYEDROPPER)),
-            "holding Alt over Brush requests the Eyedropper cursor without moving the mouse"
+            test_cx.active_cursor(),
+            eyedropper,
+            "holding Alt over Brush activates the Eyedropper cursor without moving the mouse"
         );
 
         content.update(cx, |app, cx| {
-            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
+            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), Some(window), cx);
         });
         assert_eq!(
-            crate::app::cursor::take_brush_hidden_request_for_test(),
-            Some(true),
+            test_cx.active_cursor(),
+            ActiveCursor::Hidden,
             "releasing Alt over Brush restores the hidden brush pointer"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn open_menu_overrides_canvas_custom_cursor_and_closing_restores_it(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Eyedropper, 1.0);
+        window.render_frame(cx);
+        let eyedropper = tool_cursor(&content, cx, TOOL_EYEDROPPER);
+        let (bounds, placement) = page(window, (400, 200));
+        hover_doc(window, cx, bounds, placement, (400, 200), 100.0, 50.0);
+        assert_eq!(test_cx.active_cursor(), eyedropper);
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::File);
+            });
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            test_cx.active_cursor(),
+            ActiveCursor::System(CursorStyle::Arrow),
+            "an open menu overrides the underlying canvas custom cursor"
+        );
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = None;
+            });
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            test_cx.active_cursor(),
+            eyedropper,
+            "closing the menu restores the canvas custom cursor without moving the mouse"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn captured_drag_outside_canvas_keeps_cursor_across_mid_drag_repaint(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    enable_cursor_window(cx, window);
+    let test_cx = cx.clone();
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        unlock_background_transform(&content, cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        let grabbing = tool_cursor(&content, cx, TOOL_GRABBING);
+        let (bounds, placement) = page(window, (400, 200));
+        let start = window_point(bounds, placement, (400, 200), 100.0, 50.0);
+        let outside_right = gpui_kit::point(
+            bounds.origin.x + bounds.size.width + gpui_kit::px(60.0),
+            bounds.origin.y + gpui_kit::px(80.0),
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: outside_right,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(test_cx.active_cursor(), grabbing);
+
+        window.render_frame(cx);
+        assert_eq!(
+            test_cx.active_cursor(),
+            grabbing,
+            "captured drag keeps its cursor over non-canvas regions after a repaint"
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: outside_right,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_ne!(
+            test_cx.active_cursor(),
+            grabbing,
+            "releasing capture outside the canvas yields the canvas drag cursor"
         );
     })
     .expect("test window remains open");

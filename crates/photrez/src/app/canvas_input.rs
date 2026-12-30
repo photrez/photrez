@@ -129,12 +129,8 @@ impl App {
         window.release_pointer();
         self.clear_layer_drag_and_hover(cx);
         self.cancel_canvas_gesture(cx);
-        self.release_navigation(cx);
-        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            cx.set_pointer_hidden(false);
-        }
+        self.release_navigation(Some(window), cx);
         crate::app::ring_overlay::hide();
-        crate::app::cursor::reset();
     }
 
     /// Whether a modal dialog or a background document command owns the input.

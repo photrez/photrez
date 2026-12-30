@@ -2509,7 +2509,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -2579,7 +2579,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-apple"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2617,7 +2617,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-d3d11"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "anyhow",
  "etagere 0.3.1",
@@ -2657,7 +2657,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-linux"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix 0.24.2",
@@ -2700,7 +2700,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-macos"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_macos 0.27.3",
@@ -2843,7 +2843,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.25"
-source = "git+https://github.com/photrez/gpui-fast?rev=1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8#1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8"
+source = "git+https://github.com/photrez/gpui-fast?rev=5881290600c70c70b591558d9042fa2ac106e8bd#5881290600c70c70b591558d9042fa2ac106e8bd"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
@@ -5330,7 +5330,6 @@ dependencies = [
  "gpui-kit",
  "image",
  "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
  "photrez-agent",
  "photrez-core",
  "photrez-gpu",

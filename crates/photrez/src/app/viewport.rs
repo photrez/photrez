@@ -444,7 +444,12 @@ impl App {
         self.set_camera(camera, cx);
     }
 
-    pub(crate) fn canvas_space_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn canvas_space_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         // The font picker owns typed text and its navigation keys.
         if self.font_picker_key(event, cx) {
             return;
@@ -479,15 +484,20 @@ impl App {
         }
         if event.keystroke.key == "space" && !event.is_held && !self.space_pressed {
             self.space_pressed = true;
-            self.sync_hover_cursor(cx);
+            self.sync_hover_cursor(Some(window), cx);
             cx.notify();
         }
     }
 
-    pub(crate) fn canvas_space_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+    pub(crate) fn canvas_space_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         if event.keystroke.key == "space" && self.space_pressed {
             self.space_pressed = false;
-            self.sync_hover_cursor(cx);
+            self.sync_hover_cursor(Some(window), cx);
             cx.notify();
         }
     }
@@ -496,7 +506,7 @@ impl App {
     pub(crate) fn workspace_space_down(
         &mut self,
         event: &KeyDownEvent,
-        window: &gpui_kit::Window,
+        window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key != "space" || event.is_held || self.space_pressed {
@@ -512,20 +522,30 @@ impl App {
             return;
         }
         self.space_pressed = true;
-        self.sync_hover_cursor(cx);
+        self.sync_hover_cursor(Some(window), cx);
         cx.notify();
     }
 
-    pub(crate) fn workspace_space_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+    pub(crate) fn workspace_space_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         if event.keystroke.key == "space" && self.space_pressed {
             self.space_pressed = false;
-            self.sync_hover_cursor(cx);
+            self.sync_hover_cursor(Some(window), cx);
             cx.notify();
         }
     }
 
     /// Start a pan when Space is held or the middle button went down.
-    pub(crate) fn begin_pan(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn begin_pan(
+        &mut self,
+        event: &MouseDownEvent,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let middle = event.button == gpui_kit::MouseButton::Middle;
         if !middle && !self.space_pressed {
             return false;
@@ -538,7 +558,7 @@ impl App {
             start: event.position,
             camera,
         });
-        self.sync_hover_cursor(cx);
+        self.sync_hover_cursor(window, cx);
         cx.notify();
         true
     }
@@ -556,9 +576,13 @@ impl App {
         true
     }
 
-    pub(crate) fn end_pan(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn end_pan(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.pan.take().is_some() {
-            self.sync_hover_cursor(cx);
+            self.sync_hover_cursor(window, cx);
             cx.notify();
             true
         } else {
@@ -567,7 +591,11 @@ impl App {
     }
 
     /// Release latched navigation when the window loses input focus.
-    pub(crate) fn release_navigation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn release_navigation(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_edge_scroll();
         let had_ring = self.hover_pos.is_some()
             && matches!(
@@ -575,20 +603,17 @@ impl App {
                 crate::state::ToolId::Brush | crate::state::ToolId::Eraser
             );
         self.hover_pos = None;
-        crate::app::cursor::set_brush_hidden(false);
-        crate::app::cursor::set_rotate(false, 0);
-        crate::app::cursor::set_tool_cursor(None);
-        self.release_photrez_system_pointer();
-        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            cx.set_pointer_hidden(false);
-        }
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
         if self.pan.take().is_some() || self.space_pressed {
             self.space_pressed = false;
+            self.apply_canvas_cursor(window, cx);
             cx.notify();
-        } else if had_ring {
-            cx.notify();
+        } else {
+            self.apply_canvas_cursor(window, cx);
+            if had_ring {
+                cx.notify();
+            }
         }
     }
 

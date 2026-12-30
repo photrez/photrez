@@ -143,9 +143,8 @@ pub(crate) fn render(
     new_document_focus: &gpui_kit::FocusHandle,
     dialog_focus: &gpui_kit::FocusHandle,
     picker_focus: &gpui_kit::FocusHandle,
-    capture: Rc<Cell<Option<gpui_kit::HitboxId>>>,
+    canvas_pointer: crate::views::canvas_surface::CanvasPointerBinding,
     color_picker_capture: Rc<Cell<Option<(crate::state::PickerArea, gpui_kit::HitboxId)>>>,
-    cursor: crate::input_policy::CursorPolicy,
     has_pixel_selection: bool,
     has_copyable_selection: bool,
     has_selection_clipboard: bool,
@@ -287,8 +286,8 @@ pub(crate) fn render(
             }),
         )
         .on_key_up(
-            cx.listener(|app, event: &gpui_kit::KeyUpEvent, _window, cx| {
-                app.workspace_space_up(event, cx);
+            cx.listener(|app, event: &gpui_kit::KeyUpEvent, window, cx| {
+                app.workspace_space_up(event, window, cx);
             }),
         )
         // Capture phase: a click on a control that stops propagation still
@@ -477,9 +476,8 @@ pub(crate) fn render(
                                                 .child(canvas_hitbox(
                                                     Rc::clone(&canvas_bounds),
                                                     doc_size,
-                                                    cursor,
                                                     focus_handle,
-                                                    Rc::clone(&capture),
+                                                    canvas_pointer,
                                                     text_editing,
                                                     cx,
                                                 ))
@@ -928,30 +926,26 @@ fn text_editor_overlay(
 fn canvas_hitbox(
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     doc_size: (u32, u32),
-    cursor: crate::input_policy::CursorPolicy,
     focus_handle: &gpui_kit::FocusHandle,
-    capture: Rc<Cell<Option<gpui_kit::HitboxId>>>,
+    binding: crate::views::canvas_surface::CanvasPointerBinding,
     text_editing: bool,
     cx: &mut Context<crate::app::App>,
 ) -> impl IntoElement {
+    let capture = Rc::clone(&binding.capture);
     let hitbox = div()
         .id("canvas-hitbox")
         .test_support()
         .track_focus(focus_handle)
         .key_context(if text_editing { "TextEdit" } else { "Canvas" })
-        .on_key_down(
-            cx.listener(|app: &mut crate::app::App, event, _window, cx| {
-                app.canvas_space_down(event, cx)
-            }),
-        )
-        .on_key_up(
-            cx.listener(|app: &mut crate::app::App, event, _window, cx| {
-                app.canvas_space_up(event, cx)
-            }),
-        )
+        .on_key_down(cx.listener(|app: &mut crate::app::App, event, window, cx| {
+            app.canvas_space_down(event, window, cx)
+        }))
+        .on_key_up(cx.listener(|app: &mut crate::app::App, event, window, cx| {
+            app.canvas_space_up(event, window, cx)
+        }))
         .on_modifiers_changed(cx.listener(
-            |app: &mut crate::app::App, event: &gpui_kit::ModifiersChangedEvent, _window, cx| {
-                app.canvas_modifiers_changed(event.modifiers, cx)
+            |app: &mut crate::app::App, event: &gpui_kit::ModifiersChangedEvent, window, cx| {
+                app.canvas_modifiers_changed(event.modifiers, Some(window), cx)
             },
         ))
         .on_hover(cx.listener({
@@ -961,7 +955,7 @@ fn canvas_hitbox(
                     && !(super::canvas_surface::owns_capture(window, &hover_capture)
                         && app.canvas_drag_active())
                 {
-                    app.canvas_hover_end(cx);
+                    app.canvas_hover_end(Some(window), cx);
                 }
             }
         }))
@@ -1005,49 +999,11 @@ fn canvas_hitbox(
         })
         .absolute()
         .inset(px(0.0));
-    // No focus ring on the canvas: it is a direct-manipulation surface, not a
-    // control, so keyboard shortcuts must not outline the viewport. Focus
-    // tracking stays for the Canvas key context and shortcut routing.
-    #[cfg(not(windows))]
-    let hitbox = match cursor {
-        crate::input_policy::CursorPolicy::SystemDefault
-        | crate::input_policy::CursorPolicy::Rotate => hitbox,
-        crate::input_policy::CursorPolicy::Crosshair => {
-            hitbox.cursor(gpui_kit::CursorStyle::Crosshair)
-        }
-        crate::input_policy::CursorPolicy::Text => hitbox.cursor(gpui_kit::CursorStyle::IBeam),
-        crate::input_policy::CursorPolicy::Grabbing => {
-            hitbox.cursor(gpui_kit::CursorStyle::ClosedHand)
-        }
-        crate::input_policy::CursorPolicy::Cloning => {
-            hitbox.cursor(gpui_kit::CursorStyle::DragCopy)
-        }
-        crate::input_policy::CursorPolicy::OpenHand => {
-            hitbox.cursor(gpui_kit::CursorStyle::OpenHand)
-        }
-        crate::input_policy::CursorPolicy::ResizeNwse => {
-            hitbox.cursor(gpui_kit::CursorStyle::ResizeUpLeftDownRight)
-        }
-        crate::input_policy::CursorPolicy::ResizeNesw => {
-            hitbox.cursor(gpui_kit::CursorStyle::ResizeUpRightDownLeft)
-        }
-        crate::input_policy::CursorPolicy::ResizeEw => {
-            hitbox.cursor(gpui_kit::CursorStyle::ResizeLeftRight)
-        }
-        crate::input_policy::CursorPolicy::ResizeNs => {
-            hitbox.cursor(gpui_kit::CursorStyle::ResizeUpDown)
-        }
-        crate::input_policy::CursorPolicy::NotAllowed => {
-            hitbox.cursor(gpui_kit::CursorStyle::OperationNotAllowed)
-        }
-    };
-    #[cfg(windows)]
-    let _ = cursor;
     crate::views::canvas_surface::CanvasPointerSurface::new(
         hitbox,
         cx.weak_entity(),
         bounds,
-        capture,
+        binding,
         doc_size,
     )
 }

@@ -1,13 +1,13 @@
 # gpui-fast 0.1.25 plus `App::set_pointer_hidden`, Linux pointer hold,
-# `PlatformWindow::gpu_device`, and external GPU dynamic texture binding
-# from photrez/gpui-fast.
+# `PlatformWindow::gpu_device`, external GPU dynamic texture binding, and
+# 3-OS custom cursor registration from photrez/gpui-fast.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8" }
-gpui-fast-apple = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-apple" }
-gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-linux" }
-gpui-fast-macos = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-macos" }
-gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-windows" }
-gpui-fast-d3d11 = { git = "https://github.com/photrez/gpui-fast", rev = "1cd5ac416c08b9bf3cd9974b820eca2aea0f67e8", package = "gpui-fast-d3d11" }
+gpui-fast = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd" }
+gpui-fast-apple = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd", package = "gpui-fast-apple" }
+gpui-fast-linux = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd", package = "gpui-fast-linux" }
+gpui-fast-macos = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd", package = "gpui-fast-macos" }
+gpui-fast-windows = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd", package = "gpui-fast-windows" }
+gpui-fast-d3d11 = { git = "https://github.com/photrez/gpui-fast", rev = "5881290600c70c70b591558d9042fa2ac106e8bd", package = "gpui-fast-d3d11" }
 
 [workspace]
 resolver = "2"

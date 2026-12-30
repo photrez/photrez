@@ -68,7 +68,7 @@ impl App {
         // the selection centre while a pin drag rotates, and on the pin hover
         // in edit mode.
         if state.active_tool == crate::state::ToolId::Selection
-            && !crate::app::cursor::native_rotate_available()
+            && !self.custom_cursors_registered()
             && !state.overlay_owns_canvas()
             && state.color_picker.is_none()
         {
@@ -149,7 +149,7 @@ impl App {
         ) && state.show_transform_controls
             && self.pan.is_none()
             && !self.space_pressed
-            && !crate::app::cursor::native_rotate_available()
+            && !self.custom_cursors_registered()
             && !state.overlay_owns_canvas()
             && state.color_picker.is_none()
             && let (Some(position), Some(doc_size)) = (
@@ -207,7 +207,7 @@ impl App {
             && self.canvas_cursor_policy(cx) == crate::input_policy::CursorPolicy::Rotate
             && self.pan.is_none()
             && !self.space_pressed
-            && !crate::app::cursor::native_rotate_available()
+            && !self.custom_cursors_registered()
             && !state.overlay_owns_canvas()
             && state.color_picker.is_none()
             && let (Some(position), Some(doc_size), Some(rect)) = (
@@ -464,7 +464,7 @@ impl App {
         if !crate::app::ring_overlay::visible() {
             overlay.brush_cursor = self.brush_cursor_shape(cx);
         }
-        if !crate::app::cursor::native_tool_cursor_available() {
+        if !self.custom_cursors_registered() {
             let state = self.state.read(cx);
             let policy = self.canvas_cursor_policy(cx);
             let effective_tool = if state.color_picker.is_some()
@@ -483,8 +483,7 @@ impl App {
                 && self.pan.is_none()
                 && !self.space_pressed
                 && let (Some(tool_index), Some(position)) = (
-                    crate::app::cursor::tool_cursor_index(effective_tool, policy)
-                        .filter(|&index| crate::app::cursor::is_bitmap_tool_cursor(index)),
+                    crate::app::cursor::bitmap_tool_index(effective_tool, policy),
                     self.hover_pos,
                 )
             {
