@@ -669,14 +669,14 @@ fn actions_footer(
     let single = layers.len() <= 1;
     let multi_selected = selected_layers.len() > 1;
     let can_delete = crate::views::menus::can_delete_selected_layers(state.read(cx));
-    let states = footer_button_states(
-        !layers.is_empty(),
+    let states = footer_button_states(FooterButtonInputs {
+        active_document: !layers.is_empty(),
         has_active,
         at_bottom,
         single,
         can_delete,
         multi_selected,
-    );
+    });
     let texts = [
         t("layers.newLayer"),
         t("layers.duplicateLayer"),
@@ -703,7 +703,7 @@ fn actions_footer(
         row = row.opacity(disabled_row_opacity());
     }
     row.children(FOOTER_ICONS.iter().enumerate().map(|(index, fi)| {
-        let (clickable, dimmed) = states[index];
+        let FooterButtonState { clickable, dimmed } = states[index];
         let mut button = footer_icon(fi.svg)
             .id(format!("layer-action-{index}"))
             .test_support();
@@ -755,22 +755,45 @@ fn actions_footer(
     }))
 }
 
-/// New Layer needs a document; stack actions also have per-layer availability rules.
-fn footer_button_states(
+struct FooterButtonInputs {
     active_document: bool,
     has_active: bool,
     at_bottom: bool,
     single: bool,
     can_delete: bool,
     multi_selected: bool,
-) -> [(bool, bool); 5] {
-    let can_stack = multi_selected || (has_active && !at_bottom);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FooterButtonState {
+    clickable: bool,
+    dimmed: bool,
+}
+
+/// New Layer needs a document; stack actions also have per-layer availability rules.
+fn footer_button_states(inputs: FooterButtonInputs) -> [FooterButtonState; 5] {
+    let can_stack = inputs.multi_selected || (inputs.has_active && !inputs.at_bottom);
     [
-        (active_document, false),
-        (has_active, !has_active),
-        (can_stack, !can_stack),
-        (!single, single),
-        (can_delete, !can_delete),
+        FooterButtonState {
+            clickable: inputs.active_document,
+            dimmed: false,
+        },
+        FooterButtonState {
+            clickable: inputs.has_active,
+            dimmed: !inputs.has_active,
+        },
+        FooterButtonState {
+            clickable: can_stack,
+            dimmed: !can_stack,
+        },
+        FooterButtonState {
+            clickable: !inputs.single,
+            dimmed: inputs.single,
+        },
+        FooterButtonState {
+            clickable: inputs.can_delete,
+            dimmed: !inputs.can_delete,
+        },
     ]
 }
 
@@ -929,54 +952,106 @@ mod tests {
 
     #[test]
     fn footer_buttons_lose_their_clicks_while_no_document_is_open() {
-        let states = footer_button_states(false, false, false, true, false, false);
+        let states = footer_button_states(FooterButtonInputs {
+            active_document: false,
+            has_active: false,
+            at_bottom: false,
+            single: true,
+            can_delete: false,
+            multi_selected: false,
+        });
         assert!(
-            states.iter().all(|(clickable, _)| !clickable),
+            states.iter().all(|state| !state.clickable),
             "no footer action runs without a document"
         );
         assert!(
-            !states[0].1,
+            !states[0].dimmed,
             "New Layer takes only the row dim, not the 30% tier on top"
         );
         assert!(
-            states[1].1 && states[2].1 && states[3].1 && states[4].1,
+            states[1..].iter().all(|state| state.dimmed),
             "the stack-gated buttons keep their 30% tier"
         );
     }
 
     #[test]
     fn footer_buttons_keep_their_pinned_rules_while_a_document_is_open() {
-        let open = footer_button_states(true, true, false, false, true, false);
-        assert!(open.iter().all(|(clickable, _)| *clickable));
-        assert!(open.iter().all(|(_, dimmed)| !dimmed));
+        let open = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: true,
+            at_bottom: false,
+            single: false,
+            can_delete: true,
+            multi_selected: false,
+        });
+        assert!(open.iter().all(|state| state.clickable && !state.dimmed));
 
-        let gated = footer_button_states(true, false, true, true, false, false);
-        assert!(gated[0].0, "New Layer only needs the document");
-        assert!(!gated[1].0 && !gated[2].0 && !gated[3].0 && !gated[4].0);
-        assert!(gated[1].1 && gated[2].1 && gated[3].1 && gated[4].1);
-
-        let bottom = footer_button_states(true, true, true, false, true, false);
-        assert!(!bottom[2].0, "merge-down refuses the bottom layer");
-        assert!(bottom[1].0, "duplicate runs on the bottom layer");
-        let last = footer_button_states(true, true, false, true, false, false);
+        let gated = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: false,
+            at_bottom: true,
+            single: true,
+            can_delete: false,
+            multi_selected: false,
+        });
+        assert!(gated[0].clickable, "New Layer only needs the document");
         assert!(
-            !last[3].0 && !last[4].0,
+            gated[1..]
+                .iter()
+                .all(|state| !state.clickable && state.dimmed)
+        );
+
+        let bottom = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: true,
+            at_bottom: true,
+            single: false,
+            can_delete: true,
+            multi_selected: false,
+        });
+        assert!(!bottom[2].clickable, "merge-down refuses the bottom layer");
+        assert!(bottom[1].clickable, "duplicate runs on the bottom layer");
+
+        let last = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: true,
+            at_bottom: false,
+            single: true,
+            can_delete: false,
+            multi_selected: false,
+        });
+        assert!(
+            !last[3].clickable && !last[4].clickable,
             "flatten and delete refuse a one-layer stack"
         );
-        assert!(last[1].0, "duplicate runs on the only layer");
+        assert!(last[1].clickable, "duplicate runs on the only layer");
 
-        let multi_with_deletable = footer_button_states(true, true, true, false, true, true);
+        let multi_with_deletable = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: true,
+            at_bottom: true,
+            single: false,
+            can_delete: true,
+            multi_selected: true,
+        });
         assert!(
-            multi_with_deletable[2].0,
+            multi_with_deletable[2].clickable,
             "merge-selected runs on a multi-selection"
         );
         assert!(
-            multi_with_deletable[4].0,
+            multi_with_deletable[4].clickable,
             "delete follows can_delete_selected_layers"
         );
 
-        let multi_all_selected = footer_button_states(true, true, false, false, false, true);
-        assert!(!multi_all_selected[4].0 && multi_all_selected[4].1);
+        let multi_all_selected = footer_button_states(FooterButtonInputs {
+            active_document: true,
+            has_active: true,
+            at_bottom: false,
+            single: false,
+            can_delete: false,
+            multi_selected: true,
+        });
+        assert!(!multi_all_selected[4].clickable && multi_all_selected[4].dimmed);
     }
 }
 

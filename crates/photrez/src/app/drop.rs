@@ -64,6 +64,8 @@ impl App {
                         }
                     }
                 } else {
+                    self.commit_num_field(cx);
+                    self.crop_commit_edit(cx);
                     let (projects, images): (Vec<_>, Vec<_>) =
                         paths.into_iter().partition(|path| is_project(path));
                     let image_placement = if images.is_empty() {

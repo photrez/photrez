@@ -352,6 +352,8 @@ impl App {
             state.color_picker = None;
             state.rename_layer = None;
             state.num_field = None;
+            state.crop.edit = None;
+            state.crop.edit_dirty = false;
             state.selected_shape = None;
             state.selection_drag = None;
             state.hud = None;

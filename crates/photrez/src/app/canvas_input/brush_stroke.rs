@@ -752,6 +752,26 @@ impl App {
 
     /// Push dirty stroke tiles as whole display tiles, reading their layer-local inverse.
     pub(crate) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
+        self.push_brush_preview_with_scope(PreviewTileScope::Pending, cx)
+    }
+
+    pub(crate) fn refresh_brush_preview_for_selection_change(&mut self, cx: &mut Context<Self>) {
+        self.stroke_preview = None;
+        if self.input.active_brush().is_none() {
+            return;
+        }
+        if let Some(active) = self.active_document.as_mut() {
+            let retired = active.canvas.discard_preview_patches();
+            self.retired_textures.extend(retired);
+        }
+        let _ = self.push_brush_preview_with_scope(PreviewTileScope::AllPopulated, cx);
+    }
+
+    fn push_brush_preview_with_scope(
+        &mut self,
+        scope: PreviewTileScope,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
         if self.gpu_viewport.healthy() {
             // The GPU frame carries the live stroke merged over canonical tiles,
             // so no CPU stack composite runs on the UI thread. The pending tile
@@ -788,9 +808,8 @@ impl App {
             let layer_id = stroke.target.layer_id.clone();
             let (buffer_width, buffer_height) = stroke.buffer.dimensions();
             let stroke_tile = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
-            if scaled {
-                // A display-scale patch replaces its tile whole, so every
-                // touched tile re-composites or earlier stroke sections drop.
+            if scaled || scope == PreviewTileScope::AllPopulated {
+                // Re-composite every touched tile when display-scaled or after a mask change.
                 stroke.buffer.take_pending_tiles();
                 (layer_id, stroke.buffer.populated_tiles())
             } else {
@@ -902,7 +921,7 @@ impl App {
         else {
             return;
         };
-        let (lock_transparency, selection_coverage) = self
+        let (lock_transparency, selection_coverage, selection_fp) = self
             .sessions
             .get(&doc_id)
             .map(|session| session.loaded_document().content_snapshot())
@@ -923,20 +942,23 @@ impl App {
                         )
                     })
                 });
-                (lock, coverage)
+                let fp = heavy_ops::selection_fingerprint(content.selection);
+                (lock, coverage, fp)
             })
-            .unwrap_or((false, None));
+            .unwrap_or((false, None, None));
         let layer_epoch = layer.epoch();
         let rebuild = self.stroke_preview.as_ref().is_none_or(|preview| {
             preview.doc_id != doc_id
                 || preview.layer_id != layer_id
                 || preview.layer_epoch != layer_epoch
+                || preview.selection != selection_fp
         });
         if rebuild {
             self.stroke_preview = Some(heavy_ops::StrokePreviewGrid {
                 doc_id: doc_id.clone(),
                 layer_id: layer_id.clone(),
                 layer_epoch,
+                selection: selection_fp,
                 grid: layer.grid().clone(),
             });
         }
@@ -1429,6 +1451,12 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
             pixels: &self.pixels,
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewTileScope {
+    Pending,
+    AllPopulated,
 }
 
 enum BrushCommitOutcome {

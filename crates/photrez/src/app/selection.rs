@@ -324,6 +324,9 @@ impl App {
             .document
             .apply_command((command, None))
             .map_err(|error| error.to_string())?;
+        if self.input.active_brush().is_some() {
+            self.refresh_brush_preview_for_selection_change(cx);
+        }
         cx.notify();
         Ok(())
     }

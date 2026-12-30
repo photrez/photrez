@@ -233,7 +233,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
         });
         window.render_frame(cx);
 
-        // 1. Rect selection: GPU preview, CPU preview, and commit must clip to (20..44, 20..44).
         let (doc_id, layer_id) = content.update(cx, |app, cx| {
             app.set_core_selection_for_test(
                 SelectionState {
@@ -250,7 +249,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
             .expect("rect selection");
             let (doc_id, layer_id) = active_doc_and_primary_layer(app, cx);
 
-            // Single dab centered on boundary (20, 32) with diameter 12 spans both outside (16, 32) and inside (23, 32).
             assert!(app.begin_brush(20.0, 32.0, ToolId::Brush, false, cx));
             let mut frame = {
                 let loaded = app
@@ -279,13 +277,42 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
                 [255, 0, 0, 255],
                 "GPU live preview must paint inside rect selection"
             );
+
+            app.invert_selection_action(&InvertSelectionAction, cx);
+            let mut inverted_frame = {
+                let loaded = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document();
+                let view = loaded.content_snapshot();
+                app.gpu_viewport
+                    .frame(&view, &loaded.document)
+                    .expect("gpu frame after mid-stroke invert")
+            };
+            app.preview_stroke_on_gpu_frame(&mut inverted_frame);
+            let inverted_grid = &app
+                .stroke_preview
+                .as_ref()
+                .expect("rebuilt stroke preview grid")
+                .grid;
+            assert_eq!(
+                inverted_grid.pixel_at(16, 32),
+                [255, 0, 0, 255],
+                "mid-stroke selection invert must invalidate GPU preview cache and reveal outer dab"
+            );
+            assert_eq!(
+                inverted_grid.pixel_at(23, 32),
+                [255, 255, 255, 255],
+                "mid-stroke selection invert must invalidate GPU preview cache and mask inner dab"
+            );
+            app.invert_selection_action(&InvertSelectionAction, cx);
             app.input.cancel();
             app.stroke_preview = None;
             (doc_id, layer_id)
         });
         window.render_frame(cx);
 
-        // Real pointer drag exercises CPU live preview and commit end-to-end.
         drag_doc(window, (64, 64), (14.0, 32.0), (32.0, 32.0), cx);
         {
             let app = content.read(cx);
@@ -301,7 +328,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
             );
         }
 
-        // 2. Completely outside stroke must leave pixels unchanged and add 0 history entries.
         let history_before = content
             .read(cx)
             .active_core_history_version_for_test()
@@ -325,7 +351,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
             );
         }
 
-        // 3. Elliptical selection: corner (17, 17) is outside ellipse, center (32, 32) inside.
         content.update(cx, |app, cx| {
             app.set_core_selection_for_test(
                 SelectionState {
@@ -359,7 +384,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
             );
         }
 
-        // 4. Rotated 45° rect selection centered at (32, 32), size 24x24: (21, 21) is outside diamond.
         let before_rotated = {
             let app = content.read(cx);
             layer_pixel(app, &doc_id, &layer_id, 21, 21)
@@ -397,7 +421,6 @@ fn brush_clips_to_rect_ellipse_rotated_inverted_and_outside_stroke_records_no_hi
             );
         }
 
-        // 5. Inverted selection: center (32, 32) is excluded hole; outside (10, 32) is painted.
         content.update(cx, |app, cx| {
             app.set_core_selection_for_test(
                 SelectionState {
@@ -621,7 +644,6 @@ fn num_field_commits_to_previous_document_on_tab_switch(cx: &mut gpui_kit::TestA
 
 #[gpui_kit::test]
 fn layers_footer_delete_unifies_with_can_delete_selected_layers(cx: &mut gpui_kit::TestAppContext) {
-    // Case 1: [Layer 1 + Background] with Background active must enable footer Delete and remove Layer 1.
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(
         cx,
@@ -660,7 +682,6 @@ fn layers_footer_delete_unifies_with_can_delete_selected_layers(cx: &mut gpui_ki
     })
     .expect("test window remains open");
 
-    // Case 2: All layers selected in a 2-layer non-Background stack must disable footer Delete cleanly.
     let directory2 = TestDirectory::new();
     let (window2, content2, _source2) = mount_archive_app(
         cx,
@@ -685,8 +706,12 @@ fn layers_footer_delete_unifies_with_can_delete_selected_layers(cx: &mut gpui_ki
         let state = content2.read(cx).state_for_test().read(cx);
         assert_eq!(state.layers.len(), 2, "all-layers selection cannot delete");
         assert!(
+            state.toasts.is_empty(),
+            "disabled footer Delete must stay inert without firing a refusal toast"
+        );
+        assert!(
             state.status_error.is_none(),
-            "disabled footer Delete must stay inert without firing an error toast"
+            "disabled footer Delete must stay inert without setting status_error"
         );
     })
     .expect("test window remains open");
@@ -921,7 +946,6 @@ fn empty_inverted_selection_suppresses_ants_and_outer_ring_insets_half_pixel() {
 fn inverted_selection_propagates_to_overlay_and_option_bar_wide_and_narrow(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    // Wide viewport (1536px, option bar >= SELECTION_ACTIONS_MIN): inline opt-sel-invert reflects active inverted state.
     let directory = TestDirectory::new();
     let wide_io = LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
         .expect("file boundary");
@@ -983,7 +1007,6 @@ fn inverted_selection_propagates_to_overlay_and_option_bar_wide_and_narrow(
     })
     .expect("wide test window remains open");
 
-    // Narrow viewport (800px): opt-sel-invert inside More overflow reflects active inverted state.
     let directory_narrow = TestDirectory::new();
     let file_io = LocalFileIo::new(
         directory_narrow.path(),

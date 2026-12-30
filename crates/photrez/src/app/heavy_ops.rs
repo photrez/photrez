@@ -73,6 +73,7 @@ pub(crate) struct StrokePreviewGrid {
     pub doc_id: String,
     pub layer_id: String,
     pub layer_epoch: u64,
+    pub selection: Option<u64>,
     pub grid: photrez_core::raster::state_node::TileGrid,
 }
 
