@@ -134,17 +134,17 @@
 The pointer over the canvas is decided by the active tool, then by the gesture,
 then by what is under the tip:
 
-1. Resting: the Move tool keeps the standard arrow, because its cursor is
-   decided by what it is about to hit. Brush and Eraser replace the pointer
-   with the size ring and hide the system pointer. The Selection, Gradient and
-   Shape tools show a crosshair. On Windows the Eyedropper, Paint Bucket and
-   Crop tools use their own tool cursors (pipette, bucket and crop marks);
-   other platforms keep the crosshair. The Text tool shows the I-beam.
-2. Handles: over a crop frame's eight handles the arrow becomes the matching
+1. Resting: the Move tool shows its custom move cursor, while Brush and Eraser
+   replace the pointer with the size ring and hide the system pointer. Selection,
+   Shape, and Crop show a crosshair when aiming (Crop keeps the standard arrow
+   inside an active frame). Eyedropper, Paint Bucket, and Gradient use their
+   registered custom tool cursors across Windows, macOS, and Linux. The Text
+   tool shows the I-beam.
+2. Handles: over a crop frame's eight handles the pointer becomes the matching
    resize cursor for that direction (diagonal at the corners, vertical or
    horizontal at the edges), and over a transform frame's rotate handle it
-   becomes the rotate cursor. The frame's edges and corners stay live for
-   dragging.
+   becomes the directional 16-angle rotate cursor. The frame's edges and corners
+   stay live for dragging.
 3. Gesture: a Move drag shows the closed hand, and holding Alt through the drag
    swaps it to the clone cursor. A pan shows the open hand and closes it while
    the view moves.
@@ -152,14 +152,13 @@ then by what is under the tip:
    unpaintable layer shows the not-allowed cursor instead of silently dropping
    the stroke.
 
-The brush ring is a separate layered window on Windows and a painted ring
-elsewhere. The brush hover hides the system pointer on every platform. The
-macOS, X11 and Wayland backends show the pointer again on each mouse move, so
-the hover hides it again in the same turn. That call comes from a vendored copy
-of the toolkit; the released version keeps the platform method private. The
-rotate hover uses sixteen OS cursor directions on Windows and a painted sprite
-elsewhere. The draggable interior of a crop frame and a layer move use the
-standard arrow and the grab hand.
+All 23 static tool, hand, and 16-angle rotate cursors register natively through
+GPUI's hit-test and overlay occlusion pipeline on Windows, macOS, and Linux
+(Windows verified locally; macOS and Linux live visual alignment remains pending
+physical hardware). Dynamic Brush and Eraser rings stay outside OS cursor
+handles: Windows renders a click-through layered window and macOS/Linux paint
+the ring on the canvas while `ActiveCursor::Hidden` holds the OS pointer hidden
+over the canvas hitbox.
 
 ## 5. Scrollbar and Motion Guidance
 

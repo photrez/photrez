@@ -173,11 +173,12 @@ mod imp {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST, IsWindow,
-        MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND,
-        WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOTOWNER, GetAncestor, GetCursorPos,
+        GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+        ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        WindowFromPoint,
     };
 
     use super::{RingKey, rasterize};
@@ -195,6 +196,24 @@ mod imp {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     }
 
+    fn root_window_at_cursor() -> Option<HWND> {
+        let mut point = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return None;
+        }
+        let target = unsafe { WindowFromPoint(point) };
+        if target == 0 {
+            return None;
+        }
+        let root = unsafe { GetAncestor(target, GA_ROOTOWNER) };
+        if root == 0 {
+            return None;
+        }
+        let mut process_id = 0;
+        unsafe { GetWindowThreadProcessId(root, &mut process_id) };
+        (process_id == std::process::id()).then_some(root)
+    }
+
     pub(super) fn show(ring: BrushRing, scale: f32) -> bool {
         if !scale.is_finite() || scale <= 0.0 {
             hide();
@@ -205,7 +224,7 @@ mod imp {
             hide();
             return false;
         };
-        let Some(owner) = crate::app::cursor::root_window_at_cursor() else {
+        let Some(owner) = root_window_at_cursor() else {
             hide();
             return false;
         };

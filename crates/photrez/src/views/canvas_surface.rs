@@ -1,31 +1,27 @@
-//! Pointer surface for the canvas: it owns the hitbox that captures the mouse.
-//!
-//! A plain `div` receives `on_mouse_move`/`on_mouse_up` only while its hitbox is
-//! hovered (`elements/div.rs`), so a fast stroke released outside the canvas
-//! never commits. This element inserts its own hitbox, captures it on
-//! mouse-down, and routes move/up through the capture. The wrapped surface
-//! still owns focus, the `Canvas` key context, the cursor and the test id.
-//!
-//! The captured id is stored in a slot owned by the app: a repaint allocates a
-//! fresh hitbox id, and the listeners registered by the new frame must keep
-//! routing the capture that started on the old id.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, FileDropEvent, GlobalElementId,
-    Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window,
+    ActiveCursor, AnyElement, App, Bounds, DispatchPhase, Element, ElementId, FileDropEvent,
+    GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window,
 };
 
 use crate::app::App as PhotrezApp;
+
+pub(crate) struct CanvasPointerBinding {
+    pub(crate) capture: Rc<Cell<Option<HitboxId>>>,
+    pub(crate) hitbox: Rc<Cell<Option<HitboxId>>>,
+    pub(crate) active_cursor: ActiveCursor,
+}
 
 pub(crate) struct CanvasPointerSurface {
     surface: AnyElement,
     app: WeakEntity<PhotrezApp>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     capture: Rc<Cell<Option<HitboxId>>>,
+    hitbox_slot: Rc<Cell<Option<HitboxId>>>,
+    active_cursor: ActiveCursor,
     doc_size: (u32, u32),
 }
 
@@ -34,14 +30,16 @@ impl CanvasPointerSurface {
         surface: impl IntoElement,
         app: WeakEntity<PhotrezApp>,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-        capture: Rc<Cell<Option<HitboxId>>>,
+        binding: CanvasPointerBinding,
         doc_size: (u32, u32),
     ) -> Self {
         Self {
             surface: surface.into_any_element(),
             app,
             bounds,
-            capture,
+            capture: binding.capture,
+            hitbox_slot: binding.hitbox,
+            active_cursor: binding.active_cursor,
             doc_size,
         }
     }
@@ -79,7 +77,13 @@ impl Element for CanvasPointerSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.surface.prepaint(window, cx);
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.hitbox_slot.set(Some(hitbox.id));
+        if owns_capture(window, &self.capture) {
+            window.capture_pointer(hitbox.id);
+            self.capture.set(Some(hitbox.id));
+        }
+        hitbox
     }
 
     fn paint(
@@ -93,6 +97,7 @@ impl Element for CanvasPointerSurface {
         cx: &mut App,
     ) {
         self.bounds.set(Some(bounds));
+        window.set_active_cursor(self.active_cursor, hitbox);
 
         let down_hitbox = hitbox.clone();
         let down_app = self.app.clone();
@@ -100,24 +105,16 @@ impl Element for CanvasPointerSurface {
         let down_capture = Rc::clone(&self.capture);
         let doc_size = self.doc_size;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            // `is_hovered_at` (not the geometric `contains`): a press on an
-            // occluding panel above the canvas — a floating dropdown, the
-            // dialog's chrome — belongs to that panel, not to the gesture.
             if phase != DispatchPhase::Bubble || !down_hitbox.is_hovered_at(event.position, window)
             {
                 return;
             }
             if let Some(current) = window.captured_hitbox() {
-                // A stale capture from a cancelled canvas gesture (Escape/tool
-                // switch) is ours to replace; any other owner refuses the down.
                 if down_capture.get() != Some(current) {
                     return;
                 }
                 window.release_pointer();
             }
-            // A modal dialog owns the input: a press that lands on the canvas
-            // behind it - the dialog's own titlebar press included - starts no
-            // gesture and captures nothing.
             let blocked = down_app
                 .upgrade()
                 .is_some_and(|app| app.update(cx, |app, cx| app.modal_input_active(cx)));
@@ -131,7 +128,8 @@ impl Element for CanvasPointerSurface {
                     if app.state.read(cx).color_picker.is_none() {
                         window.focus(&app.canvas_focus_handle, cx);
                     }
-                    app.canvas_pointer_down(event, &down_bounds, doc_size, cx);
+                    app.canvas_pointer_down(event, &down_bounds, doc_size, Some(window), cx);
+                    app.apply_canvas_cursor(Some(window), cx);
                 });
             }
         });
@@ -145,7 +143,6 @@ impl Element for CanvasPointerSurface {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            // `is_hovered_at`, not the geometric rect: a popover above owns the pointer.
             let Some(app) = hover_app.upgrade() else {
                 return;
             };
@@ -158,26 +155,17 @@ impl Element for CanvasPointerSurface {
                     return;
                 }
                 app.update(cx, |app, cx| {
-                    app.canvas_hover_end(cx);
+                    app.canvas_hover_end(Some(window), cx);
                 });
-                // macOS hides through NSCursor; only Linux/FreeBSD use this flag.
-                if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                    cx.set_pointer_hidden(false);
-                }
                 return;
             }
-            let hidden = app.update(cx, |app, cx| {
-                // A popover that lets the move through still ends the hover first.
+            app.update(cx, |app, cx| {
                 if app.state.read(cx).overlay_owns_canvas() {
-                    app.canvas_hover_end(cx);
-                    return false;
+                    app.canvas_hover_end(Some(window), cx);
+                    return;
                 }
-                app.canvas_hover(event, &hover_bounds, hover_doc, cx);
-                app.system_pointer_hidden_for_gpui()
+                app.canvas_hover(event, &hover_bounds, hover_doc, Some(window), cx);
             });
-            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                cx.set_pointer_hidden(hidden);
-            }
         });
 
         let move_app = self.app.clone();
@@ -190,9 +178,6 @@ impl Element for CanvasPointerSurface {
             }
             if let Some(app) = move_app.upgrade() {
                 app.update(cx, |app, cx| {
-                    // A dialog opened over an in-flight gesture cancels it on
-                    // the first move, so the modal never drags a layer under
-                    // the pointer.
                     if app.modal_input_active(cx) {
                         app.cancel_canvas_gesture(cx);
                         window.release_pointer();
@@ -200,6 +185,7 @@ impl Element for CanvasPointerSurface {
                         return;
                     }
                     app.canvas_pointer_move(event, &move_bounds, move_doc, window, cx);
+                    app.apply_canvas_cursor(Some(window), cx);
                 });
             }
         });
@@ -221,15 +207,14 @@ impl Element for CanvasPointerSurface {
                     if app.modal_input_active(cx) {
                         app.cancel_canvas_gesture(cx);
                     } else {
-                        app.canvas_pointer_up(event, &up_bounds, up_doc, cx);
+                        app.canvas_pointer_up(event, &up_bounds, up_doc, Some(window), cx);
                     }
                     if outside {
-                        app.canvas_hover_end(cx);
+                        app.canvas_hover_end(Some(window), cx);
+                    } else {
+                        app.apply_canvas_cursor(Some(window), cx);
                     }
                 });
-            }
-            if outside && cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                cx.set_pointer_hidden(false);
             }
         });
 
@@ -240,8 +225,6 @@ impl Element for CanvasPointerSurface {
     }
 }
 
-/// Route OS file drops to the app. Registered from an element's `paint` because
-/// `Window::on_mouse_event` is paint-only.
 pub(crate) fn register_file_drop(window: &mut Window, drop_app: WeakEntity<PhotrezApp>) {
     window.on_mouse_event(move |event: &FileDropEvent, phase, _window, cx| {
         if phase != DispatchPhase::Bubble {

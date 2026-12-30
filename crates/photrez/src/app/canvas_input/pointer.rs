@@ -155,6 +155,7 @@ impl App {
         event: &MouseDownEvent,
         bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
         doc_size: (u32, u32),
+        window: Option<&mut gpui_kit::Window>,
         cx: &mut Context<Self>,
     ) {
         #[cfg(feature = "input-measurement")]
@@ -182,7 +183,7 @@ impl App {
             return;
         }
         if self.state.read(cx).color_picker.is_some() {
-            if self.begin_pan(event, cx) {
+            if self.begin_pan(event, window, cx) {
                 return;
             }
             if event.button == gpui_kit::MouseButton::Left
@@ -297,7 +298,7 @@ impl App {
             self.close_brush_menu(cx);
             return;
         }
-        if self.begin_pan(event, cx) {
+        if self.begin_pan(event, window, cx) {
             return;
         }
         if event.button == gpui_kit::MouseButton::Left {
@@ -778,7 +779,7 @@ impl App {
                     snap: false,
                 });
             });
-            self.refresh_brush_ring(cx);
+            self.refresh_brush_ring(Some(window), cx);
             cx.notify();
             return;
         }
@@ -1017,17 +1018,71 @@ impl App {
         self.track_edge_scroll(event.position, cx);
     }
 
+    pub(crate) fn custom_cursors_registered(&self) -> bool {
+        self.custom_cursors.is_some()
+    }
+
+    pub(crate) fn resolve_canvas_active_cursor(
+        &self,
+        cx: &Context<Self>,
+    ) -> gpui_kit::ActiveCursor {
+        let state = self.state.read(cx);
+        if state.overlay_owns_canvas() {
+            return gpui_kit::ActiveCursor::System(gpui_kit::CursorStyle::Arrow);
+        }
+        let active_tool = state.active_tool;
+        let effective_tool = if state.color_picker.is_some()
+            || (self.pointer_alt
+                && self.brush_adjust.is_none()
+                && matches!(active_tool, ToolId::Brush | ToolId::Eraser))
+        {
+            ToolId::Eyedropper
+        } else {
+            active_tool
+        };
+        let policy = self.canvas_cursor_policy(cx);
+        let rotate = (matches!(effective_tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+            && policy == CursorPolicy::Rotate)
+            || (effective_tool == ToolId::Selection
+                && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some()));
+        let rotate_direction = rotate.then(|| self.rotate_cursor_direction(cx).unwrap_or(0));
+        let hide_for_brush_ring = matches!(effective_tool, ToolId::Brush | ToolId::Eraser)
+            && policy == CursorPolicy::SystemDefault
+            && self.brush_cursor_shape(cx).is_some();
+        crate::app::cursor::resolve_active_cursor(
+            self.custom_cursors.as_ref(),
+            effective_tool,
+            policy,
+            rotate_direction,
+            hide_for_brush_ring,
+        )
+    }
+
+    pub(crate) fn apply_canvas_cursor(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.resolve_canvas_active_cursor(cx);
+        self.canvas_active_cursor = next;
+        if let (Some(window), Some(hitbox_id)) = (window, self.canvas_hitbox.get()) {
+            window.set_hitbox_cursor(hitbox_id, next, cx);
+        }
+    }
+
     /// Re-derive the brush ring after a size or hover change without a pointer move.
-    pub(crate) fn refresh_brush_ring(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_brush_ring(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) {
         let tool = self.state.read(cx).active_tool;
         if !matches!(tool, ToolId::Brush | ToolId::Eraser) {
             return;
         }
-        let policy = self.canvas_cursor_policy(cx);
         let ring = self.brush_ring_for_overlay(cx);
         let visible = ring.is_some();
-        let hide = visible && policy == CursorPolicy::SystemDefault;
-        crate::app::cursor::set_brush_hidden(hide);
+        self.apply_canvas_cursor(window, cx);
         let native =
             ring.is_some_and(|ring| crate::app::ring_overlay::show(ring, self.window_scale));
         if native != self.native_ring_active {
@@ -1047,6 +1102,7 @@ impl App {
         event: &MouseMoveEvent,
         bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
         doc_size: (u32, u32),
+        window: Option<&mut gpui_kit::Window>,
         cx: &mut Context<Self>,
     ) {
         let _ = bounds;
@@ -1066,67 +1122,28 @@ impl App {
             tool
         };
         let policy = self.canvas_cursor_policy(cx);
-        let shape_rotates = effective_tool == ToolId::Shape
-            && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
-                matches!(
-                    layer.layer_type,
-                    photrez_core::document::content::LayerType::Shape
-                )
-            });
-        let selection_rotates = effective_tool == ToolId::Selection
-            && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some());
-        let rotate_tool = (effective_tool == ToolId::Crop
-            && self.state.read(cx).crop.rect.is_some())
-            || effective_tool == ToolId::Move
-            || effective_tool == ToolId::Selection
-            || shape_rotates;
-        let rotate = rotate_tool
-            && ((matches!(effective_tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
-                && policy == CursorPolicy::Rotate)
-                || selection_rotates);
-        let direction = if rotate {
-            self.rotate_cursor_direction(cx).unwrap_or(0)
+        let needs_fallback_paint = !self.custom_cursors_registered()
+            && (crate::app::cursor::bitmap_tool_index(effective_tool, policy).is_some()
+                || policy == CursorPolicy::Rotate
+                || (effective_tool == ToolId::Selection && self.selection_rotation_drag.is_some()));
+        if matches!(tool, ToolId::Brush | ToolId::Eraser) {
+            self.refresh_brush_ring(window, cx);
         } else {
-            0
-        };
-        let tool_index = (!rotate)
-            .then(|| crate::app::cursor::tool_cursor_index(effective_tool, policy))
-            .flatten();
-        // Activate the target mode before clearing others to avoid flashing IDC_ARROW.
-        if rotate {
-            crate::app::cursor::set_rotate(true, direction);
-            crate::app::cursor::set_tool_cursor(None);
-            self.refresh_brush_ring(cx);
-        } else if tool_index.is_some() {
-            crate::app::cursor::set_tool_cursor(tool_index);
-            if rotate_tool {
-                crate::app::cursor::set_rotate(false, 0);
-            }
-            self.refresh_brush_ring(cx);
-        } else {
-            self.refresh_brush_ring(cx);
-            crate::app::cursor::set_tool_cursor(None);
-            if rotate_tool {
-                crate::app::cursor::set_rotate(false, 0);
-            }
+            self.apply_canvas_cursor(window, cx);
         }
-        if crate::app::cursor::needs_painted_bitmap_cursor(tool_index) {
-            cx.notify();
-        }
-        if rotate_tool
-            && (policy != self.last_cursor
-                || (rotate && !crate::app::cursor::native_rotate_available()))
-        {
+        if needs_fallback_paint || policy != self.last_cursor {
             self.last_cursor = policy;
-            cx.notify();
+            if needs_fallback_paint {
+                cx.notify();
+            }
         }
-        self.sync_photrez_system_pointer(cx, effective_tool, policy);
     }
 
     /// Shift/Alt changed without a move: refresh the hover gate and live previews.
     pub(crate) fn canvas_modifiers_changed(
         &mut self,
         modifiers: gpui_kit::Modifiers,
+        window: Option<&mut gpui_kit::Window>,
         cx: &mut Context<Self>,
     ) {
         let modify = modifiers.shift
@@ -1170,10 +1187,7 @@ impl App {
             cx.notify();
         }
         if alt_changed {
-            self.sync_hover_cursor(cx);
-            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                cx.set_pointer_hidden(self.system_pointer_hidden_for_gpui());
-            }
+            self.sync_hover_cursor(window, cx);
             cx.notify();
         }
     }
@@ -1233,157 +1247,42 @@ impl App {
     }
 
     /// The pointer left the canvas: no hover cursor or sprite may outlive it.
-    pub(crate) fn canvas_hover_end(&mut self, cx: &mut Context<Self>) {
-        let tool = if self.state.read(cx).color_picker.is_some() {
-            ToolId::Eyedropper
-        } else {
-            self.state.read(cx).active_tool
-        };
-        let hover_policy = self.canvas_cursor_policy(cx);
-        let had_painted_sprite = crate::app::cursor::needs_painted_bitmap_cursor(
-            crate::app::cursor::tool_cursor_index(tool, hover_policy),
-        ) || ((matches!(
-            tool,
-            ToolId::Crop | ToolId::Move | ToolId::Shape | ToolId::Selection
-        ) && hover_policy == CursorPolicy::Rotate
-            || (tool == ToolId::Selection && self.selection_rotation_drag.is_some()))
-            && !crate::app::cursor::native_rotate_available());
+    pub(crate) fn canvas_hover_end(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) {
         let erase_brush_ring = self.hover_pos.is_some()
             && matches!(
                 self.state.read(cx).active_tool,
                 ToolId::Brush | ToolId::Eraser
             );
+        let had_fallback_sprite = !self.custom_cursors_registered() && self.hover_pos.is_some();
         self.hover_pos = None;
-        crate::app::cursor::set_rotate(false, 0);
-        crate::app::cursor::set_brush_hidden(false);
-        crate::app::cursor::set_tool_cursor(None);
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
         let policy_changed = self.last_cursor != CursorPolicy::SystemDefault;
         if policy_changed {
             self.last_cursor = CursorPolicy::SystemDefault;
         }
-        if erase_brush_ring || policy_changed || had_painted_sprite {
+        self.apply_canvas_cursor(window, cx);
+        if erase_brush_ring || had_fallback_sprite {
             cx.notify();
         }
-        self.release_photrez_system_pointer();
     }
 
     /// Re-evaluate native hover cursors after a key or tool change without a move.
-    pub(crate) fn sync_hover_cursor(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_hover_cursor(
+        &mut self,
+        window: Option<&mut gpui_kit::Window>,
+        cx: &mut Context<Self>,
+    ) {
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
-        let active_tool = self.state.read(cx).active_tool;
-        let tool = if self.state.read(cx).color_picker.is_some()
-            || (self.pointer_alt
-                && self.brush_adjust.is_none()
-                && matches!(active_tool, ToolId::Brush | ToolId::Eraser))
-        {
-            ToolId::Eyedropper
-        } else {
-            active_tool
-        };
-        let policy = self.canvas_cursor_policy(cx);
-        let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
-            && policy == CursorPolicy::Rotate)
-            || (tool == ToolId::Selection
-                && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some()));
-        let direction = if rotate {
-            self.rotate_cursor_direction(cx).unwrap_or(0)
-        } else {
-            0
-        };
-        let tool_cursor = if self.hover_pos.is_some() && !rotate {
-            crate::app::cursor::tool_cursor_index(tool, policy)
-        } else {
-            None
-        };
-        let brush_hidden =
-            self.brush_cursor_shape(cx).is_some() && policy == CursorPolicy::SystemDefault;
-        // Activate the next cursor mode before clearing inactive ones to prevent arrow flashes.
-        if rotate {
-            crate::app::cursor::set_rotate(true, direction);
-            crate::app::cursor::set_tool_cursor(None);
-            crate::app::cursor::set_brush_hidden(false);
-        } else if tool_cursor.is_some() {
-            crate::app::cursor::set_tool_cursor(tool_cursor);
-            crate::app::cursor::set_rotate(false, 0);
-            crate::app::cursor::set_brush_hidden(false);
-        } else if brush_hidden {
-            crate::app::cursor::set_brush_hidden(true);
-            crate::app::cursor::set_rotate(false, 0);
-            crate::app::cursor::set_tool_cursor(None);
-        } else {
-            crate::app::cursor::set_rotate(false, 0);
-            crate::app::cursor::set_tool_cursor(None);
-            crate::app::cursor::set_brush_hidden(false);
-        }
-        if self.hover_pos.is_some()
-            && (crate::app::cursor::needs_painted_bitmap_cursor(tool_cursor)
-                || (rotate && !crate::app::cursor::native_rotate_available()))
-        {
+        self.apply_canvas_cursor(window, cx);
+        if !self.custom_cursors_registered() && self.hover_pos.is_some() {
             cx.notify();
         }
-        self.sync_photrez_system_pointer(cx, tool, policy);
-    }
-
-    fn photrez_owns_pointer(&self, cx: &Context<Self>, tool: ToolId, policy: CursorPolicy) -> bool {
-        if self.space_pressed || self.pan.is_some() || self.state.read(cx).overlay_owns_canvas() {
-            return false;
-        }
-        if policy == CursorPolicy::NotAllowed {
-            return false;
-        }
-        if matches!(tool, ToolId::Brush | ToolId::Eraser)
-            && self.brush_cursor_shape(cx).is_some()
-            && policy == CursorPolicy::SystemDefault
-        {
-            return !cfg!(windows);
-        }
-        if ((matches!(
-            tool,
-            ToolId::Crop | ToolId::Move | ToolId::Shape | ToolId::Selection
-        ) && policy == CursorPolicy::Rotate)
-            || (tool == ToolId::Selection && self.selection_rotation_drag.is_some()))
-            && !crate::app::cursor::native_rotate_available()
-        {
-            return true;
-        }
-        if self.hover_pos.is_some()
-            && crate::app::cursor::needs_painted_bitmap_cursor(
-                crate::app::cursor::tool_cursor_index(tool, policy),
-            )
-        {
-            return true;
-        }
-        false
-    }
-
-    fn sync_photrez_system_pointer(
-        &mut self,
-        cx: &Context<Self>,
-        tool: ToolId,
-        policy: CursorPolicy,
-    ) {
-        let hide = self.photrez_owns_pointer(cx, tool, policy);
-        if self.system_pointer_hidden == hide {
-            return;
-        }
-        self.system_pointer_hidden = hide;
-        crate::app::cursor::set_photrez_pointer_active(hide);
-        let _ = cx;
-    }
-
-    pub(crate) fn system_pointer_hidden_for_gpui(&self) -> bool {
-        self.system_pointer_hidden
-    }
-
-    pub(crate) fn release_photrez_system_pointer(&mut self) {
-        if !self.system_pointer_hidden {
-            return;
-        }
-        self.system_pointer_hidden = false;
-        crate::app::cursor::set_photrez_pointer_active(false);
     }
     pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| state.context_menu = None);
@@ -1395,6 +1294,7 @@ impl App {
         event: &MouseUpEvent,
         bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
         doc_size: (u32, u32),
+        window: Option<&mut gpui_kit::Window>,
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
@@ -1480,7 +1380,7 @@ impl App {
         }
         #[cfg(feature = "input-measurement")]
         let accepted_up_at = self.input.has_active_brush().then(std::time::Instant::now);
-        if self.end_pan(cx) {
+        if self.end_pan(window, cx) {
             return;
         }
         let camera = self.active_camera();

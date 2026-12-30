@@ -268,7 +268,7 @@ impl App {
                 }
             }
         });
-        self.refresh_brush_ring(cx);
+        self.refresh_brush_ring(None, cx);
         cx.notify();
     }
 
@@ -327,7 +327,7 @@ impl App {
         });
         self.reset_font_preview(cx);
         self.refresh_smart_text_size(cx);
-        self.sync_hover_cursor(cx);
+        self.sync_hover_cursor(None, cx);
         cx.notify();
     }
 }

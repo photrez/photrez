@@ -164,13 +164,17 @@ fn selection_rotation_applies_the_mouse_up_coordinate(cx: &mut gpui_kit::TestApp
     .expect("test window remains open");
 }
 
-/// The rotate sprite paints at the pointer on the pin
-/// hover in edit mode and follows the pointer during a pin rotation; away
-/// from the pin nothing paints.
+/// Hovering and dragging the selection rotate pin uses the registered custom rotate cursor.
 #[gpui_kit::test]
 fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, _| {
+        window.activate_window();
+    })
+    .expect("test window remains open");
+    cx.simulate_window_hover(window.into(), true);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
@@ -182,14 +186,16 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
         window.press("ctrl-t", cx);
         window.render_frame(cx);
 
+        let registry = content
+            .read(cx)
+            .custom_cursors
+            .expect("custom cursors register at startup");
         let (bounds, page) = page(window, (400, 200));
         let scale = f64::from(page.2) / 400.0;
         let pin_doc = (200.0, 80.0 - 24.0 / scale);
         let pin = window_point(bounds, page, (400, 200), pin_doc.0 as f32, pin_doc.1 as f32);
         let away = window_point(bounds, page, (400, 200), 40.0, 180.0);
 
-        // Hovering the pin asks for the rotate cursor at the pointer.
-        let _ = crate::app::cursor::take_last_request_for_test();
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -199,36 +205,17 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             cx,
         );
         assert_eq!(
-            crate::app::cursor::take_last_request_for_test(),
-            Some((true, 12)),
-            "the pin straight above the centre asks for rotate bucket 12"
+            test_cx.active_cursor(),
+            gpui_kit::ActiveCursor::Custom(registry.rotate_id(12)),
+            "the pin straight above the centre sets rotate bucket 12"
         );
-        #[cfg(not(windows))]
-        {
-            let sprite = content
-                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .expect("the pin hover paints the rotate sprite");
-            assert_eq!(
-                (sprite.position[0], sprite.position[1]),
-                (f32::from(pin.x), f32::from(pin.y)),
-                "the sprite anchors at the pointer"
-            );
-            // Pin is straight above the centre (-90 degrees, plus 45-degree sprite tilt).
-            assert!(
-                (f64::from(sprite.angle) + 45.0).abs() < 1.0,
-                "the sprite angle follows the pointer about the centre, got {}",
-                sprite.angle
-            );
-        }
-        #[cfg(windows)]
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
                 .is_none(),
-            "the native cursor replaces the pin sprite"
+            "native custom cursor replaces the painted pin sprite"
         );
 
-        // Away from the pin nothing paints.
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -240,16 +227,14 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .is_none(),
-            "a hover away from the pin paints no sprite"
+                .is_none()
         );
         assert_eq!(
-            crate::app::cursor::take_last_request_for_test(),
-            Some((false, 0)),
-            "leaving the pin releases the rotate cursor"
+            test_cx.active_cursor(),
+            gpui_kit::ActiveCursor::System(gpui_kit::CursorStyle::Crosshair),
+            "leaving the pin restores the selection crosshair cursor"
         );
 
-        // During the pin drag the sprite keeps following the pointer.
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -268,57 +253,39 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             cx,
         );
         let dragged = window_point(bounds, page, (400, 200), 120.0, 30.0);
-        let _ = crate::app::cursor::take_last_request_for_test();
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
                 position: dragged,
+                pressed_button: Some(MouseButton::Left),
                 ..Default::default()
             }),
             cx,
         );
         assert_eq!(
-            crate::app::cursor::take_last_request_for_test(),
-            Some((true, 10)),
-            "the rotation drag keeps asking for the native rotate cursor"
+            test_cx.active_cursor(),
+            gpui_kit::ActiveCursor::Custom(registry.rotate_id(10)),
+            "the rotation drag tracks the custom rotate cursor bucket"
         );
-        let _ = crate::app::cursor::take_tool_cursor_request_for_test();
         content.update(cx, |app, cx| {
             app.canvas_modifiers_changed(
                 gpui_kit::Modifiers {
                     alt: true,
                     ..Default::default()
                 },
+                Some(window),
                 cx,
             );
         });
         assert_eq!(
-            crate::app::cursor::take_last_request_for_test(),
-            Some((true, 10)),
-            "Alt during the rotation keeps the native rotate cursor"
+            test_cx.active_cursor(),
+            gpui_kit::ActiveCursor::Custom(registry.rotate_id(10)),
+            "Alt during the rotation keeps the custom rotate cursor"
         );
-        assert_eq!(
-            crate::app::cursor::take_tool_cursor_request_for_test(),
-            Some(None),
-            "Alt during the rotation requests no tool cursor over the rotate cursor"
-        );
-        #[cfg(not(windows))]
-        {
-            let sprite = content
-                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .expect("the rotation drag keeps the sprite at the pointer");
-            assert_eq!(
-                (sprite.position[0], sprite.position[1]),
-                (f32::from(dragged.x), f32::from(dragged.y)),
-                "the drag sprite follows the pointer"
-            );
-        }
-        #[cfg(windows)]
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .is_none(),
-            "the native cursor replaces the drag sprite"
+                .is_none()
         );
         dispatch(
             window,
@@ -332,8 +299,7 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .is_none(),
-            "releasing away from the pin clears the sprite"
+                .is_none()
         );
     })
     .expect("test window remains open");
@@ -392,18 +358,27 @@ fn ctrl_t_handles_map_to_resize_and_rotate_cursors(cx: &mut gpui_kit::TestAppCon
 fn the_selection_pin_sprite_uses_free_document_coordinates(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, _| {
+        window.activate_window();
+    })
+    .expect("test window remains open");
+    cx.simulate_window_hover(window.into(), true);
+    let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
         set_tool(&content, cx, ToolId::Selection, 1.0);
-        // A selection at the page top puts its pin above the page.
         set_selection(&content, cx, 100.0, 0.0, 200.0, 50.0);
         window.render_frame(cx);
         tab_to_canvas(window, cx);
         window.press("ctrl-t", cx);
         window.render_frame(cx);
 
+        let registry = content
+            .read(cx)
+            .custom_cursors
+            .expect("custom cursors register at startup");
         let (bounds, page) = page(window, (400, 200));
         let scale = f64::from(page.2) / 400.0;
         let pin = window_point(bounds, page, (400, 200), 200.0, (-24.0 / scale) as f32);
@@ -414,24 +389,16 @@ fn the_selection_pin_sprite_uses_free_document_coordinates(cx: &mut gpui_kit::Te
             }),
             cx,
         );
-        #[cfg(not(windows))]
-        assert!(
-            content
-                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-                .is_some(),
-            "hovering the pin above the page paints the rotate sprite"
-        );
-        #[cfg(windows)]
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
                 .is_none(),
-            "the native cursor replaces the sprite above the page"
+            "native custom cursor replaces the sprite above the page"
         );
         assert_eq!(
-            crate::app::cursor::take_last_request_for_test().map(|(active, _)| active),
-            Some(true),
-            "hovering the pin above the page asks for the native rotate cursor"
+            test_cx.active_cursor(),
+            gpui_kit::ActiveCursor::Custom(registry.rotate_id(12)),
+            "hovering the pin above the page sets the custom rotate cursor"
         );
     })
     .expect("test window remains open");

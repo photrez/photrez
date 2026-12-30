@@ -357,8 +357,9 @@ pub struct App {
     window_scale: f32,
     /// The native ring window owns the pointer; the painted ring is hidden.
     native_ring_active: bool,
-    /// GPUI must keep the system pointer hidden while Photrez paints the cursor.
-    system_pointer_hidden: bool,
+    pub(crate) custom_cursors: Option<crate::app::cursor::CustomCursorRegistry>,
+    pub(crate) canvas_hitbox: Rc<Cell<Option<gpui_kit::HitboxId>>>,
+    pub(crate) canvas_active_cursor: gpui_kit::ActiveCursor,
     last_cursor: crate::input_policy::CursorPolicy,
     /// Edge auto-scroll state: holding the pointer near a canvas edge pans
     /// the view while a drag is in flight.
@@ -1237,18 +1238,6 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
-        crate::app::cursor::set_canvas_rect(
-            self.canvas_bounds.get().map(|bounds| {
-                (
-                    f32::from(bounds.origin.x),
-                    f32::from(bounds.origin.y),
-                    f32::from(bounds.size.width),
-                    f32::from(bounds.size.height),
-                )
-            }),
-            self.canvas_capture.get().is_some(),
-            self.window_scale,
-        );
         let gpu_healthy = self.gpu_viewport.healthy();
         self.state
             .update(cx, |state, _| state.gpu_viewport_active = gpu_healthy);
@@ -1301,13 +1290,6 @@ impl Render for App {
         #[cfg(feature = "agent-bridge")]
         self.maybe_schedule_consent_redraw(cx);
         if self.state.read(cx).overlay_owns_canvas() {
-            crate::app::cursor::set_rotate(false, 0);
-            crate::app::cursor::set_brush_hidden(false);
-            crate::app::cursor::set_tool_cursor(None);
-            self.release_photrez_system_pointer();
-            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                cx.set_pointer_hidden(false);
-            }
             crate::app::ring_overlay::hide();
             self.native_ring_active = false;
         }
@@ -1401,15 +1383,11 @@ impl Render for App {
             let _ = window.drop_image(texture);
         }
         // Delegate to the workspace renderer.
-        let cursor = self.canvas_cursor_policy(cx);
         let camera = self.active_camera();
-        // A size, zoom or layer change moves no pointer but still reshapes the
-        // ring; refresh the native bitmap before deciding the painted path.
         #[cfg(not(test))]
         if !window.is_window_active() {
             self.hover_pos = None;
             crate::app::ring_overlay::hide();
-            crate::app::cursor::reset();
             self.native_ring_active = false;
         }
         let ring = self.brush_ring_for_overlay(cx);
@@ -1419,9 +1397,8 @@ impl Render for App {
             crate::app::ring_overlay::hide();
         }
         self.native_ring_active = native;
-        if window.is_window_active() && !self.state.read(cx).overlay_owns_canvas() {
-            crate::app::cursor::reapply_active();
-        }
+        let active_cursor = self.resolve_canvas_active_cursor(cx);
+        self.canvas_active_cursor = active_cursor;
         self.refresh_shape_preview(cx);
         let overlay = self.canvas_overlay(cx);
         // Compose the GPU viewport before the canvas borrow below; a refusal
@@ -1488,9 +1465,12 @@ impl Render for App {
             &self.new_document_focus,
             &self.dialog_focus,
             &self.picker_focus,
-            Rc::clone(&self.canvas_capture),
+            crate::views::canvas_surface::CanvasPointerBinding {
+                capture: Rc::clone(&self.canvas_capture),
+                hitbox: Rc::clone(&self.canvas_hitbox),
+                active_cursor,
+            },
             Rc::clone(&self.color_picker_capture),
-            cursor,
             has_pixel_selection,
             has_copyable_selection,
             has_selection_clipboard,
