@@ -1,5 +1,3 @@
-//! Native 3-OS tool cursors asserted against the live GPUI platform cursor.
-
 use super::*;
 use crate::app::cursor::{
     TOOL_BUCKET, TOOL_CLONE, TOOL_EYEDROPPER, TOOL_GRABBING, TOOL_GRADIENT, TOOL_MOVE,
@@ -15,7 +13,13 @@ fn enable_cursor_window(
         window.activate_window();
     })
     .expect("test window remains open");
+    cx.run_until_parked();
     cx.simulate_window_hover(window.into(), true);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
+    })
+    .expect("test window remains open");
 }
 
 fn tool_cursor(content: &Entity<App>, cx: &gpui_kit::App, index: u8) -> ActiveCursor {
@@ -535,7 +539,6 @@ fn captured_drag_outside_canvas_keeps_cursor_across_mid_drag_repaint(
         );
         assert_eq!(test_cx.active_cursor(), grabbing);
 
-        // Mid-drag repaint allocates a fresh HitboxId; capture re-bind must preserve the cursor.
         window.render_frame(cx);
         assert_eq!(
             test_cx.active_cursor(),

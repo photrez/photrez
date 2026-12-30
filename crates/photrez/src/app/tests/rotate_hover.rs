@@ -1,5 +1,3 @@
-//! Move and Shape rotate hover cursors asserted against the live GPUI platform cursor.
-
 use super::canvas_input::{drag_doc, page, unlock_background_transform};
 use super::*;
 use crate::app::cursor::TOOL_OPEN_HAND;
@@ -15,7 +13,13 @@ fn enable_cursor_window(
         window.activate_window();
     })
     .expect("test window remains open");
+    cx.run_until_parked();
     cx.simulate_window_hover(window.into(), true);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
+    })
+    .expect("test window remains open");
 }
 
 fn rotate_cursor(content: &Entity<App>, cx: &gpui_kit::App, direction: u8) -> ActiveCursor {

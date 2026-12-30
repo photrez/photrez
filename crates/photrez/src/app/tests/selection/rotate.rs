@@ -173,9 +173,12 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
         window.activate_window();
     })
     .expect("test window remains open");
+    cx.run_until_parked();
     cx.simulate_window_hover(window.into(), true);
     let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
@@ -362,9 +365,12 @@ fn the_selection_pin_sprite_uses_free_document_coordinates(cx: &mut gpui_kit::Te
         window.activate_window();
     })
     .expect("test window remains open");
+    cx.run_until_parked();
     cx.simulate_window_hover(window.into(), true);
     let test_cx = cx.clone();
     cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });

@@ -1,6 +1,3 @@
-//! The brush ring as the pointer: it follows every move, hides the OS cursor
-//! via `ActiveCursor::Hidden`, and yields to overlays and locked layers.
-
 use super::*;
 use gpui_kit::{ActiveCursor, CursorStyle};
 
@@ -13,8 +10,15 @@ fn mount_brush(
 ) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
+    cx.update_window(window.into(), |_, window, _| {
         window.activate_window();
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.simulate_window_hover(window.into(), true);
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.is_window_active());
+        assert!(window.is_window_hovered());
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
@@ -22,7 +26,6 @@ fn mount_brush(
         window.render_frame(cx);
     })
     .expect("test window remains open");
-    cx.simulate_window_hover(window.into(), true);
     (window, content, directory)
 }
 
