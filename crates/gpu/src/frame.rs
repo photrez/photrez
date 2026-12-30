@@ -262,7 +262,10 @@ pub(crate) mod tests {
     /// A frame backed by owned test data.
     pub struct TestFrame {
         // Only the GPU differential tests read the viewport.
-        #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+        #[cfg_attr(
+            not(any(windows, target_os = "linux", target_os = "macos")),
+            allow(dead_code)
+        )]
         pub viewport: Viewport,
         pub layers: Vec<TestLayer>,
     }

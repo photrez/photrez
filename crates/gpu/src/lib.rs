@@ -25,6 +25,7 @@ pub mod mips;
 pub mod self_test;
 pub mod shader_asm;
 pub mod shader_cache;
+pub mod shader_msl;
 pub mod shader_wgsl;
 pub mod tile_pool;
 
@@ -32,20 +33,30 @@ mod backend;
 mod reference;
 
 pub use adjustment::BasicAdjustment;
-#[cfg(all(feature = "test-support", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "test-support",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 pub use backend::create_test_device;
 pub use backend::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 pub use blend::BlendMode;
 pub use frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
 
-/// Whether this OS has a native GPU viewport backend enabled by default.
-pub const PLATFORM_HAS_GPU_BACKEND: bool = cfg!(any(windows, target_os = "linux"));
+/// Whether this OS compiles a native GPU viewport backend (selectable via Auto/env).
+pub const PLATFORM_SUPPORTS_GPU_BACKEND: bool =
+    cfg!(any(windows, target_os = "linux", target_os = "macos"));
+
+/// Whether this OS enables the native GPU viewport backend by default.
+pub const PLATFORM_HAS_GPU_BACKEND: bool =
+    cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 /// Human-readable renderer label shown in About when the GPU viewport is active.
 pub const BACKEND_NAME: &str = if cfg!(windows) {
     "GPU (D3D11)"
 } else if cfg!(target_os = "linux") {
     "GPU (wgpu)"
+} else if cfg!(target_os = "macos") {
+    "GPU (Metal)"
 } else {
     "CPU tile renderer"
 };
@@ -139,6 +150,14 @@ pub mod native {
 #[cfg(target_os = "linux")]
 pub mod native {
     pub use wgpu;
+}
+
+/// Native platform types the application needs to name at the seam.
+#[cfg(target_os = "macos")]
+pub mod native {
+    pub use objc2::rc::Retained;
+    pub use objc2::runtime::ProtocolObject;
+    pub use objc2_metal::{MTLCommandQueue, MTLDevice, MTLTexture};
 }
 
 #[cfg(test)]
