@@ -66,7 +66,7 @@ fn cross_document_layer_drag_copies_pixels_and_state(cx: &mut gpui_kit::TestAppC
             app.layer_drag_impl(
                 &LayerDragPayload {
                     source_doc_id: FIXTURE_DOC.to_string(),
-                    core_id: Some(source_id.clone()),
+                    core_ids: vec![source_id.clone()],
                     row_id: 0,
                 },
                 LayerDropTarget::Tab {
@@ -141,7 +141,7 @@ fn alt_layer_drag_moves_and_guards_the_last_source_layer(cx: &mut gpui_kit::Test
             app.layer_drag_impl(
                 &LayerDragPayload {
                     source_doc_id: FIXTURE_DOC.to_string(),
-                    core_id: Some(fixture_layer),
+                    core_ids: vec![fixture_layer],
                     row_id: 0,
                 },
                 LayerDropTarget::Tab {
@@ -173,7 +173,7 @@ fn alt_layer_drag_moves_and_guards_the_last_source_layer(cx: &mut gpui_kit::Test
             app.layer_drag_impl(
                 &LayerDragPayload {
                     source_doc_id: FIXTURE_DOC.to_string(),
-                    core_id: Some(moved_id),
+                    core_ids: vec![moved_id],
                     row_id: 0,
                 },
                 LayerDropTarget::Tab {
@@ -203,7 +203,7 @@ fn layer_drag_on_the_empty_workspace_seeds_a_document(cx: &mut gpui_kit::TestApp
             app.layer_drag_impl(
                 &LayerDragPayload {
                     source_doc_id: FIXTURE_DOC.to_string(),
-                    core_id: Some(source_layer.id.clone()),
+                    core_ids: vec![source_layer.id.clone()],
                     row_id: 0,
                 },
                 LayerDropTarget::NewDocument,
@@ -410,7 +410,7 @@ fn layer_drag_refuses_a_full_target_document(cx: &mut gpui_kit::TestAppContext) 
             app.layer_drag_impl(
                 &LayerDragPayload {
                     source_doc_id: FIXTURE_DOC.to_string(),
-                    core_id: Some(source_layer.id),
+                    core_ids: vec![source_layer.id],
                     row_id: 0,
                 },
                 LayerDropTarget::Tab {
@@ -465,7 +465,7 @@ fn same_document_drop_above_keeps_the_source_above_the_target_row(
             app.drop_layer_on_row(
                 &LayerDragPayload {
                     source_doc_id: doc_id.clone(),
-                    core_id: rows[0].core_id.clone(),
+                    core_ids: rows[0].core_id.clone().into_iter().collect(),
                     row_id: rows[0].id,
                 },
                 rows[1].id,
@@ -505,7 +505,7 @@ fn same_document_drop_below_inserts_the_source_below_the_target_row(
             app.drop_layer_on_row(
                 &LayerDragPayload {
                     source_doc_id: doc_id.clone(),
-                    core_id: rows[0].core_id.clone(),
+                    core_ids: rows[0].core_id.clone().into_iter().collect(),
                     row_id: rows[0].id,
                 },
                 rows[1].id,
@@ -545,7 +545,7 @@ fn same_document_drop_above_works_when_the_source_sits_below_the_target_row(
             app.drop_layer_on_row(
                 &LayerDragPayload {
                     source_doc_id: doc_id.clone(),
-                    core_id: rows[1].core_id.clone(),
+                    core_ids: rows[1].core_id.clone().into_iter().collect(),
                     row_id: rows[1].id,
                 },
                 rows[0].id,
@@ -583,7 +583,7 @@ fn drop_below_the_pinned_background_row_lands_above_it(cx: &mut gpui_kit::TestAp
             app.drop_layer_on_row(
                 &LayerDragPayload {
                     source_doc_id: doc_id.clone(),
-                    core_id: rows[0].core_id.clone(),
+                    core_ids: rows[0].core_id.clone().into_iter().collect(),
                     row_id: rows[0].id,
                 },
                 rows[1].id,
@@ -632,7 +632,7 @@ fn a_failed_cross_document_drop_removes_the_seeded_buffer(cx: &mut gpui_kit::Tes
                     app.layer_drag_impl(
                         &LayerDragPayload {
                             source_doc_id: FIXTURE_DOC.to_string(),
-                            core_id: Some(source_id),
+                            core_ids: vec![source_id],
                             row_id: 0,
                         },
                         LayerDropTarget::Tab {
@@ -688,6 +688,441 @@ fn a_failed_file_drop_removes_the_seeded_buffer(cx: &mut gpui_kit::TestAppContex
                 "the seeded buffer is removed"
             );
         });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn multi_layer_cross_doc_drag_preserves_order_adjustments_locks_and_single_undo(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::{BasicAdjustment, BlendMode, LayerType, Transform2D};
+    use photrez_core::protocol::Command;
+
+    let directory = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("source doc");
+        });
+        let source_doc = app
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("source doc id");
+        app.update(cx, |app, cx| {
+            app.seed_layer(&source_doc, "layer-a", 10, 10, vec![200; 10 * 10 * 4])
+                .expect("seed a");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayerWithState {
+                    id: "layer-a".to_string(),
+                    name: "Layer A".to_string(),
+                    width: 10.0,
+                    height: 10.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 5.0,
+                        y: 5.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 0.8,
+                    blend_mode: BlendMode::Multiply,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                    basic_adjustment: Some(BasicAdjustment {
+                        brightness: 30.0,
+                        contrast: 10.0,
+                        saturation: -10.0,
+                    }),
+                    lock_transparency: Some(true),
+                    lock_position: Some(true),
+                    lock_rotation: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add a");
+            app.seed_layer(&source_doc, "layer-b", 10, 10, vec![100; 10 * 10 * 4])
+                .expect("seed b");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayerWithState {
+                    id: "layer-b".to_string(),
+                    name: "Layer B".to_string(),
+                    width: 10.0,
+                    height: 10.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 20.0,
+                        y: 15.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                    basic_adjustment: None,
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add b");
+            app.create_document(64, 64, cx).expect("target doc");
+        });
+        let target_doc = app
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("target doc id");
+        let target_cursor_before = super::canvas_input::history_cursor(&app, cx);
+
+        // Pass core_ids out of stack order; drag must preserve source stack order [layer-b, layer-a].
+        app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec!["layer-a".to_string(), "layer-b".to_string()],
+                    row_id: 0,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                false,
+                cx,
+            )
+            .expect("multi-layer drag copy");
+        });
+        assert_eq!(
+            super::canvas_input::history_cursor(&app, cx),
+            target_cursor_before + 1,
+            "multi-layer cross-doc copy is 1 atomic undo step"
+        );
+        let target_layers = content(&app, cx, &target_doc).layers;
+        assert_eq!(target_layers.len(), 3);
+        assert_eq!(target_layers[0].name, "Layer B");
+        assert_eq!(target_layers[1].name, "Layer A");
+        assert_eq!(
+            target_layers[1].basic_adjustment,
+            Some(BasicAdjustment {
+                brightness: 30.0,
+                contrast: 10.0,
+                saturation: -10.0,
+            })
+        );
+        assert_eq!(target_layers[1].has_adjustments, Some(true));
+        assert_eq!(target_layers[1].lock_transparency, Some(true));
+        assert_eq!(target_layers[1].lock_position, Some(true));
+
+        // Single undo removes both; single redo restores both.
+        app.update(cx, |app, cx| {
+            app.step_history(true, cx).expect("undo multi-drag");
+        });
+        assert_eq!(layer_count(&app, cx, &target_doc), 1);
+        app.update(cx, |app, cx| {
+            app.step_history(false, cx).expect("redo multi-drag");
+        });
+        assert_eq!(layer_count(&app, cx, &target_doc), 3);
+
+        // Multi-layer Alt-move deletes both from source in 1 atomic undo step (leaving Background).
+        let source_cursor_before = app
+            .read(cx)
+            .sessions
+            .get(&source_doc)
+            .unwrap()
+            .loaded_document()
+            .document
+            .history_cursor();
+        app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec!["layer-b".to_string(), "layer-a".to_string()],
+                    row_id: 0,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                true,
+                cx,
+            )
+            .expect("multi-layer alt move");
+        });
+        assert_eq!(layer_count(&app, cx, &source_doc), 1);
+        assert_eq!(
+            app.read(cx)
+                .sessions
+                .get(&source_doc)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_cursor(),
+            source_cursor_before + 1,
+            "multi-layer alt move deletes from source in 1 undo step"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn background_and_locked_layers_drag_copy_cross_doc_but_refuse_same_doc_reorder_and_alt_move(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, app, _source) = super::canvas_input::mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let source_doc = app
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("source doc");
+        let rows = super::canvas_input::layer_rows(&app, cx).0;
+        let top_id = rows[0].core_id.clone().expect("top id");
+        let bg_id = rows[1].core_id.clone().expect("bg id");
+
+        // Lock the top layer so we have both a locked layer and a Background layer.
+        app.update(cx, |app, cx| {
+            app.toggle_layer_locked(top_id.clone(), cx);
+        });
+        window.render_frame(cx);
+
+        // Same-doc drops of Background and locked layers must refuse reorder.
+        let cursor_before = super::canvas_input::history_cursor(&app, cx);
+        app.update(cx, |app, cx| {
+            app.drop_layer_on_row(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![bg_id.clone()],
+                    row_id: rows[1].id,
+                },
+                rows[0].id,
+                InsertPosition::Above,
+                false,
+                cx,
+            );
+            app.drop_layer_on_row(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![top_id.clone()],
+                    row_id: rows[0].id,
+                },
+                rows[1].id,
+                InsertPosition::Below,
+                false,
+                cx,
+            );
+        });
+        assert_eq!(
+            layer_stack_ids(&app, cx, &source_doc),
+            vec![top_id.clone(), bg_id.clone()]
+        );
+        assert_eq!(super::canvas_input::history_cursor(&app, cx), cursor_before);
+
+        app.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("target doc");
+        });
+        let target_doc = app
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("target doc");
+
+        // Cross-doc Alt-move must refuse both Background and locked layers, leaving both docs untouched.
+        let bg_move = app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![bg_id.clone()],
+                    row_id: rows[1].id,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                true,
+                cx,
+            )
+        });
+        assert!(bg_move.is_err(), "Alt-move must refuse Background");
+        let locked_move = app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![top_id.clone()],
+                    row_id: rows[0].id,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                true,
+                cx,
+            )
+        });
+        assert!(locked_move.is_err(), "Alt-move must refuse locked layer");
+        assert_eq!(layer_count(&app, cx, &source_doc), 2);
+        assert_eq!(layer_count(&app, cx, &target_doc), 1);
+
+        // Cross-doc plain copy succeeds for Background (clearing is_background) and locked layer (preserving lock).
+        app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![bg_id.clone()],
+                    row_id: rows[1].id,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                false,
+                cx,
+            )
+            .expect("cross-doc copy of Background succeeds");
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec![top_id.clone()],
+                    row_id: rows[0].id,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                false,
+                cx,
+            )
+            .expect("cross-doc copy of locked layer succeeds");
+        });
+        let target_layers = content(&app, cx, &target_doc).layers;
+        assert_eq!(target_layers.len(), 3);
+        assert!(target_layers[0].locked, "copied locked layer keeps lock");
+        assert_eq!(
+            target_layers[1].is_background, None,
+            "copied Background becomes a normal unlocked layer"
+        );
+        assert!(!target_layers[1].locked);
+        assert_eq!(target_layers[1].lock_position, None);
+        assert_eq!(target_layers[1].lock_rotation, None);
+        assert_eq!(layer_count(&app, cx, &source_doc), 2);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn multi_raster_cross_doc_drag_after_target_undo_preserves_every_pixel_store(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::LayerType;
+    use photrez_core::protocol::Command;
+
+    let dir = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &dir);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (source_doc, target_doc) = app.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("source doc");
+            let source_doc = app.active_document_id_for_test().expect("source id");
+            app.seed_layer(&source_doc, "d1", 4, 4, [90u8, 10, 20, 255].repeat(16))
+                .expect("seed d1");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "d1".to_string(),
+                    name: "D1".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add d1");
+            app.seed_layer(&source_doc, "d2", 4, 4, [10u8, 90, 20, 255].repeat(16))
+                .expect("seed d2");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "d2".to_string(),
+                    name: "D2".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(2.0),
+                    y: Some(2.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add d2");
+
+            app.create_document(32, 32, cx).expect("target doc");
+            let target_doc = app.active_document_id_for_test().expect("target id");
+            app.add_empty_layer(cx);
+            app.step_history(true, cx)
+                .expect("undo leaves a redo branch so the next edit prunes history");
+            (source_doc, target_doc)
+        });
+
+        app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec!["d2".to_string(), "d1".to_string()],
+                    row_id: 1,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                false,
+                cx,
+            )
+            .expect("multi-raster cross-doc drag succeeds after target undo");
+        });
+
+        let loaded = app
+            .read(cx)
+            .sessions
+            .get(&target_doc)
+            .expect("target session")
+            .loaded_document();
+        let snap = loaded.content_snapshot();
+        assert_eq!(snap.layers.len(), 3);
+        let first_pixels = loaded
+            .document
+            .get_layer(&snap.layers[0].id)
+            .expect("first dragged raster keeps pixel store")
+            .to_row_major();
+        let second_pixels = loaded
+            .document
+            .get_layer(&snap.layers[1].id)
+            .expect("second dragged raster keeps pixel store after redo GC")
+            .to_row_major();
+        assert_eq!(&first_pixels[0..4], &[10, 90, 20, 255]);
+        assert_eq!(&second_pixels[0..4], &[90, 10, 20, 255]);
     })
     .expect("test window remains open");
 }

@@ -53,10 +53,10 @@ fn canvas_menu_disables_rows_without_a_selection_or_clipboard(cx: &mut gpui_kit:
                 .is_none(),
             "a disabled Paste must not run the command and surface its error"
         );
-        window.click("ctx-copy", cx);
+        window.click("ctx-cut", cx);
         assert!(
-            content.read(cx).clipboard_for_test().is_none(),
-            "a disabled Copy must not fill the clipboard"
+            content.read(cx).layer_clipboard_for_test().is_none(),
+            "a disabled Cut on the sole Background layer must not fill the clipboard"
         );
         window.click("ctx-deselect", cx);
         assert!(
@@ -71,6 +71,24 @@ fn canvas_menu_disables_rows_without_a_selection_or_clipboard(cx: &mut gpui_kit:
         assert!(
             window.try_find("ctx-paste").is_some(),
             "disabled rows leave the menu open"
+        );
+
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.context_menu = None);
+            app.deselect_all_layers(cx);
+        });
+        window.render_frame(cx);
+        open_canvas_menu(window, (200, 150), (100.0, 75.0), cx);
+        window.click("ctx-copy", cx);
+        assert!(
+            content.read(cx).clipboard_for_test().is_none()
+                && content.read(cx).layer_clipboard_for_test().is_none(),
+            "a disabled Copy with no selected layer or pixel selection must not fill the clipboard"
+        );
+        assert!(
+            window.try_find("ctx-copy").is_some(),
+            "disabled Copy leaves the menu open"
         );
     })
     .expect("test window remains open");

@@ -149,6 +149,10 @@ impl DocumentCore {
                 layer_type,
                 shape_params,
                 text_data,
+                basic_adjustment,
+                lock_transparency,
+                lock_position,
+                lock_rotation,
             } => {
                 if self.layers.0.len() >= crate::limits::MAX_LAYER_COUNT {
                     return Err(ProtocolError {
@@ -184,6 +188,16 @@ impl DocumentCore {
                         message: "addLayerWithState state must be finite".to_string(),
                     });
                 }
+                if let Some(adj) = &basic_adjustment
+                    && (!adj.brightness.is_finite()
+                        || !adj.contrast.is_finite()
+                        || !adj.saturation.is_finite())
+                {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayerWithState adjustment must be finite".to_string(),
+                    });
+                }
                 if matches!(layer_type.as_ref(), Some(LayerType::Shape)) && shape_params.is_none() {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),
@@ -216,6 +230,22 @@ impl DocumentCore {
                         self.layers.iter().filter_map(|l| l.resource_id).collect();
                     self.mint_resource(&used)
                 };
+                let (basic_adjustment, has_adjustments) = match basic_adjustment {
+                    Some(adj) => {
+                        let brightness = adj.brightness.clamp(-100.0, 100.0);
+                        let contrast = adj.contrast.clamp(-100.0, 100.0);
+                        let saturation = adj.saturation.clamp(-100.0, 100.0);
+                        (
+                            Some(crate::document::content::BasicAdjustment {
+                                brightness,
+                                contrast,
+                                saturation,
+                            }),
+                            Some(brightness != 0.0 || contrast != 0.0 || saturation != 0.0),
+                        )
+                    }
+                    None => (None, Some(false)),
+                };
                 let _e = self.begin_forward("Add Layer");
                 let kind = layer_type.unwrap_or(LayerType::Raster);
                 let layer = PtzLayer {
@@ -226,11 +256,11 @@ impl DocumentCore {
                     opacity: opacity.clamp(0.0, 1.0),
                     locked,
                     is_background: None,
-                    lock_transparency: None,
-                    lock_position: None,
-                    lock_rotation: None,
-                    has_adjustments: Some(false),
-                    basic_adjustment: None,
+                    lock_transparency,
+                    lock_position,
+                    lock_rotation,
+                    has_adjustments,
+                    basic_adjustment,
                     resource_id: Some(rid),
                     blend_mode,
                     transform,
@@ -316,5 +346,189 @@ mod tests {
             ))
             .expect_err("201st DuplicateLayer must be refused");
         assert_eq!(dup_err.code, "E_RESOURCE_LIMIT");
+    }
+
+    #[test]
+    fn add_layer_with_state_preserves_adjustments_and_partial_locks_across_undo_redo() {
+        use crate::document::content::BasicAdjustment;
+
+        let mut core = DocumentCore::new();
+        core.apply((
+            Command::AddLayerWithState {
+                id: "adj-layer".to_string(),
+                name: "Adjusted".to_string(),
+                width: 32.0,
+                height: 24.0,
+                index: 0,
+                transform: Transform2D {
+                    x: 4.0,
+                    y: 6.0,
+                    scale_x: 1.5,
+                    scale_y: 0.5,
+                    rotation: 15.0,
+                    flip_h: true,
+                    flip_v: false,
+                },
+                opacity: 0.75,
+                blend_mode: BlendMode::Multiply,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Raster),
+                shape_params: None,
+                text_data: None,
+                basic_adjustment: Some(BasicAdjustment {
+                    brightness: 150.0,
+                    contrast: -20.0,
+                    saturation: 10.0,
+                }),
+                lock_transparency: Some(true),
+                lock_position: Some(true),
+                lock_rotation: Some(false),
+            },
+            None,
+        ))
+        .expect("AddLayerWithState with adjustment and partial locks succeeds");
+
+        let layer = core.layers.get(0).expect("layer inserted");
+        assert_eq!(
+            layer.basic_adjustment,
+            Some(BasicAdjustment {
+                brightness: 100.0,
+                contrast: -20.0,
+                saturation: 10.0,
+            })
+        );
+        assert_eq!(layer.has_adjustments, Some(true));
+        assert_eq!(layer.lock_transparency, Some(true));
+        assert_eq!(layer.lock_position, Some(true));
+        assert_eq!(layer.lock_rotation, Some(false));
+        assert_eq!(core.cursor(), 1);
+
+        core.apply((
+            Command::AddLayerWithState {
+                id: "zero-adj".to_string(),
+                name: "ZeroAdj".to_string(),
+                width: 10.0,
+                height: 10.0,
+                index: 0,
+                transform: Transform2D {
+                    x: 0.0,
+                    y: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Raster),
+                shape_params: None,
+                text_data: None,
+                basic_adjustment: Some(BasicAdjustment {
+                    brightness: 0.0,
+                    contrast: 0.0,
+                    saturation: 0.0,
+                }),
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
+            },
+            None,
+        ))
+        .expect("zero basic adjustment succeeds");
+        assert_eq!(
+            core.layers.get(0).expect("zero adj layer").has_adjustments,
+            Some(false)
+        );
+
+        let err = core
+            .apply((
+                Command::AddLayerWithState {
+                    id: "bad-adj".to_string(),
+                    name: "Bad".to_string(),
+                    width: 10.0,
+                    height: 10.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 0.0,
+                        y: 0.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                    basic_adjustment: Some(BasicAdjustment {
+                        brightness: f64::NAN,
+                        contrast: 0.0,
+                        saturation: 0.0,
+                    }),
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                },
+                None,
+            ))
+            .expect_err("non-finite adjustment must be rejected");
+        assert_eq!(err.code, "E_INVALID");
+
+        core.apply((Command::Undo, None)).expect("undo zero-adj");
+        core.apply((Command::Undo, None)).expect("undo adj-layer");
+        assert!(core.layers.0.is_empty());
+
+        core.apply((Command::Redo, None)).expect("redo adj-layer");
+        let restored = core.layers.get(0).expect("restored layer");
+        assert_eq!(restored.has_adjustments, Some(true));
+        assert_eq!(restored.lock_transparency, Some(true));
+        assert_eq!(restored.lock_position, Some(true));
+        assert_eq!(restored.lock_rotation, Some(false));
+        assert_eq!(
+            restored.basic_adjustment,
+            Some(BasicAdjustment {
+                brightness: 100.0,
+                contrast: -20.0,
+                saturation: 10.0,
+            })
+        );
+    }
+
+    #[test]
+    fn ptz_layer_json_without_optional_adjustments_or_partial_locks_deserializes() {
+        let json = r#"{
+            "id": "legacy-1",
+            "name": "Legacy",
+            "type": "raster",
+            "visible": true,
+            "opacity": 1.0,
+            "locked": false,
+            "blendMode": "normal",
+            "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "scaleX": 1.0,
+                "scaleY": 1.0,
+                "rotation": 0.0,
+                "flipH": false,
+                "flipV": false
+            },
+            "width": 16.0,
+            "height": 16.0
+        }"#;
+        let layer: PtzLayer =
+            serde_json::from_str(json).expect("legacy layer JSON deserializes cleanly");
+        assert_eq!(layer.basic_adjustment, None);
+        assert_eq!(layer.lock_transparency, None);
+        assert_eq!(layer.lock_position, None);
+        assert_eq!(layer.lock_rotation, None);
     }
 }

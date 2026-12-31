@@ -880,11 +880,11 @@ fn unlocked_layer_row_drag_arms_the_drag_flag(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
-/// A locked row refuses to start a layer drag (a background layer is the
-/// exception). No drag means no drag flag and no reorder, even when the
-/// pointer moves onto another row.
+/// A locked row can start a cross-doc copy drag, while same-doc drops refuse reordering.
 #[gpui_kit::test]
-fn locked_layer_row_does_not_start_a_drag(cx: &mut gpui_kit::TestAppContext) {
+fn locked_layer_row_allows_cross_doc_drag_but_refuses_same_doc_reorder(
+    cx: &mut gpui_kit::TestAppContext,
+) {
     let directory = TestDirectory::new();
     let (window, content, _source) = super::canvas_input::mount_archive_app(
         cx,
@@ -895,24 +895,52 @@ fn locked_layer_row_does_not_start_a_drag(cx: &mut gpui_kit::TestAppContext) {
         let state = content.read(cx).state_for_test().clone();
         state.update(cx, |s, _| s.layer_tab = crate::state::LayerTab::Layers);
         window.render_frame(cx);
+        let doc_id = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("archive is open");
         let core_id = state
             .read(cx)
             .layers
             .first()
             .and_then(|row| row.core_id.clone())
             .expect("the top row has a core id");
-        content.update(cx, |app, cx| app.toggle_layer_locked(core_id, cx));
+        content.update(cx, |app, cx| app.toggle_layer_locked(core_id.clone(), cx));
         window.render_frame(cx);
 
         let from = window.find("layer-row-0").bounds().center();
         let to = window.find("layer-row-1").bounds().center();
         drag_row_without_release(window, from, to, cx);
         assert!(
-            !state.read(cx).layer_drag_active,
-            "a locked row must not arm a cross-document drag"
+            state.read(cx).layer_drag_active,
+            "a locked row may start a drag for cross-document copy"
         );
-        let ids: Vec<u64> = state.read(cx).layers.iter().map(|row| row.id).collect();
-        assert_eq!(ids, vec![0, 1], "no drag means no reorder");
+        let rows = state.read(cx).layers.clone();
+        let cursor_before = super::canvas_input::history_cursor(&content, cx);
+        content.update(cx, |app, cx| {
+            app.drop_layer_on_row(
+                &crate::app::cross_doc::LayerDragPayload {
+                    source_doc_id: doc_id.clone(),
+                    core_ids: vec![core_id],
+                    row_id: rows[0].id,
+                },
+                rows[1].id,
+                crate::app::cross_doc::InsertPosition::Below,
+                false,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            doc_stack_ids(&content, cx, &doc_id),
+            vec!["top".to_string(), "bottom".to_string()],
+            "a locked row refuses same-document reorder"
+        );
+        assert_eq!(
+            super::canvas_input::history_cursor(&content, cx),
+            cursor_before,
+            "refused reorder writes no history entry"
+        );
     })
     .expect("test window remains open");
 }
@@ -980,7 +1008,7 @@ fn workflow_4_alt_move_after_document_switch_moves_layer_and_advances_both_histo
             .expect("source pixels are readable");
         let payload = crate::app::cross_doc::LayerDragPayload {
             source_doc_id: doc_a.clone(),
-            core_id: Some(source_core.clone()),
+            core_ids: vec![source_core.clone()],
             row_id: source_row.id,
         };
         let doc_a_cursor_before = super::canvas_input::history_cursor(&content, cx);
@@ -1081,7 +1109,7 @@ fn workflow_4_plain_drag_after_document_switch_copies_and_keeps_the_source_selec
         let source_core = top_row.core_id.clone().expect("archive layer has core id");
         let payload = crate::app::cross_doc::LayerDragPayload {
             source_doc_id: doc_a.clone(),
-            core_id: Some(source_core.clone()),
+            core_ids: vec![source_core.clone()],
             row_id: top_row.id,
         };
         let doc_a_cursor_before = super::canvas_input::history_cursor(&content, cx);
@@ -1157,7 +1185,7 @@ fn workflow_4_alt_move_refuses_the_last_source_layer(cx: &mut gpui_kit::TestAppC
         let top_row = rows[0].clone();
         let rows_payload = crate::app::cross_doc::LayerDragPayload {
             source_doc_id: doc_a.clone(),
-            core_id: top_row.core_id.clone(),
+            core_ids: top_row.core_id.clone().into_iter().collect(),
             row_id: top_row.id,
         };
         activate_by_id(&content, cx, &doc_b);
@@ -1193,7 +1221,7 @@ fn workflow_4_alt_move_refuses_the_last_source_layer(cx: &mut gpui_kit::TestAppC
         let last_row = super::canvas_input::layer_rows(&content, cx).0[0].clone();
         let sidebar = crate::app::cross_doc::LayerDragPayload {
             source_doc_id: doc_a.clone(),
-            core_id: last_row.core_id.clone(),
+            core_ids: last_row.core_id.clone().into_iter().collect(),
             row_id: last_row.id,
         };
         activate_by_id(&content, cx, &doc_b);

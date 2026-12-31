@@ -436,19 +436,30 @@ impl App {
         position: crate::app::cross_doc::InsertPosition,
         cx: &mut Context<Self>,
     ) {
-        let (source_index, target_index, is_background_after_target, length) = {
+        let (source_index, target_index, source_blocked, is_background_after_target, length) = {
             let state = self.state.read(cx);
             let source_index = state.layers.iter().position(|row| row.id == from_row);
             let target_index = state.layers.iter().position(|row| row.id == to_row);
+            let source_blocked = source_index.is_some_and(|i| {
+                state
+                    .layer_flags
+                    .get(i)
+                    .is_some_and(|f| f.locked || f.is_background)
+            });
             let is_background_after_target =
                 target_index.map(|i| state.layer_flags.get(i).is_some_and(|f| f.is_background));
             (
                 source_index,
                 target_index,
+                source_blocked,
                 is_background_after_target,
                 state.layers.len(),
             )
         };
+        if source_blocked {
+            cx.notify();
+            return;
+        }
         let (Some(source_index), Some(target_index)) = (source_index, target_index) else {
             cx.notify();
             return;

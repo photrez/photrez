@@ -2780,3 +2780,81 @@ fn new_layer_inserts_above_active_and_select_all_excludes_background(
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn layer_context_menu_copy_and_paste_respect_clipboard_and_cross_doc_target(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = super::canvas_input::layer_rows(&content, cx).0;
+        right_click_row(window, rows[0].id, cx);
+        assert!(
+            window.try_find("ctx-layer-copy").is_some(),
+            "layer context menu mounts Copy"
+        );
+        assert!(
+            window.try_find("ctx-layer-paste").is_some(),
+            "layer context menu mounts Paste"
+        );
+
+        // Paste is disabled when clipboard is empty: clicking keeps menu open and adds nothing.
+        let count_before = layers_len(&content, cx);
+        window.click("ctx-layer-paste", cx);
+        window.render_frame(cx);
+        assert_eq!(layers_len(&content, cx), count_before);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layer_context_menu
+                .is_some(),
+            "disabled Paste keeps the layer context menu open"
+        );
+
+        // Copy fills the layer clipboard and closes the menu.
+        window.click("ctx-layer-copy", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layer_context_menu
+                .is_none(),
+            "enabled Copy closes the layer context menu"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .layer_clipboard_for_test()
+                .map(|layers| layers.len()),
+            Some(1),
+            "Copy populates the layer clipboard"
+        );
+
+        // Switch to a second document, open layer context menu, and Paste.
+        content.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("target doc");
+        });
+        window.render_frame(cx);
+        let target_rows = super::canvas_input::layer_rows(&content, cx).0;
+        let target_before = layers_len(&content, cx);
+        right_click_row(window, target_rows[0].id, cx);
+        window.click("ctx-layer-paste", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            layers_len(&content, cx),
+            target_before + 1,
+            "enabled Paste inserts the copied layer into the target document"
+        );
+    })
+    .expect("test window remains open");
+}

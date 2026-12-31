@@ -459,16 +459,28 @@ fn layer_row(
     let ghost_thumb = thumb.cloned();
     let ghost_is_text = flags.is_some_and(|flags| flags.is_text);
     let drag_payload = {
-        let source_doc_id = state.read(cx).document_id.clone().unwrap_or_default();
+        let app_state = state.read(cx);
+        let source_doc_id = app_state.document_id.clone().unwrap_or_default();
+        let core_ids = if app_state.selected_layers.contains(&id) {
+            app_state
+                .layers
+                .iter()
+                .filter(|row| app_state.selected_layers.contains(&row.id))
+                .filter_map(|row| row.core_id.clone())
+                .collect()
+        } else {
+            layer.core_id.clone().into_iter().collect()
+        };
         crate::app::cross_doc::LayerDragPayload {
             source_doc_id,
-            core_id: layer.core_id.clone(),
+            core_ids,
             row_id: id,
         }
     };
     let on_drag = {
         let state_for_drag = state.clone();
-        let drag_source = drag_payload.core_id.clone();
+        let drag_source = layer.core_id.clone();
+        let ghost_count = drag_payload.core_ids.len().max(1);
         move |_: &crate::app::cross_doc::LayerDragPayload,
               _: Point<gpui_kit::Pixels>,
               _: &mut Window,
@@ -482,6 +494,7 @@ fn layer_row(
                 name: ghost_name.clone(),
                 thumb: ghost_thumb.clone(),
                 is_text: ghost_is_text,
+                count: ghost_count,
             })
         }
     };
@@ -561,9 +574,7 @@ fn layer_row(
                 let _ = weak.update(cx, |app, cx| app.clear_layer_drag_and_hover(cx));
             }
         })
-        .when(!locked && !background, |el| {
-            el.on_drag(drag_payload, on_drag)
-        })
+        .on_drag(drag_payload, on_drag)
         .on_drop::<crate::app::cross_doc::LayerDragPayload>(on_drop)
         .drag_over::<crate::app::cross_doc::LayerDragPayload>(move |style, payload, window, cx| {
             let above = bounds_for_hint
@@ -575,43 +586,57 @@ fn layer_row(
                 .unwrap_or(true);
             let shows_line = {
                 let app_state = state_for_hint.read(cx);
-                let source_index = payload
-                    .core_id
-                    .as_ref()
-                    .and_then(|core_id| {
-                        app_state
-                            .layers
-                            .iter()
-                            .position(|row| row.core_id.as_deref() == Some(core_id.as_str()))
-                    })
-                    .or_else(|| {
-                        app_state
-                            .layers
-                            .iter()
-                            .position(|row| row.id == payload.row_id)
-                    });
-                let target_index = app_state.layers.iter().position(|row| row.id == id);
-                match (source_index, target_index) {
-                    (Some(source), Some(target)) => {
-                        let clamp_above = target + 1 == app_state.layers.len()
-                            && app_state
+                let same_document = app_state.document_id.is_none()
+                    || app_state.document_id.as_deref() == Some(payload.source_doc_id.as_str());
+                if !same_document || payload.core_ids.len() > 1 {
+                    None
+                } else {
+                    let source_index = payload
+                        .primary_core_id()
+                        .and_then(|core_id| {
+                            app_state
+                                .layers
+                                .iter()
+                                .position(|row| row.core_id.as_deref() == Some(core_id))
+                        })
+                        .or_else(|| {
+                            app_state
+                                .layers
+                                .iter()
+                                .position(|row| row.id == payload.row_id)
+                        });
+                    let target_index = app_state.layers.iter().position(|row| row.id == id);
+                    match (source_index, target_index) {
+                        (Some(source), Some(target)) => {
+                            let source_blocked = app_state
                                 .layer_flags
-                                .get(target)
-                                .is_some_and(|flags| flags.is_background);
-                        let (position, to_index) = crate::app::cross_doc::resolve_row_drop(
-                            source,
-                            target,
-                            if above {
-                                InsertPosition::Above
+                                .get(source)
+                                .is_some_and(|flags| flags.locked || flags.is_background);
+                            if source_blocked {
+                                None
                             } else {
-                                InsertPosition::Below
-                            },
-                            clamp_above,
-                            app_state.layers.len(),
-                        );
-                        (to_index != source).then_some(matches!(position, InsertPosition::Above))
+                                let clamp_above = target + 1 == app_state.layers.len()
+                                    && app_state
+                                        .layer_flags
+                                        .get(target)
+                                        .is_some_and(|flags| flags.is_background);
+                                let (position, to_index) = crate::app::cross_doc::resolve_row_drop(
+                                    source,
+                                    target,
+                                    if above {
+                                        InsertPosition::Above
+                                    } else {
+                                        InsertPosition::Below
+                                    },
+                                    clamp_above,
+                                    app_state.layers.len(),
+                                );
+                                (to_index != source)
+                                    .then_some(matches!(position, InsertPosition::Above))
+                            }
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 }
             };
             let Some(above) = shows_line else {
@@ -861,11 +886,12 @@ const ROW_BTN: f32 = 24.0;
 const ROW_EYE_ICON: f32 = 16.0;
 const ROW_LOCK_ICON: f32 = 14.0;
 
-/// The compact drag pill: thumbnail or text badge and a truncated name.
+/// The compact drag pill: thumbnail or text badge, truncated name, and optional count badge.
 struct LayerDragGhost {
     name: String,
     thumb: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     is_text: bool,
+    count: usize,
 }
 
 impl Render for LayerDragGhost {
@@ -904,6 +930,25 @@ impl Render for LayerDragGhost {
                     .text_color(color::TEXT)
                     .child(self.name.clone()),
             )
+            .when(self.count > 1, |el| {
+                el.child(
+                    div()
+                        .id("layer-drag-ghost-count")
+                        .test_support()
+                        .px(px(6.0))
+                        .h(px(18.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .rounded(px(9.0))
+                        .bg(color::ACCENT)
+                        .text_color(color::TOPBAR)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight(600.))
+                        .child(self.count.to_string()), // i18n-exempt: numeric layer count badge
+                )
+            })
     }
 }
 

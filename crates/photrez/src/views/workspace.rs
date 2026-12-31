@@ -145,9 +145,7 @@ pub(crate) fn render(
     picker_focus: &gpui_kit::FocusHandle,
     canvas_pointer: crate::views::canvas_surface::CanvasPointerBinding,
     color_picker_capture: Rc<Cell<Option<(crate::state::PickerArea, gpui_kit::HitboxId)>>>,
-    has_pixel_selection: bool,
-    has_copyable_selection: bool,
-    has_selection_clipboard: bool,
+    clipboard: menus::ClipboardAvailability,
     can_undo: bool,
     can_redo: bool,
     committed_selection: Option<photrez_core::document::content::SelectionState>,
@@ -413,8 +411,8 @@ pub(crate) fn render(
                                                     - RAIL_W
                                                     - if dock_open { dock_w } else { 0.0 },
                                                 committed_selection,
-                                                has_copyable_selection,
-                                                has_selection_clipboard,
+                                                clipboard.has_copyable_selection,
+                                                clipboard.has_clipboard,
                                                 transform_readout,
                                                 cx,
                                             ),
@@ -552,14 +550,7 @@ pub(crate) fn render(
         })
         .when_some(open_menu, |el, menu| {
             el.child(menus::render_open(
-                state,
-                menu,
-                has_pixel_selection,
-                has_copyable_selection,
-                has_selection_clipboard,
-                can_undo,
-                can_redo,
-                cx,
+                state, menu, clipboard, can_undo, can_redo, cx,
             ))
         })
         .when_some(context_menu, |el, position| {
@@ -575,14 +566,7 @@ pub(crate) fn render(
                 vw,
                 vh,
             );
-            el.child(menus::render_context(
-                state,
-                (x, y),
-                has_pixel_selection,
-                has_copyable_selection,
-                has_selection_clipboard,
-                cx,
-            ))
+            el.child(menus::render_context(state, (x, y), clipboard, cx))
         })
         .when_some(layer_context_menu, |el, (x, y, core_id)| {
             let multi = state.read(cx).selected_layers.len() > 1;
@@ -596,7 +580,13 @@ pub(crate) fn render(
                 menus::LAYER_MENU_SINGLE_H
             };
             let (x, y) = menus::clamp_popup(x, y, menus::CTX_W, h, vw, vh);
-            el.child(menus::render_layer_context(state, (x, y), core_id, cx))
+            el.child(menus::render_layer_context(
+                state,
+                (x, y),
+                core_id,
+                clipboard.has_clipboard,
+                cx,
+            ))
         })
         .when_some(brush_menu, |el, _| {
             el.child(brush_menu::render(state, window, cx))

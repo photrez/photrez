@@ -25,14 +25,19 @@ pub(crate) const CASCADE_OFFSET_PX: f64 = 24.0;
 /// Ceiling on simultaneously open documents.
 pub(crate) const MAX_DOCUMENTS: usize = 16;
 
-/// The value carried by a layer-row drag. The row id is UI state; the core id
-/// is what survives a reprojection, so the payload names the canonical layer.
+/// Layer drag payload carrying canonical layer ids in stack order plus UI row fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerDragPayload {
     pub source_doc_id: String,
-    /// `None` for an unprojected demo row: only a same-document UI reorder.
-    pub core_id: Option<String>,
+    /// Empty for an unprojected demo row: only a same-document UI reorder.
+    pub core_ids: Vec<String>,
     pub row_id: u64,
+}
+
+impl LayerDragPayload {
+    pub(crate) fn primary_core_id(&self) -> Option<&str> {
+        self.core_ids.first().map(String::as_str)
+    }
 }
 
 /// Where a layer drag landed.
@@ -117,53 +122,31 @@ impl App {
         alt: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(core_id) = payload.core_id.as_deref() else {
+        if payload.core_ids.is_empty() {
             return Err("Layer was deleted. Drop cancelled.".to_string());
-        };
-        let Some(source_layer) = self.doc_layer(&payload.source_doc_id, core_id) else {
-            return Err(if self.sessions.get(&payload.source_doc_id).is_none() {
-                "Source document was closed. Drop cancelled.".to_string()
-            } else {
-                "Layer was deleted. Drop cancelled.".to_string()
-            });
-        };
+        }
+        let source_layers =
+            self.doc_layers_in_stack_order(&payload.source_doc_id, &payload.core_ids)?;
 
-        let target = match target {
-            LayerDropTarget::NewDocument => {
-                if self.document_tabs.len() >= MAX_DOCUMENTS {
-                    return Err("Workspace full: close a document first".to_string());
-                }
-                let width = source_layer.width.max(1.0).round() as u32;
-                let height = source_layer.height.max(1.0).round() as u32;
-                let name = if source_layer.name.is_empty() {
-                    "Image".to_string()
-                } else {
-                    source_layer.name.clone()
-                };
-                self.create_new_named_document(
-                    name,
-                    width,
-                    height,
-                    NewDocBackground::Transparent,
-                    cx,
-                )?;
-                let doc_id = self.active_doc_id()?;
-                LayerDropTarget::Tab { doc_id }
+        let same_doc_target = match &target {
+            LayerDropTarget::Canvas { doc_id, .. }
+            | LayerDropTarget::Tab { doc_id }
+            | LayerDropTarget::Panel { doc_id }
+                if doc_id == &payload.source_doc_id =>
+            {
+                Some(doc_id.clone())
             }
-            other => other,
+            _ => None,
         };
-
-        let (target_doc_id, at) = match &target {
-            LayerDropTarget::Canvas { doc_id, at } => (doc_id.clone(), Some(*at)),
-            LayerDropTarget::Tab { doc_id } | LayerDropTarget::Panel { doc_id } => {
-                (doc_id.clone(), None)
+        if let Some(target_doc_id) = same_doc_target {
+            if source_layers.len() != 1
+                || source_layers
+                    .iter()
+                    .any(|layer| layer.locked || layer.is_background == Some(true))
+            {
+                return Ok(());
             }
-            LayerDropTarget::NewDocument => unreachable!("resolved above"),
-        };
-
-        if target_doc_id == payload.source_doc_id {
-            // No insertion hint reached this path, so the drop moves the
-            // layer to the end of its own stack (never a silent no-op drop).
+            let core_id = source_layers[0].id.as_str();
             let count = self.doc_layer_count(&target_doc_id)?;
             let source_index = self
                 .sessions
@@ -190,71 +173,238 @@ impl App {
                 .map_err(ApplyFailure::into_message);
         }
 
-        if alt && self.doc_layer_count(&payload.source_doc_id)? <= 1 {
-            return Err("Cannot move the last layer from a document. Drop cancelled.".to_string());
+        if alt {
+            if source_layers
+                .iter()
+                .any(|layer| layer.is_background == Some(true))
+            {
+                return Err("Cannot move Background layer. Drop cancelled.".to_string());
+            }
+            if source_layers.iter().any(|layer| layer.locked) {
+                return Err("Cannot move a locked layer. Drop cancelled.".to_string());
+            }
+            if self.doc_layer_count(&payload.source_doc_id)? <= source_layers.len() {
+                return Err(
+                    "Cannot move the last layer from a document. Drop cancelled.".to_string(),
+                );
+            }
         }
-        if self.doc_layer_count(&target_doc_id)? >= MAX_LAYERS {
-            return Err(format!("Target document reached max {MAX_LAYERS} layers"));
-        }
-        let (doc_w, doc_h) = self.doc_size(&target_doc_id)?;
-        let position = match at {
-            Some(at) => (
-                at.0 - source_layer.width / 2.0,
-                at.1 - source_layer.height / 2.0,
-            ),
-            None => (
-                ((doc_w - source_layer.width) / 2.0).max(0.0),
-                ((doc_h - source_layer.height) / 2.0).max(0.0),
-            ),
+
+        let target = match target {
+            LayerDropTarget::NewDocument => {
+                if self.document_tabs.len() >= MAX_DOCUMENTS {
+                    return Err("Workspace full: close a document first".to_string());
+                }
+                if 1 + source_layers.len() > MAX_LAYERS {
+                    return Err(format!(
+                        "Adding {} layers would exceed max {MAX_LAYERS} layers",
+                        source_layers.len()
+                    ));
+                }
+                let (width, height) = if source_layers.len() == 1 {
+                    (
+                        source_layers[0].width.max(1.0).round() as u32,
+                        source_layers[0].height.max(1.0).round() as u32,
+                    )
+                } else {
+                    let (_, _, group_w, group_h) = layers_union_aabb(&source_layers);
+                    (
+                        group_w.max(1.0).round() as u32,
+                        group_h.max(1.0).round() as u32,
+                    )
+                };
+                let name = if source_layers[0].name.is_empty() {
+                    "Image".to_string()
+                } else {
+                    source_layers[0].name.clone()
+                };
+                self.create_new_named_document(
+                    name,
+                    width,
+                    height,
+                    NewDocBackground::Transparent,
+                    cx,
+                )?;
+                let doc_id = self.active_doc_id()?;
+                LayerDropTarget::Tab { doc_id }
+            }
+            other => other,
         };
 
-        let new_id = self.next_unused_layer_id(&target_doc_id)?;
-        if matches!(source_layer.layer_type, LayerType::Raster) {
-            let pixels = self
-                .sessions
-                .get(&payload.source_doc_id)
-                .and_then(|session| session.loaded_document().document.get_layer(core_id))
-                .map(|layer| (layer.width, layer.height, layer.to_row_major()))
-                .ok_or_else(|| "the source layer has no pixel store".to_string())?;
-            self.seed_layer(&target_doc_id, &new_id, pixels.0, pixels.1, pixels.2)?;
-        }
-        let transform = Transform2D {
-            x: position.0,
-            y: position.1,
-            ..source_layer.transform.clone()
+        let (target_doc_id, at) = match &target {
+            LayerDropTarget::Canvas { doc_id, at } => (doc_id.clone(), Some(*at)),
+            LayerDropTarget::Tab { doc_id } | LayerDropTarget::Panel { doc_id } => {
+                (doc_id.clone(), None)
+            }
+            LayerDropTarget::NewDocument => unreachable!("resolved above"),
         };
-        if let Err(error) = self.apply_doc_command(
-            &target_doc_id,
-            Command::AddLayerWithState {
+
+        if self.doc_layer_count(&target_doc_id)? + source_layers.len() > MAX_LAYERS {
+            return Err(if source_layers.len() == 1 {
+                format!("Target document reached max {MAX_LAYERS} layers")
+            } else {
+                format!(
+                    "Adding {} layers would exceed max {MAX_LAYERS} layers",
+                    source_layers.len()
+                )
+            });
+        }
+        let (doc_w, doc_h) = self.doc_size(&target_doc_id)?;
+        let transforms = cross_doc_transforms(&source_layers, doc_w, doc_h, at);
+
+        let mut raster_pixels: Vec<Option<super::selection::ClipboardImage>> =
+            Vec::with_capacity(source_layers.len());
+        for source_layer in &source_layers {
+            if matches!(source_layer.layer_type, LayerType::Raster) {
+                let image = self
+                    .sessions
+                    .get(&payload.source_doc_id)
+                    .and_then(|session| {
+                        session
+                            .loaded_document()
+                            .document
+                            .get_layer(&source_layer.id)
+                    })
+                    .map(|layer| super::selection::ClipboardImage {
+                        width: layer.width,
+                        height: layer.height,
+                        pixels: layer.to_row_major(),
+                    })
+                    .ok_or_else(|| "the source layer has no pixel store".to_string())?;
+                raster_pixels.push(Some(image));
+            } else {
+                raster_pixels.push(None);
+            }
+        }
+
+        let new_ids = self.next_unused_layer_ids(&target_doc_id, source_layers.len())?;
+        let mut seeded: Vec<String> = Vec::new();
+        let mut applied_count = 0usize;
+        for (offset, (((source_layer, pixels), transform), new_id)) in source_layers
+            .iter()
+            .zip(raster_pixels)
+            .zip(transforms)
+            .zip(new_ids.iter())
+            .enumerate()
+        {
+            if let Some(image) = pixels {
+                if let Err(error) = self.seed_layer(
+                    &target_doc_id,
+                    new_id,
+                    image.width,
+                    image.height,
+                    image.pixels,
+                ) {
+                    if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                        let doc = &mut session.loaded_document_mut().document;
+                        for _ in 0..applied_count {
+                            let _ = doc.apply_command((Command::Undo, None));
+                        }
+                    }
+                    self.remove_seeded_layers(&target_doc_id, &seeded);
+                    return Err(error);
+                }
+                if let Some(layer) = self
+                    .sessions
+                    .get(&target_doc_id)
+                    .and_then(|session| session.loaded_document().document.get_layer(new_id))
+                {
+                    layer.grid().prewarm_mips();
+                }
+                seeded.push(new_id.clone());
+            }
+
+            if let Some(error) = super::layers::injected_structural_failure() {
+                if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                    let doc = &mut session.loaded_document_mut().document;
+                    for _ in 0..applied_count {
+                        let _ = doc.apply_command((Command::Undo, None));
+                    }
+                }
+                self.remove_seeded_layers(&target_doc_id, &seeded);
+                return Err(error);
+            }
+
+            let is_background = source_layer.is_background == Some(true);
+            let (locked, lock_transparency, lock_position, lock_rotation) = if is_background {
+                (false, source_layer.lock_transparency, None, None)
+            } else {
+                (
+                    source_layer.locked,
+                    source_layer.lock_transparency,
+                    source_layer.lock_position,
+                    source_layer.lock_rotation,
+                )
+            };
+            let command = Command::AddLayerWithState {
                 id: new_id.clone(),
                 name: source_layer.name.clone(),
                 width: source_layer.width,
                 height: source_layer.height,
-                index: 0,
+                index: offset,
                 transform,
                 opacity: source_layer.opacity,
                 blend_mode: source_layer.blend_mode.clone(),
                 visible: source_layer.visible,
-                locked: source_layer.locked,
+                locked,
                 layer_type: Some(source_layer.layer_type.clone()),
                 shape_params: source_layer.shape_params.clone(),
                 text_data: source_layer.text_data.clone(),
-            },
-            cx,
-        ) {
-            if !error.command_applied()
-                && let Some(session) = self.sessions.get_mut(&target_doc_id)
-            {
-                session.loaded_document_mut().document.remove_layer(&new_id);
+                basic_adjustment: source_layer.basic_adjustment.clone(),
+                lock_transparency,
+                lock_position,
+                lock_rotation,
+            };
+            let applied = self
+                .sessions
+                .get_mut(&target_doc_id)
+                .ok_or_else(|| "the document is not open".to_string())?
+                .loaded_document_mut()
+                .document
+                .apply_command((command, None));
+            if let Err(error) = applied {
+                if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                    let doc = &mut session.loaded_document_mut().document;
+                    for _ in 0..applied_count {
+                        let _ = doc.apply_command((Command::Undo, None));
+                    }
+                }
+                self.remove_seeded_layers(&target_doc_id, &seeded);
+                return Err(error.to_string());
             }
-            return Err(error.into_message());
+            applied_count += 1;
         }
+        if applied_count >= 2
+            && let Some(session) = self.sessions.get_mut(&target_doc_id)
+        {
+            let label = format!("Copy {applied_count} layers");
+            session
+                .loaded_document_mut()
+                .document
+                .coalesce_native_entries(applied_count, &label);
+        }
+        self.sessions
+            .mark_history_dirty(&target_doc_id)
+            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+        let target_active = self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.doc_id == target_doc_id);
+        if target_active {
+            self.project_layers_with_selections(&new_ids, cx);
+            self.refresh_after_edit(cx)?;
+            self.project_history(cx);
+        } else {
+            self.project_tabs(cx);
+        }
+        cx.notify();
+
         if alt {
+            let moved_ids: Vec<String> =
+                source_layers.iter().map(|layer| layer.id.clone()).collect();
             self.apply_doc_command(
                 &payload.source_doc_id,
-                Command::DeleteLayer {
-                    id: core_id.to_string(),
-                },
+                Command::DeleteLayers { ids: moved_ids },
                 cx,
             )
             .map_err(ApplyFailure::into_message)?;
@@ -277,23 +427,39 @@ impl App {
         let same_document =
             active.is_none() || active.as_deref() == Some(payload.source_doc_id.as_str());
         if same_document {
-            let from_row = payload
-                .core_id
-                .as_ref()
-                .and_then(|core_id| {
-                    self.state
-                        .read(cx)
-                        .layers
-                        .iter()
-                        .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
-                        .map(|row| row.id)
-                })
-                .or(Some(payload.row_id));
+            if payload.core_ids.len() > 1 {
+                return;
+            }
+            let (from_row, blocked) = {
+                let state = self.state.read(cx);
+                let from_index = payload
+                    .primary_core_id()
+                    .and_then(|core_id| {
+                        state
+                            .layers
+                            .iter()
+                            .position(|row| row.core_id.as_deref() == Some(core_id))
+                    })
+                    .or_else(|| state.layers.iter().position(|row| row.id == payload.row_id));
+                let blocked = from_index.is_some_and(|index| {
+                    state
+                        .layer_flags
+                        .get(index)
+                        .is_some_and(|flags| flags.locked || flags.is_background)
+                });
+                let from_row = from_index
+                    .and_then(|index| state.layers.get(index).map(|row| row.id))
+                    .or(Some(payload.row_id));
+                (from_row, blocked)
+            };
+            if blocked {
+                return;
+            }
             if let Some(from_row) = from_row {
                 self.reorder_layer_with_position(from_row, to_row, position, cx);
             }
         } else if let Some(active) = active
-            && payload.core_id.is_some()
+            && !payload.core_ids.is_empty()
         {
             self.apply_layer_drag(payload, LayerDropTarget::Panel { doc_id: active }, alt, cx);
         }
@@ -438,15 +604,35 @@ impl App {
         Ok(())
     }
 
-    fn doc_layer(&self, doc_id: &str, core_id: &str) -> Option<PtzLayer> {
-        self.sessions
-            .get(doc_id)?
-            .loaded_document()
-            .content_snapshot()
+    fn doc_layers_in_stack_order(
+        &self,
+        doc_id: &str,
+        core_ids: &[String],
+    ) -> Result<Vec<PtzLayer>, String> {
+        let Some(session) = self.sessions.get(doc_id) else {
+            return Err("Source document was closed. Drop cancelled.".to_string());
+        };
+        let snapshot = session.loaded_document().content_snapshot();
+        let wanted: std::collections::HashSet<&str> = core_ids.iter().map(String::as_str).collect();
+        let resolved: Vec<PtzLayer> = snapshot
             .layers
             .iter()
-            .find(|layer| layer.id == core_id)
+            .filter(|layer| wanted.contains(layer.id.as_str()))
             .map(|layer| layer.as_ref().clone())
+            .collect();
+        if resolved.len() != wanted.len() {
+            return Err("Layer was deleted. Drop cancelled.".to_string());
+        }
+        Ok(resolved)
+    }
+
+    fn remove_seeded_layers(&mut self, doc_id: &str, seeded: &[String]) {
+        if let Some(session) = self.sessions.get_mut(doc_id) {
+            let doc = &mut session.loaded_document_mut().document;
+            for id in seeded {
+                doc.remove_layer(id);
+            }
+        }
     }
 
     pub(crate) fn doc_layer_count(&self, doc_id: &str) -> Result<usize, String> {
@@ -463,6 +649,72 @@ impl App {
             .map(|content| (content.width, content.height))
             .ok_or_else(|| "the document is not open".to_string())
     }
+}
+
+fn layers_union_aabb(layers: &[PtzLayer]) -> (f64, f64, f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for layer in layers {
+        let (frame_w, frame_h) = super::transform_geometry::layer_frame_size(layer);
+        let (x, y, w, h) =
+            super::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + w);
+        max_y = max_y.max(y + h);
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return (0.0, 0.0, 1.0, 1.0);
+    }
+    (
+        min_x,
+        min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    )
+}
+
+fn cross_doc_transforms(
+    layers: &[PtzLayer],
+    doc_w: f64,
+    doc_h: f64,
+    at: Option<(f64, f64)>,
+) -> Vec<Transform2D> {
+    if layers.len() == 1 {
+        let layer = &layers[0];
+        let position = match at {
+            Some(at) => (at.0 - layer.width / 2.0, at.1 - layer.height / 2.0),
+            None => (
+                ((doc_w - layer.width) / 2.0).max(0.0),
+                ((doc_h - layer.height) / 2.0).max(0.0),
+            ),
+        };
+        return vec![Transform2D {
+            x: position.0,
+            y: position.1,
+            ..layer.transform.clone()
+        }];
+    }
+    let (min_x, min_y, group_w, group_h) = layers_union_aabb(layers);
+    let (dst_x, dst_y) = match at {
+        Some(at) => (at.0 - group_w / 2.0, at.1 - group_h / 2.0),
+        None => (
+            ((doc_w - group_w) / 2.0).max(0.0),
+            ((doc_h - group_h) / 2.0).max(0.0),
+        ),
+    };
+    let dx = dst_x - min_x;
+    let dy = dst_y - min_y;
+    layers
+        .iter()
+        .map(|layer| Transform2D {
+            x: layer.transform.x + dx,
+            y: layer.transform.y + dy,
+            ..layer.transform.clone()
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -289,7 +289,7 @@ fn layer_drag_reorders_core_and_undo_restores(cx: &mut gpui_kit::TestAppContext)
             .expect("the fixture is the active document");
         let payload = crate::app::cross_doc::LayerDragPayload {
             source_doc_id: doc_id,
-            core_id: rows[1].core_id.clone(),
+            core_ids: rows[1].core_id.clone().into_iter().collect(),
             row_id: rows[1].id,
         };
         content.update(cx, |app, cx| {
