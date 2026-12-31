@@ -665,7 +665,6 @@ impl App {
                         self.passive_cross_doc_candidate_ids(x, y, contained_mapped.is_some(), cx);
                     if !candidate_ids.is_empty() {
                         self.arm_canvas_cross_doc_candidate(candidate_ids, screen);
-                        return;
                     }
                 }
                 // A miss starts the marquee; a Background-only page keeps its selection.
@@ -759,6 +758,12 @@ impl App {
             }
             return;
         }
+        if self.update_canvas_cross_doc_drag(event.position, bounds, event.modifiers.shift, cx) {
+            return;
+        }
+        if self.maybe_promote_canvas_cross_doc_drag(event.position, event.modifiers.shift, cx) {
+            return;
+        }
         if self.move_marquee.is_some() {
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
@@ -798,12 +803,6 @@ impl App {
             });
             self.refresh_brush_ring(Some(window), cx);
             cx.notify();
-            return;
-        }
-        if self.update_canvas_cross_doc_drag(event.position, bounds, event.modifiers.shift, cx) {
-            return;
-        }
-        if self.maybe_promote_canvas_cross_doc_drag(event.position, event.modifiers.shift, cx) {
             return;
         }
         if self.canvas_cross_doc_candidate.is_some() {

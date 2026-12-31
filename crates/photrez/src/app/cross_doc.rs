@@ -284,6 +284,7 @@ impl App {
             }
             let source_doc_id = candidate.source_doc_id.clone();
             let core_ids = candidate.core_ids.clone();
+            self.cancel_move_marquee(cx);
             return self.start_canvas_cross_doc_drag(
                 source_doc_id,
                 core_ids,
@@ -1085,21 +1086,6 @@ fn cross_doc_transforms(
     doc_h: f64,
     at: Option<(f64, f64)>,
 ) -> Vec<Transform2D> {
-    if layers.len() == 1 {
-        let layer = &layers[0];
-        let position = match at {
-            Some(at) => (at.0 - layer.width / 2.0, at.1 - layer.height / 2.0),
-            None => (
-                ((doc_w - layer.width) / 2.0).max(0.0),
-                ((doc_h - layer.height) / 2.0).max(0.0),
-            ),
-        };
-        return vec![Transform2D {
-            x: position.0,
-            y: position.1,
-            ..layer.transform.clone()
-        }];
-    }
     let (min_x, min_y, group_w, group_h) = layers_union_aabb(layers);
     let (dst_x, dst_y) = match at {
         Some(at) => (at.0 - group_w / 2.0, at.1 - group_h / 2.0),

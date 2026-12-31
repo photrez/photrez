@@ -883,13 +883,15 @@ fn mounted_scrolled_tab_strip_clips_offscreen_tabs_for_pointer_hit_test(
         let last_tab = window
             .find(format!("document-tab-{}", ids[ids.len() - 1]))
             .bounds();
-        if last_tab.origin.x >= strip.origin.x + strip.size.width {
-            assert_eq!(
-                app.update(cx, |app, cx| app.tab_at_point(last_tab.center(), cx)),
-                None,
-                "scrolled-out last tab outside strip viewport must not hit-test"
-            );
-        }
+        assert!(
+            last_tab.origin.x >= strip.origin.x + strip.size.width,
+            "ten extra tabs must overflow the visible tab strip"
+        );
+        assert_eq!(
+            app.update(cx, |app, cx| app.tab_at_point(last_tab.center(), cx)),
+            None,
+            "scrolled-out last tab outside strip viewport must not hit-test"
+        );
         window.scroll(
             format!("document-tab-{}", ids[0]),
             ScrollDelta::Pixels(point(px(-200.0), px(0.0))),
@@ -904,6 +906,284 @@ fn mounted_scrolled_tab_strip_clips_offscreen_tabs_for_pointer_hit_test(
             app.update(cx, |app, cx| app.tab_at_point(outside_right, cx)),
             None,
             "point past the right edge of the clipped tab strip never hit-tests a tab"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn selected_background_with_unlocked_layer_keeps_marquee_in_doc_and_copies_on_tab_drop(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.create_document(200, 200, cx).expect("doc a");
+        });
+        let doc_a = app
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("doc a id");
+        add_colored_raster_layer(
+            &app,
+            &doc_a,
+            TestRasterSpec {
+                id: "item",
+                name: "Item",
+                size: (40, 40),
+                pos: (120.0, 120.0),
+                rgba: [40, 140, 240, 255],
+                adjustment: None,
+                locks: (false, None, None, None),
+            },
+            cx,
+        );
+        app.update(cx, |app, cx| {
+            app.create_document(200, 200, cx).expect("doc b");
+            app.activate_document(&doc_a, cx).expect("focus a");
+        });
+        let doc_b = app
+            .read(cx)
+            .open_tab_ids_for_test()
+            .last()
+            .cloned()
+            .expect("doc b id");
+        set_tool(&app, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+
+        let rows = layer_rows(&app, cx).0;
+        let item_row = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("item"))
+            .expect("item row")
+            .id;
+        let bg_core_id = content(&app, cx, &doc_a)
+            .layers
+            .iter()
+            .find(|layer| layer.is_background == Some(true))
+            .expect("background layer")
+            .id
+            .clone();
+        let bg_row = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some(bg_core_id.as_str()))
+            .expect("bg row")
+            .id;
+        select_layer(&app, cx, bg_row);
+        window.render_frame(cx);
+
+        // Clicking empty canvas with Background selected still deselects when unlocked layers exist.
+        let (bounds, placement) = page(window, (200, 200));
+        let empty_bg = window_point(bounds, placement, (200, 200), 20.0, 20.0);
+        mouse_down(window, empty_bg, Modifiers::default(), cx);
+        mouse_up(window, empty_bg, Modifiers::default(), cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .is_empty(),
+            "click on empty Background canvas deselects when an unlocked layer is present"
+        );
+
+        // Marquee dragging from empty Background canvas still selects the unlocked layer.
+        select_layer(&app, cx, bg_row);
+        window.render_frame(cx);
+        let marquee_start = window_point(bounds, placement, (200, 200), 10.0, 10.0);
+        let marquee_end = window_point(bounds, placement, (200, 200), 180.0, 180.0);
+        mouse_down(window, marquee_start, Modifiers::default(), cx);
+        mouse_move(window, marquee_end, Modifiers::default(), cx);
+        mouse_up(window, marquee_end, Modifiers::default(), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).state_for_test().read(cx).selected_layers,
+            vec![item_row],
+            "marquee drag from empty Background canvas selects unlocked layers in the same doc"
+        );
+
+        // Dragging selected Background onto another document tab cancels marquee and copies it.
+        select_layer(&app, cx, bg_row);
+        window.render_frame(cx);
+        let history_a = doc_history_cursor(&app, cx, &doc_a);
+        let tab_b = window
+            .find(format!("document-tab-{doc_b}"))
+            .bounds()
+            .center();
+        mouse_down(window, empty_bg, Modifiers::default(), cx);
+        mouse_move(window, tab_b, Modifiers::default(), cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).has_canvas_cross_doc_drag());
+        assert!(
+            app.read(cx).move_marquee.is_none(),
+            "promoting a Background drag to cross-doc clears any started marquee"
+        );
+        mouse_up(window, tab_b, Modifiers::default(), cx);
+        window.render_frame(cx);
+
+        assert_eq!(doc_history_cursor(&app, cx, &doc_a), history_a);
+        assert_eq!(layer_count(&app, cx, &doc_b), 2);
+        let copied_bg = &content(&app, cx, &doc_b).layers[0];
+        assert_eq!(copied_bg.is_background, None);
+        assert!(!copied_bg.locked);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn scaled_single_layer_canvas_drop_aligns_visual_center_with_preview(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &directory);
+    let doc_b = cx
+        .update_window(window.into(), |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.create_document(200, 200, cx).expect("doc a");
+            });
+            let doc_a = app
+                .read(cx)
+                .active_document_id_for_test()
+                .expect("doc a id");
+            let pixels = [220u8, 60, 120, 255].repeat(40 * 30);
+            app.update(cx, |app, cx| {
+                app.seed_layer(&doc_a, "scaled", 40, 30, pixels)
+                    .expect("seed scaled layer");
+                app.apply_core_command(
+                    &doc_a,
+                    Command::AddLayerWithState {
+                        id: "scaled".to_string(),
+                        name: "Scaled".to_string(),
+                        width: 40.0,
+                        height: 30.0,
+                        index: 0,
+                        transform: Transform2D {
+                            x: 30.0,
+                            y: 40.0,
+                            scale_x: 2.0,
+                            scale_y: 1.5,
+                            rotation: 0.35,
+                            flip_h: false,
+                            flip_v: false,
+                        },
+                        opacity: 1.0,
+                        blend_mode: BlendMode::Normal,
+                        visible: true,
+                        locked: false,
+                        layer_type: Some(LayerType::Raster),
+                        shape_params: None,
+                        text_data: None,
+                        basic_adjustment: None,
+                        lock_transparency: None,
+                        lock_position: None,
+                        lock_rotation: None,
+                    },
+                    true,
+                    cx,
+                )
+                .expect("add scaled layer");
+                app.create_document(300, 300, cx).expect("doc b");
+                app.activate_document(&doc_a, cx).expect("focus a");
+            });
+            let doc_b = app
+                .read(cx)
+                .open_tab_ids_for_test()
+                .last()
+                .cloned()
+                .expect("doc b id");
+            set_tool(&app, cx, ToolId::Move, 1.0);
+            window.render_frame(cx);
+
+            let rows = layer_rows(&app, cx).0;
+            let scaled_row = rows
+                .iter()
+                .find(|row| row.core_id.as_deref() == Some("scaled"))
+                .expect("scaled row")
+                .id;
+            select_layer(&app, cx, scaled_row);
+            window.render_frame(cx);
+
+            let src_layer = content(&app, cx, &doc_a)
+                .layers
+                .into_iter()
+                .find(|layer| layer.id == "scaled")
+                .expect("scaled layer");
+            let (fw, fh) = crate::app::transform_geometry::layer_frame_size(&src_layer);
+            let (ax, ay, aw, ah) =
+                crate::app::transform_geometry::layer_aabb(&src_layer.transform, fw, fh);
+            let (bounds_a, placement_a) = page(window, (200, 200));
+            let start = window_point(
+                bounds_a,
+                placement_a,
+                (200, 200),
+                (ax + aw / 2.0) as f32,
+                (ay + ah / 2.0) as f32,
+            );
+            let tab_b = window
+                .find(format!("document-tab-{doc_b}"))
+                .bounds()
+                .center();
+
+            mouse_down(window, start, Modifiers::default(), cx);
+            mouse_move(window, tab_b, Modifiers::default(), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).has_canvas_cross_doc_drag());
+            doc_b
+        })
+        .expect("test window remains open");
+
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).active_document_id_for_test().as_deref(),
+            Some(doc_b.as_str())
+        );
+
+        let (bounds_b, placement_b) = page(window, (300, 300));
+        let target_doc = (180.0_f64, 140.0_f64);
+        let drop_screen = window_point(
+            bounds_b,
+            placement_b,
+            (300, 300),
+            target_doc.0 as f32,
+            target_doc.1 as f32,
+        );
+        mouse_move(window, drop_screen, Modifiers::default(), cx);
+        window.render_frame(cx);
+
+        let preview = app
+            .update(cx, |app, cx| app.cross_doc_drop_preview_for_test(cx))
+            .expect("drop preview visible over target canvas");
+        mouse_up(window, drop_screen, Modifiers::default(), cx);
+        window.render_frame(cx);
+
+        let copied = &content(&app, cx, &doc_b).layers[0];
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(copied);
+        let (x, y, w, h) =
+            crate::app::transform_geometry::layer_aabb(&copied.transform, frame_w, frame_h);
+        assert!(
+            (x - preview.0).abs() < 1.0 && (y - preview.1).abs() < 1.0,
+            "dropped AABB origin ({x}, {y}) matches preview ({}, {})",
+            preview.0,
+            preview.1
+        );
+        assert!(
+            (w - preview.2).abs() < 1.0 && (h - preview.3).abs() < 1.0,
+            "dropped AABB size ({w}, {h}) matches preview ({}, {})",
+            preview.2,
+            preview.3
+        );
+        assert!(
+            ((x + w / 2.0) - target_doc.0).abs() < 2.0
+                && ((y + h / 2.0) - target_doc.1).abs() < 2.0,
+            "dropped visual center ({}, {}) aligns with drop point {target_doc:?}",
+            x + w / 2.0,
+            y + h / 2.0
         );
     })
     .expect("test window remains open");
