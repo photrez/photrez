@@ -195,6 +195,12 @@ impl App {
                 if self.document_tabs.len() >= MAX_DOCUMENTS {
                     return Err("Workspace full: close a document first".to_string());
                 }
+                if 1 + source_layers.len() > MAX_LAYERS {
+                    return Err(format!(
+                        "Adding {} layers would exceed max {MAX_LAYERS} layers",
+                        source_layers.len()
+                    ));
+                }
                 let (width, height) = if source_layers.len() == 1 {
                     (
                         source_layers[0].width.max(1.0).round() as u32,
@@ -246,11 +252,11 @@ impl App {
         let (doc_w, doc_h) = self.doc_size(&target_doc_id)?;
         let transforms = cross_doc_transforms(&source_layers, doc_w, doc_h, at);
 
-        let mut raster_pixels: Vec<Option<(u32, u32, Vec<u8>)>> =
+        let mut raster_pixels: Vec<Option<super::selection::ClipboardImage>> =
             Vec::with_capacity(source_layers.len());
         for source_layer in &source_layers {
             if matches!(source_layer.layer_type, LayerType::Raster) {
-                let pixels = self
+                let image = self
                     .sessions
                     .get(&payload.source_doc_id)
                     .and_then(|session| {
@@ -259,9 +265,13 @@ impl App {
                             .document
                             .get_layer(&source_layer.id)
                     })
-                    .map(|layer| (layer.width, layer.height, layer.to_row_major()))
+                    .map(|layer| super::selection::ClipboardImage {
+                        width: layer.width,
+                        height: layer.height,
+                        pixels: layer.to_row_major(),
+                    })
                     .ok_or_else(|| "the source layer has no pixel store".to_string())?;
-                raster_pixels.push(Some(pixels));
+                raster_pixels.push(Some(image));
             } else {
                 raster_pixels.push(None);
             }
@@ -269,9 +279,28 @@ impl App {
 
         let new_ids = self.next_unused_layer_ids(&target_doc_id, source_layers.len())?;
         let mut seeded: Vec<String> = Vec::new();
-        for (pixels, new_id) in raster_pixels.into_iter().zip(new_ids.iter()) {
-            if let Some((width, height, bytes)) = pixels {
-                if let Err(error) = self.seed_layer(&target_doc_id, new_id, width, height, bytes) {
+        let mut applied_count = 0usize;
+        for (offset, (((source_layer, pixels), transform), new_id)) in source_layers
+            .iter()
+            .zip(raster_pixels)
+            .zip(transforms)
+            .zip(new_ids.iter())
+            .enumerate()
+        {
+            if let Some(image) = pixels {
+                if let Err(error) = self.seed_layer(
+                    &target_doc_id,
+                    new_id,
+                    image.width,
+                    image.height,
+                    image.pixels,
+                ) {
+                    if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                        let doc = &mut session.loaded_document_mut().document;
+                        for _ in 0..applied_count {
+                            let _ = doc.apply_command((Command::Undo, None));
+                        }
+                    }
                     self.remove_seeded_layers(&target_doc_id, &seeded);
                     return Err(error);
                 }
@@ -284,20 +313,18 @@ impl App {
                 }
                 seeded.push(new_id.clone());
             }
-        }
 
-        if let Some(error) = super::layers::injected_structural_failure() {
-            self.remove_seeded_layers(&target_doc_id, &seeded);
-            return Err(error);
-        }
+            if let Some(error) = super::layers::injected_structural_failure() {
+                if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                    let doc = &mut session.loaded_document_mut().document;
+                    for _ in 0..applied_count {
+                        let _ = doc.apply_command((Command::Undo, None));
+                    }
+                }
+                self.remove_seeded_layers(&target_doc_id, &seeded);
+                return Err(error);
+            }
 
-        let mut applied_count = 0usize;
-        for (offset, ((source_layer, transform), new_id)) in source_layers
-            .iter()
-            .zip(transforms)
-            .zip(new_ids.iter())
-            .enumerate()
-        {
             let is_background = source_layer.is_background == Some(true);
             let (locked, lock_transparency, lock_position, lock_rotation) = if is_background {
                 (false, source_layer.lock_transparency, None, None)
@@ -341,10 +368,8 @@ impl App {
                     for _ in 0..applied_count {
                         let _ = doc.apply_command((Command::Undo, None));
                     }
-                    for id in &seeded {
-                        doc.remove_layer(id);
-                    }
                 }
+                self.remove_seeded_layers(&target_doc_id, &seeded);
                 return Err(error.to_string());
             }
             applied_count += 1;

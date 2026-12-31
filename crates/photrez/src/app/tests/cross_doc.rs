@@ -1023,3 +1023,106 @@ fn background_and_locked_layers_drag_copy_cross_doc_but_refuse_same_doc_reorder_
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn multi_raster_cross_doc_drag_after_target_undo_preserves_every_pixel_store(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::LayerType;
+    use photrez_core::protocol::Command;
+
+    let dir = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &dir);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (source_doc, target_doc) = app.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("source doc");
+            let source_doc = app.active_document_id_for_test().expect("source id");
+            app.seed_layer(&source_doc, "d1", 4, 4, [90u8, 10, 20, 255].repeat(16))
+                .expect("seed d1");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "d1".to_string(),
+                    name: "D1".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add d1");
+            app.seed_layer(&source_doc, "d2", 4, 4, [10u8, 90, 20, 255].repeat(16))
+                .expect("seed d2");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "d2".to_string(),
+                    name: "D2".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(2.0),
+                    y: Some(2.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add d2");
+
+            app.create_document(32, 32, cx).expect("target doc");
+            let target_doc = app.active_document_id_for_test().expect("target id");
+            app.add_empty_layer(cx);
+            app.step_history(true, cx)
+                .expect("undo leaves a redo branch so the next edit prunes history");
+            (source_doc, target_doc)
+        });
+
+        app.update(cx, |app, cx| {
+            app.layer_drag_impl(
+                &LayerDragPayload {
+                    source_doc_id: source_doc.clone(),
+                    core_ids: vec!["d2".to_string(), "d1".to_string()],
+                    row_id: 1,
+                },
+                LayerDropTarget::Tab {
+                    doc_id: target_doc.clone(),
+                },
+                false,
+                cx,
+            )
+            .expect("multi-raster cross-doc drag succeeds after target undo");
+        });
+
+        let loaded = app
+            .read(cx)
+            .sessions
+            .get(&target_doc)
+            .expect("target session")
+            .loaded_document();
+        let snap = loaded.content_snapshot();
+        assert_eq!(snap.layers.len(), 3);
+        let first_pixels = loaded
+            .document
+            .get_layer(&snap.layers[0].id)
+            .expect("first dragged raster keeps pixel store")
+            .to_row_major();
+        let second_pixels = loaded
+            .document
+            .get_layer(&snap.layers[1].id)
+            .expect("second dragged raster keeps pixel store after redo GC")
+            .to_row_major();
+        assert_eq!(&first_pixels[0..4], &[10, 90, 20, 255]);
+        assert_eq!(&second_pixels[0..4], &[90, 10, 20, 255]);
+    })
+    .expect("test window remains open");
+}

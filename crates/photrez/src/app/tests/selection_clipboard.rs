@@ -1047,3 +1047,217 @@ fn layer_cut_without_selection_removes_unlocked_layer_and_refuses_background_or_
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn multi_raster_paste_after_target_undo_preserves_every_pixel_store(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::LayerType;
+    use photrez_core::protocol::Command;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(32, 32, cx).expect("source doc");
+        });
+        let source_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("source doc id");
+        content.update(cx, |app, cx| {
+            app.seed_layer(&source_doc, "r1", 4, 4, [11u8, 22, 33, 255].repeat(16))
+                .expect("seed r1");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "r1".to_string(),
+                    name: "R1".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add r1");
+            app.seed_layer(&source_doc, "r2", 4, 4, [44u8, 55, 66, 255].repeat(16))
+                .expect("seed r2");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "r2".to_string(),
+                    name: "R2".to_string(),
+                    width: 4.0,
+                    height: 4.0,
+                    index: 0,
+                    x: Some(2.0),
+                    y: Some(2.0),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add r2");
+            app.project_layers_with_selections(&["r2".to_string(), "r1".to_string()], cx);
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+
+            app.create_document(32, 32, cx).expect("target doc");
+            app.add_empty_layer(cx);
+            app.step_history(true, cx)
+                .expect("undo leaves a redo branch so the next edit prunes history");
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        let target_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("target doc id");
+        let loaded = content
+            .read(cx)
+            .sessions
+            .get(&target_doc)
+            .expect("target session")
+            .loaded_document();
+        let snap = loaded.content_snapshot();
+        assert_eq!(snap.layers.len(), 3);
+        let first_pixels = loaded
+            .document
+            .get_layer(&snap.layers[0].id)
+            .expect("first pasted raster keeps pixel store")
+            .to_row_major();
+        let second_pixels = loaded
+            .document
+            .get_layer(&snap.layers[1].id)
+            .expect("second pasted raster keeps pixel store after redo GC")
+            .to_row_major();
+        assert_eq!(&first_pixels[0..4], &[44, 55, 66, 255]);
+        assert_eq!(&second_pixels[0..4], &[11, 22, 33, 255]);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn layer_copy_captures_active_text_edit_draft_without_mutating_source(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::LayerType;
+    use photrez_core::document::layer_params::{
+        TextAlign, TextBoxMode, TextData, TextFontStyle, TextStroke,
+    };
+    use photrez_core::protocol::Command;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(120, 80, cx).expect("source doc");
+        });
+        let source_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("source doc id");
+        let committed_text = TextData {
+            content: "Initial".to_string(),
+            font_family: "Inter".to_string(),
+            font_size: 20.0,
+            font_weight: 400.0,
+            font_style: TextFontStyle::Normal,
+            underline: Some(false),
+            strikethrough: Some(false),
+            uppercase: Some(false),
+            color: "#ffffff".to_string(),
+            align: TextAlign::Left,
+            line_height: 1.2,
+            letter_spacing: 0.0,
+            box_mode: TextBoxMode::Point,
+            box_width: 0.0,
+            box_height: 0.0,
+            stroke: TextStroke::default(),
+        };
+        content.update(cx, |app, cx| {
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayer {
+                    id: "txt-draft".to_string(),
+                    name: "Initial".to_string(),
+                    width: 60.0,
+                    height: 24.0,
+                    index: 0,
+                    x: Some(10.0),
+                    y: Some(10.0),
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(committed_text.clone()),
+                },
+                true,
+                cx,
+            )
+            .expect("add text layer");
+            app.project_layers_with_selection(Some("txt-draft"), cx);
+            app.begin_text_edit_existing(
+                "txt-draft".to_string(),
+                10.0,
+                10.0,
+                committed_text.clone(),
+                cx,
+            );
+            app.state.update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.content = "Draft Live".to_string();
+                }
+            });
+        });
+        let source_cursor = history_cursor(&content, cx);
+        content.update(cx, |app, cx| {
+            app.copy_selected_layers_action(cx);
+        });
+        assert_eq!(
+            history_cursor(&content, cx),
+            source_cursor,
+            "copying an active text draft must not add source history"
+        );
+        let source_committed = content
+            .read(cx)
+            .sessions
+            .get(&source_doc)
+            .unwrap()
+            .loaded_document()
+            .content_snapshot()
+            .layers[0]
+            .text_data
+            .as_ref()
+            .map(|data| data.content.clone());
+        assert_eq!(source_committed.as_deref(), Some("Initial"));
+
+        content.update(cx, |app, cx| {
+            app.create_document(120, 80, cx).expect("target doc");
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        let target_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("target doc id");
+        let pasted_text = content
+            .read(cx)
+            .sessions
+            .get(&target_doc)
+            .unwrap()
+            .loaded_document()
+            .content_snapshot()
+            .layers[0]
+            .text_data
+            .as_ref()
+            .map(|data| data.content.clone());
+        assert_eq!(pasted_text.as_deref(), Some("Draft Live"));
+    })
+    .expect("test window remains open");
+}

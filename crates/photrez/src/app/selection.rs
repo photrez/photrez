@@ -42,7 +42,7 @@ pub(crate) struct CopiedLayer {
     pub basic_adjustment: Option<BasicAdjustment>,
     pub shape_params: Option<ShapeParams>,
     pub text_data: Option<TextData>,
-    pub pixels: Option<(u32, u32, Vec<u8>)>,
+    pub pixels: Option<ClipboardImage>,
 }
 
 #[derive(Clone, Debug)]
@@ -1222,6 +1222,14 @@ impl App {
         if selected_ids.is_empty() {
             return Err(crate::i18n::t("adjustments.noLayerSelected"));
         }
+        let active_text_draft = self.state.read(cx).text_edit.as_ref().and_then(|session| {
+            if session.content.trim().is_empty() {
+                return None;
+            }
+            let mut data = session.data.clone();
+            data.content = session.content.clone();
+            Some((session.layer_id.clone(), data, session.preview))
+        });
         let (doc_id, loaded) = self.active_loaded()?;
         let _ = doc_id;
         let content = loaded.content_snapshot();
@@ -1236,16 +1244,47 @@ impl App {
                     .document
                     .get_layer(&layer.id)
                     .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
-                Some((canonical.width, canonical.height, canonical.to_row_major()))
+                Some(ClipboardImage {
+                    width: canonical.width,
+                    height: canonical.height,
+                    pixels: canonical.to_row_major(),
+                })
             } else {
                 None
             };
+            let (width, height, frame_size, text_data) =
+                if matches!(layer.layer_type, LayerType::Text)
+                    && let Some((_, draft_data, preview)) = active_text_draft
+                        .as_ref()
+                        .filter(|(draft_id, _, _)| draft_id == &layer.id)
+                {
+                    let (w, h) = if draft_data.box_mode
+                        == photrez_core::document::layer_params::TextBoxMode::Area
+                    {
+                        (
+                            draft_data.box_width.max(1.0),
+                            draft_data.box_height.max(1.0),
+                        )
+                    } else if preview.0 > 0 && preview.1 > 0 {
+                        (f64::from(preview.0), f64::from(preview.1))
+                    } else {
+                        (layer.width, layer.height)
+                    };
+                    (w, h, (w, h), Some(draft_data.clone()))
+                } else {
+                    (
+                        layer.width,
+                        layer.height,
+                        layer_frame_size(layer),
+                        layer.text_data.clone(),
+                    )
+                };
             copied.push(CopiedLayer {
                 name: layer.name.clone(),
                 layer_type: layer.layer_type.clone(),
-                width: layer.width,
-                height: layer.height,
-                frame_size: layer_frame_size(layer),
+                width,
+                height,
+                frame_size,
                 transform: layer.transform.clone(),
                 opacity: layer.opacity,
                 blend_mode: layer.blend_mode.clone(),
@@ -1257,7 +1296,7 @@ impl App {
                 lock_rotation: layer.lock_rotation,
                 basic_adjustment: layer.basic_adjustment.clone(),
                 shape_params: layer.shape_params.clone(),
-                text_data: layer.text_data.clone(),
+                text_data,
                 pixels,
             });
         }
@@ -1427,14 +1466,19 @@ impl App {
         let insert_index = self.insert_index_above_active(&doc_id, cx);
         let new_ids = self.next_unused_layer_ids(&doc_id, layers.len())?;
         let mut seeded: Vec<String> = Vec::new();
-        for (copied, new_id) in layers.iter().zip(new_ids.iter()) {
-            if let Some((width, height, pixels)) = copied.pixels.as_ref() {
+        let mut applied_count = 0usize;
+        for (offset, (copied, new_id)) in layers.into_iter().zip(new_ids.iter()).enumerate() {
+            if let Some(image) = copied.pixels {
                 if let Err(error) =
-                    self.seed_layer(&doc_id, new_id, *width, *height, pixels.clone())
+                    self.seed_layer(&doc_id, new_id, image.width, image.height, image.pixels)
                 {
                     if let Some(session) = self.sessions.get_mut(&doc_id) {
+                        let doc = &mut session.loaded_document_mut().document;
+                        for _ in 0..applied_count {
+                            let _ = doc.apply_command((Command::Undo, None));
+                        }
                         for id in &seeded {
-                            session.loaded_document_mut().document.remove_layer(id);
+                            doc.remove_layer(id);
                         }
                     }
                     return Err(error);
@@ -1448,9 +1492,6 @@ impl App {
                 }
                 seeded.push(new_id.clone());
             }
-        }
-        let mut applied_count = 0usize;
-        for (offset, (copied, new_id)) in layers.into_iter().zip(new_ids.iter()).enumerate() {
             let transform = transform_for_paste(&copied.transform, copied.frame_size, doc_w, doc_h);
             let (locked, lock_transparency, lock_position, lock_rotation) = if copied.is_background
             {
