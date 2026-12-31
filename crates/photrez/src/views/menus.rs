@@ -56,15 +56,21 @@ fn positioned(x: f32, id: &'static str, menu: Div) -> impl IntoElement {
         .top(px(MENU_TOP))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ClipboardAvailability {
+    pub has_selection: bool,
+    pub has_copyable_selection: bool,
+    pub can_copy: bool,
+    pub can_cut: bool,
+    pub has_clipboard: bool,
+}
+
 /// Render the active popup and close it on outside click.
 /// Keyboard navigation and focus rings remain unsupported.
-#[allow(clippy::too_many_arguments)]
 pub fn render_open(
     state: &Entity<AppState>,
     menu: MenuId,
-    has_selection: bool,
-    has_copyable_selection: bool,
-    has_clipboard: bool,
+    clipboard: ClipboardAvailability,
     can_undo: bool,
     can_redo: bool,
     cx: &gpui_kit::Context<crate::app::App>,
@@ -77,15 +83,7 @@ pub fn render_open(
         MenuId::Edit => (
             X_EDIT,
             "menu-edit-popup",
-            edit_menu(
-                state,
-                has_selection,
-                has_copyable_selection,
-                has_clipboard,
-                can_undo,
-                can_redo,
-                cx,
-            ),
+            edit_menu(state, clipboard, can_undo, can_redo, cx),
         ),
         MenuId::Image => (X_IMAGE, "menu-image-popup", image_menu(state, cx)),
         MenuId::Layer => (X_LAYER, "menu-layer-popup", layer_menu(state, cx)),
@@ -376,9 +374,7 @@ fn menu_row_click(
 
 fn edit_menu(
     state: &Entity<AppState>,
-    has_selection: bool,
-    has_copyable_selection: bool,
-    has_clipboard: bool,
+    clipboard: ClipboardAvailability,
     can_undo: bool,
     can_redo: bool,
     cx: &Context<crate::app::App>,
@@ -423,7 +419,7 @@ fn edit_menu(
             &t("menus.items.cut"),
             Some("Ctrl+X"),
             "menu-edit-cut",
-            has_copyable_selection,
+            clipboard.can_cut,
             cx,
             |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
         ),
@@ -432,7 +428,7 @@ fn edit_menu(
             &t("menus.items.copy"),
             Some("Ctrl+C"),
             "menu-edit-copy",
-            has_copyable_selection,
+            clipboard.can_copy,
             cx,
             |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
         ),
@@ -441,7 +437,7 @@ fn edit_menu(
             &t("menus.items.paste"),
             Some("Ctrl+V"),
             "menu-edit-paste",
-            has_clipboard,
+            clipboard.has_clipboard,
             cx,
             |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
         ),
@@ -460,7 +456,7 @@ fn edit_menu(
             &t("menus.items.deselect"),
             Some("Ctrl+D"),
             "menu-edit-deselect",
-            has_selection,
+            clipboard.has_selection,
             cx,
             |app, cx| app.deselect_action(&DeselectAction, cx),
         ),
@@ -888,8 +884,8 @@ fn dialog_row(
 }
 
 pub(crate) const CANVAS_MENU_H: f32 = 308.0;
-pub(crate) const LAYER_MENU_SINGLE_H: f32 = 401.0;
-pub(crate) const LAYER_MENU_MULTI_H: f32 = 345.0;
+pub(crate) const LAYER_MENU_SINGLE_H: f32 = 457.0;
+pub(crate) const LAYER_MENU_MULTI_H: f32 = 401.0;
 
 /// Shift the popup left or up when it would cross a window edge.
 pub(crate) fn clamp_popup(x: f32, y: f32, w: f32, h: f32, vw: f32, vh: f32) -> (f32, f32) {
@@ -909,9 +905,7 @@ pub(crate) fn clamp_popup(x: f32, y: f32, w: f32, h: f32, vw: f32, vh: f32) -> (
 pub fn render_context(
     state: &Entity<AppState>,
     position: (f32, f32),
-    has_selection: bool,
-    has_copyable_selection: bool,
-    has_clipboard: bool,
+    clipboard: ClipboardAvailability,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     use crate::app::{ActualSizeAction, FitToScreenAction, ZoomToSelectionAction};
@@ -926,7 +920,7 @@ pub fn render_context(
             &t("menus.items.cut"),
             Some("Ctrl+X"),
             "ctx-cut",
-            has_copyable_selection,
+            clipboard.can_cut,
             cx,
             |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
         ),
@@ -935,7 +929,7 @@ pub fn render_context(
             &t("menus.items.copy"),
             Some("Ctrl+C"),
             "ctx-copy",
-            has_copyable_selection,
+            clipboard.can_copy,
             cx,
             |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
         ),
@@ -944,7 +938,7 @@ pub fn render_context(
             &t("menus.items.paste"),
             Some("Ctrl+V"),
             "ctx-paste",
-            has_clipboard,
+            clipboard.has_clipboard,
             cx,
             |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
         ),
@@ -962,7 +956,7 @@ pub fn render_context(
             &t("menus.items.deselect"),
             Some("Ctrl+D"),
             "ctx-deselect",
-            has_selection,
+            clipboard.has_selection,
             cx,
             |app, cx| app.deselect_action(&DeselectAction, cx),
         ),
@@ -996,7 +990,7 @@ pub fn render_context(
             &t("menus.items.zoomToSelection"),
             Some("Ctrl+Alt+0"),
             "ctx-zoom-selection",
-            has_selection,
+            clipboard.has_selection,
             cx,
             |app, cx| app.zoom_to_selection_action(&ZoomToSelectionAction, cx),
         ),
@@ -1029,8 +1023,11 @@ pub fn render_layer_context(
     state: &Entity<AppState>,
     position: (f32, f32),
     core_id: String,
+    has_clipboard: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    use crate::app::PasteSelectionAction;
+
     let (layers, flags, selected) = {
         let s = state.read(cx);
         (
@@ -1089,6 +1086,24 @@ pub fn render_layer_context(
                 let result = app.duplicate_selected_layer(cx);
                 app.report_layer_op_for_view(result, cx);
             },
+        ));
+        rows.push(command_row_enabled(
+            state,
+            &t("menus.items.copy"),
+            Some("Ctrl+C"),
+            "ctx-layer-copy",
+            !selected.is_empty(),
+            cx,
+            |app, cx| app.copy_selected_layers_action(cx),
+        ));
+        rows.push(command_row_enabled(
+            state,
+            &t("menus.items.paste"),
+            Some("Ctrl+V"),
+            "ctx-layer-paste",
+            has_clipboard,
+            cx,
+            |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
         ));
         if !multi {
             let rename_id = core_id.clone();

@@ -3,6 +3,12 @@
 
 use super::*;
 
+enum SelectionOverride<'a> {
+    Preserve,
+    Single(&'a str),
+    Multiple(&'a [String]),
+}
+
 impl App {
     /// Project the loaded core layers onto the shell's layer rows.
     ///
@@ -10,12 +16,12 @@ impl App {
     /// core layer id so a reprojection after a command does not move the user
     /// to another layer.
     pub(crate) fn project_layers(&mut self, cx: &mut Context<Self>) {
-        self.project_layers_inner(None, true, cx);
+        self.project_layers_inner(SelectionOverride::Preserve, true, cx);
     }
 
     /// Reproject selection and row state without rebuilding layer thumbnails.
     pub(crate) fn project_layers_selection_only(&mut self, cx: &mut Context<Self>) {
-        self.project_layers_inner(None, false, cx);
+        self.project_layers_inner(SelectionOverride::Preserve, false, cx);
     }
 
     /// Project the layers and force `selected` as the selected core layer.
@@ -26,12 +32,30 @@ impl App {
         selected: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.project_layers_inner(selected, true, cx);
+        let mode = match selected {
+            Some(id) => SelectionOverride::Single(id),
+            None => SelectionOverride::Preserve,
+        };
+        self.project_layers_inner(mode, true, cx);
+    }
+
+    /// Project the layers and select every core id in `selected_ids`.
+    pub(crate) fn project_layers_with_selections(
+        &mut self,
+        selected_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let mode = if selected_ids.is_empty() {
+            SelectionOverride::Preserve
+        } else {
+            SelectionOverride::Multiple(selected_ids)
+        };
+        self.project_layers_inner(mode, true, cx);
     }
 
     fn project_layers_inner(
         &mut self,
-        selected: Option<&str>,
+        selection_override: SelectionOverride<'_>,
         refresh_thumbs: bool,
         cx: &mut Context<Self>,
     ) {
@@ -63,13 +87,14 @@ impl App {
             })
             .unwrap_or_default();
         self.state.update(cx, |state, _| {
-            let preserve_empty_selection = selected.is_none()
-                && state.selected_layers.is_empty()
-                && state.layers.iter().any(|row| {
-                    row.core_id
-                        .as_ref()
-                        .is_some_and(|core_id| layers.iter().any(|layer| layer.id == *core_id))
-                });
+            let preserve_empty_selection =
+                matches!(selection_override, SelectionOverride::Preserve)
+                    && state.selected_layers.is_empty()
+                    && state.layers.iter().any(|row| {
+                        row.core_id
+                            .as_ref()
+                            .is_some_and(|core_id| layers.iter().any(|layer| layer.id == *core_id))
+                    });
             // Keep the order the selection was built in (keyboard extend
             // appends rows in visit order); layer row order is not the same
             // thing and must not reorder the selection.
@@ -79,13 +104,15 @@ impl App {
                 .filter_map(|id| state.layers.iter().find(|row| row.id == *id))
                 .filter_map(|row| row.core_id.clone())
                 .collect();
-            let selected_core = selected.map(str::to_string).or_else(|| {
-                state
+            let selected_core = match selection_override {
+                SelectionOverride::Single(id) => Some(id.to_string()),
+                SelectionOverride::Multiple(ids) => ids.first().cloned(),
+                SelectionOverride::Preserve => state
                     .layers
                     .iter()
                     .find(|row| row.id == state.selected_layer)
-                    .and_then(|row| row.core_id.clone())
-            });
+                    .and_then(|row| row.core_id.clone()),
+            };
             state.layers = layers
                 .iter()
                 .enumerate()
@@ -122,10 +149,9 @@ impl App {
                 })
                 .or_else(|| state.layers.first().map(|row| row.id))
                 .unwrap_or(0);
-            let mut mapped: Vec<u64> = if selected.is_some() {
-                Vec::new()
-            } else {
-                previous_selected
+            let mut mapped: Vec<u64> = match selection_override {
+                SelectionOverride::Single(_) => Vec::new(),
+                SelectionOverride::Multiple(ids) => ids
                     .iter()
                     .filter_map(|core_id| {
                         state
@@ -134,7 +160,17 @@ impl App {
                             .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
                             .map(|row| row.id)
                     })
-                    .collect()
+                    .collect(),
+                SelectionOverride::Preserve => previous_selected
+                    .iter()
+                    .filter_map(|core_id| {
+                        state
+                            .layers
+                            .iter()
+                            .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
+                            .map(|row| row.id)
+                    })
+                    .collect(),
             };
             if !preserve_empty_selection && !mapped.contains(&state.selected_layer) {
                 mapped.push(state.selected_layer);

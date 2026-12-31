@@ -108,6 +108,10 @@ pub enum Command {
         layer_type: Option<LayerType>,
         shape_params: Option<ShapeParams>,
         text_data: Option<TextData>,
+        basic_adjustment: Option<BasicAdjustment>,
+        lock_transparency: Option<bool>,
+        lock_position: Option<bool>,
+        lock_rotation: Option<bool>,
     },
     DeleteLayer {
         id: String,

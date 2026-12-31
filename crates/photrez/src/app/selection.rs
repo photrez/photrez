@@ -4,13 +4,15 @@
 
 use gpui_kit::{AppContext, Context};
 use photrez_core::document::content::{
-    LayerType, PtzLayer, SelectionShape, SelectionState, Transform2D,
+    BasicAdjustment, BlendMode, LayerType, PtzLayer, SelectionShape, SelectionState, ShapeParams,
+    TextData, Transform2D,
 };
 use photrez_core::protocol::Command;
 
 use super::App;
 use super::transform_geometry::{
-    document_to_layer_local, layer_local_to_document, rotated_rect_corners,
+    document_to_layer_local, layer_aabb, layer_frame_size, layer_local_to_document,
+    rotated_rect_corners,
 };
 
 #[derive(Clone, Debug)]
@@ -18,6 +20,35 @@ pub(crate) struct ClipboardImage {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// Snapshot of one layer copied into the in-app clipboard with owned pixels to avoid cross-doc StateNode aliasing.
+#[derive(Clone, Debug)]
+pub(crate) struct CopiedLayer {
+    pub name: String,
+    pub layer_type: LayerType,
+    pub width: f64,
+    pub height: f64,
+    pub frame_size: (f64, f64),
+    pub transform: Transform2D,
+    pub opacity: f64,
+    pub blend_mode: BlendMode,
+    pub visible: bool,
+    pub locked: bool,
+    pub is_background: bool,
+    pub lock_transparency: Option<bool>,
+    pub lock_position: Option<bool>,
+    pub lock_rotation: Option<bool>,
+    pub basic_adjustment: Option<BasicAdjustment>,
+    pub shape_params: Option<ShapeParams>,
+    pub text_data: Option<TextData>,
+    pub pixels: Option<(u32, u32, Vec<u8>)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum AppClipboard {
+    SelectionPixels(ClipboardImage),
+    Layers(Vec<CopiedLayer>),
 }
 
 struct SelectionTarget<'a> {
@@ -224,15 +255,49 @@ impl App {
         self.selected_core_ids(cx).len() > 1 || self.active_layer_has_bitmap(cx)
     }
 
+    /// Copy is enabled for a copyable pixel selection or any selected layer when no selection exists.
+    pub(crate) fn copy_enabled(&self, cx: &Context<Self>) -> bool {
+        if self.pixel_selection_present() {
+            self.copy_cut_enabled(cx)
+        } else {
+            !self.selected_core_ids(cx).is_empty()
+        }
+    }
+
+    /// Cut is enabled for a copyable pixel selection or at least one deletable selected layer.
+    pub(crate) fn cut_enabled(&self, cx: &Context<Self>) -> bool {
+        if self.pixel_selection_present() {
+            self.copy_cut_enabled(cx)
+        } else {
+            self.cuttable_selected_layer_ids(cx)
+                .is_ok_and(|ids| !ids.is_empty())
+        }
+    }
+
     pub(crate) fn copy_selection_action(
         &mut self,
         _: &CopySelectionAction,
         cx: &mut Context<Self>,
     ) {
-        if !self.copy_cut_enabled(cx) {
+        let result = if self.pixel_selection_present() {
+            if !self.copy_cut_enabled(cx) {
+                return;
+            }
+            self.copy_selection(cx)
+        } else {
+            if !self.copy_enabled(cx) {
+                return;
+            }
+            self.copy_selected_layers(cx)
+        };
+        self.run_selection_action(result, cx);
+    }
+
+    pub(crate) fn copy_selected_layers_action(&mut self, cx: &mut Context<Self>) {
+        if self.selected_core_ids(cx).is_empty() {
             return;
         }
-        let result = self.copy_selection(cx);
+        let result = self.copy_selected_layers(cx);
         self.run_selection_action(result, cx);
     }
 
@@ -240,10 +305,17 @@ impl App {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return;
         }
-        if !self.copy_cut_enabled(cx) {
-            return;
-        }
-        let result = self.cut_selection(cx);
+        let result = if self.pixel_selection_present() {
+            if !self.copy_cut_enabled(cx) {
+                return;
+            }
+            self.cut_selection(cx)
+        } else {
+            if self.selected_core_ids(cx).is_empty() {
+                return;
+            }
+            self.cut_selected_layers(cx)
+        };
         self.run_selection_action(result, cx);
     }
 
@@ -572,11 +644,11 @@ impl App {
         } else {
             trim_transparent(crop_w, crop_h, &crop)
         };
-        self.clipboard = Some(ClipboardImage {
+        self.clipboard = Some(AppClipboard::SelectionPixels(ClipboardImage {
             width: clip_w,
             height: clip_h,
             pixels,
-        });
+        }));
         Ok(())
     }
 
@@ -703,11 +775,11 @@ impl App {
         } else {
             trim_transparent(crop_w, crop_h, &crop)
         };
-        self.clipboard = Some(ClipboardImage {
+        self.clipboard = Some(AppClipboard::SelectionPixels(ClipboardImage {
             width: clip_w,
             height: clip_h,
             pixels,
-        });
+        }));
         Ok(())
     }
 
@@ -1144,10 +1216,131 @@ impl App {
         Ok(())
     }
 
+    /// Copy all selected layers in stack order into the in-app clipboard without mutating the document.
+    pub(crate) fn copy_selected_layers(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let selected_ids = self.selected_core_ids(cx);
+        if selected_ids.is_empty() {
+            return Err(crate::i18n::t("adjustments.noLayerSelected"));
+        }
+        let (doc_id, loaded) = self.active_loaded()?;
+        let _ = doc_id;
+        let content = loaded.content_snapshot();
+        let mut copied = Vec::with_capacity(selected_ids.len());
+        for layer in content
+            .layers
+            .iter()
+            .filter(|layer| selected_ids.contains(&layer.id))
+        {
+            let pixels = if matches!(layer.layer_type, LayerType::Raster) {
+                let canonical = loaded
+                    .document
+                    .get_layer(&layer.id)
+                    .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
+                Some((canonical.width, canonical.height, canonical.to_row_major()))
+            } else {
+                None
+            };
+            copied.push(CopiedLayer {
+                name: layer.name.clone(),
+                layer_type: layer.layer_type.clone(),
+                width: layer.width,
+                height: layer.height,
+                frame_size: layer_frame_size(layer),
+                transform: layer.transform.clone(),
+                opacity: layer.opacity,
+                blend_mode: layer.blend_mode.clone(),
+                visible: layer.visible,
+                locked: layer.locked,
+                is_background: layer.is_background == Some(true),
+                lock_transparency: layer.lock_transparency,
+                lock_position: layer.lock_position,
+                lock_rotation: layer.lock_rotation,
+                basic_adjustment: layer.basic_adjustment.clone(),
+                shape_params: layer.shape_params.clone(),
+                text_data: layer.text_data.clone(),
+                pixels,
+            });
+        }
+        if copied.is_empty() {
+            return Err("no selected layers to copy".to_string());
+        }
+        self.clipboard = Some(AppClipboard::Layers(copied));
+        Ok(())
+    }
+
+    /// Return deletable (unlocked, non-Background) selected layer ids if at least one layer remains.
+    pub(crate) fn cuttable_selected_layer_ids(
+        &self,
+        cx: &Context<Self>,
+    ) -> Result<Vec<String>, String> {
+        let selected_ids = self.selected_core_ids(cx);
+        if selected_ids.is_empty() {
+            return Err(crate::i18n::t("adjustments.noLayerSelected"));
+        }
+        let (_, loaded) = self.active_loaded()?;
+        let content = loaded.content_snapshot();
+        let total_layers = content.layers.len();
+        let mut deletable = Vec::new();
+        let mut background_count = 0usize;
+        let mut locked_count = 0usize;
+        for layer in content
+            .layers
+            .iter()
+            .filter(|layer| selected_ids.contains(&layer.id))
+        {
+            if layer.is_background == Some(true) {
+                background_count += 1;
+                continue;
+            }
+            if layer.locked {
+                locked_count += 1;
+                continue;
+            }
+            deletable.push(layer.id.clone());
+        }
+        if deletable.is_empty() {
+            if background_count > 0 && locked_count == 0 {
+                return Err(crate::i18n::t("layers.cannotDeleteBackground"));
+            }
+            return Err("cannot cut locked layers".to_string());
+        }
+        if total_layers <= 1 || deletable.len() >= total_layers {
+            return Err("cannot cut the last remaining layer".to_string());
+        }
+        Ok(deletable)
+    }
+
+    /// Copy selected layers to the clipboard and remove the deletable ones in one undo step.
+    pub(crate) fn cut_selected_layers(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let deletable = self.cuttable_selected_layer_ids(cx)?;
+        self.copy_selected_layers(cx)?;
+        let doc_id = self.active_doc_id()?;
+        self.apply_core_command(&doc_id, Command::DeleteLayers { ids: deletable }, true, cx)?;
+        if let Some(session) = self.sessions.get_mut(&doc_id) {
+            session
+                .loaded_document_mut()
+                .document
+                .set_history_label("Cut");
+        }
+        self.project_history(cx);
+        Ok(())
+    }
+
     pub(crate) fn paste_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(clip) = self.clipboard.clone() else {
             return Err("the clipboard is empty".to_string());
         };
+        match clip {
+            AppClipboard::SelectionPixels(clip) => self.paste_selection_pixels(clip, cx),
+            AppClipboard::Layers(layers) => self.paste_layers(layers, cx),
+        }
+    }
+
+    fn paste_selection_pixels(
+        &mut self,
+        clip: ClipboardImage,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let doc_id = self.active_doc_id()?;
         let (doc_w, doc_h) = self.active_document_size()?;
         let (origin_x, origin_y) = self
@@ -1215,6 +1408,118 @@ impl App {
         Ok(())
     }
 
+    pub(crate) fn paste_layers(
+        &mut self,
+        layers: Vec<CopiedLayer>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if layers.is_empty() {
+            return Err("the clipboard is empty".to_string());
+        }
+        let doc_id = self.active_doc_id()?;
+        let (doc_w, doc_h) = self.active_document_size()?;
+        if self.doc_layer_count(&doc_id)? + layers.len() > super::cross_doc::MAX_LAYERS {
+            return Err(format!(
+                "Target document reached max {} layers",
+                super::cross_doc::MAX_LAYERS
+            ));
+        }
+        let insert_index = self.insert_index_above_active(&doc_id, cx);
+        let new_ids = self.next_unused_layer_ids(&doc_id, layers.len())?;
+        let mut seeded: Vec<String> = Vec::new();
+        for (copied, new_id) in layers.iter().zip(new_ids.iter()) {
+            if let Some((width, height, pixels)) = copied.pixels.as_ref() {
+                if let Err(error) =
+                    self.seed_layer(&doc_id, new_id, *width, *height, pixels.clone())
+                {
+                    if let Some(session) = self.sessions.get_mut(&doc_id) {
+                        for id in &seeded {
+                            session.loaded_document_mut().document.remove_layer(id);
+                        }
+                    }
+                    return Err(error);
+                }
+                if let Some(layer) = self
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| session.loaded_document().document.get_layer(new_id))
+                {
+                    layer.grid().prewarm_mips();
+                }
+                seeded.push(new_id.clone());
+            }
+        }
+        let mut applied_count = 0usize;
+        for (offset, (copied, new_id)) in layers.into_iter().zip(new_ids.iter()).enumerate() {
+            let transform = transform_for_paste(&copied.transform, copied.frame_size, doc_w, doc_h);
+            let (locked, lock_transparency, lock_position, lock_rotation) = if copied.is_background
+            {
+                (false, copied.lock_transparency, None, None)
+            } else {
+                (
+                    copied.locked,
+                    copied.lock_transparency,
+                    copied.lock_position,
+                    copied.lock_rotation,
+                )
+            };
+            let command = Command::AddLayerWithState {
+                id: new_id.clone(),
+                name: copied.name,
+                width: copied.width,
+                height: copied.height,
+                index: insert_index + offset,
+                transform,
+                opacity: copied.opacity,
+                blend_mode: copied.blend_mode,
+                visible: copied.visible,
+                locked,
+                layer_type: Some(copied.layer_type),
+                shape_params: copied.shape_params,
+                text_data: copied.text_data,
+                basic_adjustment: copied.basic_adjustment,
+                lock_transparency,
+                lock_position,
+                lock_rotation,
+            };
+            let applied = self
+                .sessions
+                .get_mut(&doc_id)
+                .ok_or_else(|| "active session is missing".to_string())?
+                .loaded_document_mut()
+                .document
+                .apply_command((command, None));
+            if let Err(error) = applied {
+                if let Some(session) = self.sessions.get_mut(&doc_id) {
+                    let doc = &mut session.loaded_document_mut().document;
+                    for _ in 0..applied_count {
+                        let _ = doc.apply_command((Command::Undo, None));
+                    }
+                    for id in &seeded {
+                        doc.remove_layer(id);
+                    }
+                }
+                return Err(error.to_string());
+            }
+            applied_count += 1;
+        }
+        if let Some(session) = self.sessions.get_mut(&doc_id) {
+            let doc = &mut session.loaded_document_mut().document;
+            if applied_count >= 2 {
+                doc.coalesce_native_entries(applied_count, "Paste");
+            } else {
+                doc.set_history_label("Paste");
+            }
+        }
+        self.sessions
+            .mark_history_dirty(&doc_id)
+            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+        self.project_layers_with_selections(&new_ids, cx);
+        self.refresh_after_edit(cx)?;
+        self.project_history(cx);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn set_core_selection_for_test(
         &mut self,
@@ -1267,9 +1572,42 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn clipboard_for_test(&self) -> Option<(u32, u32, Vec<u8>)> {
-        self.clipboard
-            .as_ref()
-            .map(|clip| (clip.width, clip.height, clip.pixels.clone()))
+        match self.clipboard.as_ref()? {
+            AppClipboard::SelectionPixels(clip) => {
+                Some((clip.width, clip.height, clip.pixels.clone()))
+            }
+            AppClipboard::Layers(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layer_clipboard_for_test(&self) -> Option<&[CopiedLayer]> {
+        match self.clipboard.as_ref()? {
+            AppClipboard::Layers(layers) => Some(layers.as_slice()),
+            AppClipboard::SelectionPixels(_) => None,
+        }
+    }
+}
+
+/// Keep the original transform when its bounding box intersects the canvas; otherwise center it.
+fn transform_for_paste(
+    transform: &Transform2D,
+    frame_size: (f64, f64),
+    doc_w: f64,
+    doc_h: f64,
+) -> Transform2D {
+    let (aabb_x, aabb_y, aabb_w, aabb_h) = layer_aabb(transform, frame_size.0, frame_size.1);
+    let intersects =
+        aabb_x + aabb_w > 0.0 && aabb_x < doc_w && aabb_y + aabb_h > 0.0 && aabb_y < doc_h;
+    if intersects {
+        return transform.clone();
+    }
+    let dx = doc_w / 2.0 - (aabb_x + aabb_w / 2.0);
+    let dy = doc_h / 2.0 - (aabb_y + aabb_h / 2.0);
+    Transform2D {
+        x: transform.x + dx,
+        y: transform.y + dy,
+        ..transform.clone()
     }
 }
 

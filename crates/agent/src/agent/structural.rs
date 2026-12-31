@@ -623,6 +623,10 @@ impl Agent {
                 layer_type: Some(LayerType::Raster),
                 shape_params: None,
                 text_data: None,
+                basic_adjustment: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",
@@ -746,6 +750,10 @@ impl Agent {
                 layer_type: Some(LayerType::Raster),
                 shape_params: None,
                 text_data: None,
+                basic_adjustment: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",
@@ -1128,6 +1136,10 @@ impl Agent {
                 layer_type: Some(LayerType::Text),
                 shape_params: None,
                 text_data: Some(text_data),
+                basic_adjustment: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",
@@ -1332,6 +1344,10 @@ impl Agent {
                 layer_type: Some(LayerType::Shape),
                 shape_params: Some(shape_params),
                 text_data: None,
+                basic_adjustment: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
             }))
             .map_err(|error| OperationError {
                 code: "internal",

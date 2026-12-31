@@ -458,8 +458,8 @@ pub struct App {
     pending_close: Option<CloseIntent>,
     /// In-flight canvas gesture state (brush chain; later tools join here).
     input: crate::input_policy::InputState,
-    /// App-local pixel clipboard (the in-memory selection buffer).
-    clipboard: Option<selection::ClipboardImage>,
+    /// App-local clipboard holding either copied selection pixels or full layer snapshots.
+    clipboard: Option<selection::AppClipboard>,
     /// Brush tip keyed by size/hardness/colour; see `BrushTipCache`.
     brush_tips: crate::input_policy::BrushTipCache,
     /// Per-stroke pointer smoothing (`PaintSmoother`).
@@ -1406,9 +1406,13 @@ impl Render for App {
         // Compose the GPU viewport before the canvas borrow below; a refusal
         // leaves the CPU paint list in charge.
         let gpu_present = self.gpu_viewport_present(window, cx);
-        let has_pixel_selection = self.pixel_selection_present();
-        let has_copyable_selection = self.copy_cut_enabled(cx);
-        let has_selection_clipboard = self.selection_clipboard_present();
+        let clipboard = crate::views::menus::ClipboardAvailability {
+            has_selection: self.pixel_selection_present(),
+            has_copyable_selection: self.copy_cut_enabled(cx),
+            can_copy: self.copy_enabled(cx),
+            can_cut: self.cut_enabled(cx),
+            has_clipboard: self.selection_clipboard_present(),
+        };
         let can_undo = self.can_undo_document(cx);
         let can_redo = self.can_redo_document(cx);
         let committed_selection = self.committed_selection();
@@ -1473,9 +1477,7 @@ impl Render for App {
                 active_cursor,
             },
             Rc::clone(&self.color_picker_capture),
-            has_pixel_selection,
-            has_copyable_selection,
-            has_selection_clipboard,
+            clipboard,
             can_undo,
             can_redo,
             committed_selection,

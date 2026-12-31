@@ -635,6 +635,10 @@ fn rotated_crop_uses_actual_frame_for_edited_point_text_and_shape() {
         layer_type: Some(LayerType::Shape),
         shape_params: Some(initial_shape.clone()),
         text_data: None,
+        basic_adjustment: None,
+        lock_transparency: None,
+        lock_position: None,
+        lock_rotation: None,
     }))
     .expect("add shape");
 
@@ -715,6 +719,10 @@ fn rotated_crop_uses_actual_frame_for_edited_point_text_and_shape() {
         layer_type: Some(LayerType::Text),
         shape_params: None,
         text_data: Some(initial_text.clone()),
+        basic_adjustment: None,
+        lock_transparency: None,
+        lock_position: None,
+        lock_rotation: None,
     }))
     .expect("add point text");
 

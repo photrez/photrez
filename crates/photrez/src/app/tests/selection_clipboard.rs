@@ -481,3 +481,569 @@ fn multi_layer_marquee_delete_cut_copy_and_single_undo_redo(cx: &mut gpui_kit::T
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn cross_document_layer_copy_paste_preserves_raster_text_shape_background_and_multi_layer(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use photrez_core::document::content::{
+        BasicAdjustment, BlendMode, LayerType, ShapeFill, ShapeFillKind, ShapeKind, ShapeParams,
+        ShapeStroke, TextAlign, TextBoxMode, TextData, TextFontStyle, TextStroke, Transform2D,
+    };
+    use photrez_core::protocol::{Command, LockKind};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("source doc");
+        });
+        let source_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("source doc id");
+
+        let shape_params = ShapeParams {
+            kind: ShapeKind::Rect,
+            width: 30.0,
+            height: 20.0,
+            fill: ShapeFill {
+                kind: ShapeFillKind::Solid,
+                color: "#11aa44".to_string(),
+                gradient: None,
+            },
+            stroke: ShapeStroke {
+                enabled: false,
+                color: "#000000".to_string(),
+                width: 1.0,
+            },
+            radius: 4.0,
+            arrow_head: false,
+        };
+        let text_data = TextData {
+            content: "Hello Copy".to_string(),
+            font_family: "Inter".to_string(),
+            font_size: 24.0,
+            font_weight: 600.0,
+            font_style: TextFontStyle::Normal,
+            underline: Some(false),
+            strikethrough: Some(false),
+            uppercase: Some(false),
+            color: "#ffaa00".to_string(),
+            align: TextAlign::Left,
+            line_height: 1.2,
+            letter_spacing: 0.0,
+            box_mode: TextBoxMode::Point,
+            box_width: 0.0,
+            box_height: 0.0,
+            stroke: TextStroke::default(),
+        };
+
+        let (raster_id, shape_id, text_id, bg_id) = content.update(cx, |app, cx| {
+            let bg_id = app.active_core_layer_ids_for_test()[0].clone();
+            let raster_id = "src-raster".to_string();
+            let mut red = Vec::with_capacity(8 * 6 * 4);
+            for _ in 0..(8 * 6) {
+                red.extend_from_slice(&[220, 40, 20, 255]);
+            }
+            app.seed_layer(&source_doc, &raster_id, 8, 6, red)
+                .expect("seed raster");
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayerWithState {
+                    id: raster_id.clone(),
+                    name: "Styled Raster".to_string(),
+                    width: 8.0,
+                    height: 6.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 12.0,
+                        y: 18.0,
+                        scale_x: 1.5,
+                        scale_y: 1.25,
+                        rotation: 10.0,
+                        flip_h: true,
+                        flip_v: false,
+                    },
+                    opacity: 0.65,
+                    blend_mode: BlendMode::Multiply,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                    basic_adjustment: Some(BasicAdjustment {
+                        brightness: 25.0,
+                        contrast: -15.0,
+                        saturation: 40.0,
+                    }),
+                    lock_transparency: Some(true),
+                    lock_position: Some(true),
+                    lock_rotation: Some(false),
+                },
+                true,
+                cx,
+            )
+            .expect("add raster");
+
+            let shape_id = "src-shape".to_string();
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayerWithState {
+                    id: shape_id.clone(),
+                    name: "Green Box".to_string(),
+                    width: 30.0,
+                    height: 20.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 5.0,
+                        y: 6.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 0.9,
+                    blend_mode: BlendMode::Screen,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(shape_params.clone()),
+                    text_data: None,
+                    basic_adjustment: None,
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add shape");
+
+            let text_id = "src-text".to_string();
+            app.apply_core_command(
+                &source_doc,
+                Command::AddLayerWithState {
+                    id: text_id.clone(),
+                    name: "Headline".to_string(),
+                    width: 80.0,
+                    height: 30.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 10.0,
+                        y: 20.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(text_data.clone()),
+                    basic_adjustment: None,
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add text");
+            app.project_layers(cx);
+            (raster_id, shape_id, text_id, bg_id)
+        });
+
+        let source_cursor_before = history_cursor(&content, cx);
+        let source_layers_before = content
+            .read(cx)
+            .sessions
+            .get(&source_doc)
+            .unwrap()
+            .loaded_document()
+            .content_snapshot()
+            .to_ptz_content()
+            .layers;
+
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("target doc");
+        });
+        let target_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("target doc id");
+
+        // 1. Single Raster copy -> paste across docs preserves pixels, adjustment, locks, blend, opacity, transform.
+        content.update(cx, |app, cx| {
+            app.activate_document(&source_doc, cx).unwrap();
+            app.project_layers_with_selection(Some(&raster_id), cx);
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+        });
+        assert_eq!(
+            history_cursor(&content, cx),
+            source_cursor_before,
+            "layer copy must not mutate source history"
+        );
+        content.update(cx, |app, cx| {
+            app.activate_document(&target_doc, cx).unwrap();
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        {
+            let target = content
+                .read(cx)
+                .sessions
+                .get(&target_doc)
+                .unwrap()
+                .loaded_document();
+            let pasted = target.content_snapshot().layers[0].as_ref().clone();
+            assert_eq!(pasted.name, "Styled Raster");
+            assert_eq!(pasted.blend_mode, BlendMode::Multiply);
+            assert_eq!(pasted.opacity, 0.65);
+            assert_eq!(pasted.transform.x, 12.0);
+            assert_eq!(pasted.transform.y, 18.0);
+            assert_eq!(pasted.transform.rotation, 10.0);
+            assert!(pasted.transform.flip_h);
+            assert_eq!(
+                pasted.basic_adjustment,
+                Some(BasicAdjustment {
+                    brightness: 25.0,
+                    contrast: -15.0,
+                    saturation: 40.0,
+                })
+            );
+            assert_eq!(pasted.has_adjustments, Some(true));
+            assert_eq!(pasted.lock_transparency, Some(true));
+            assert_eq!(pasted.lock_position, Some(true));
+            assert_eq!(pasted.lock_rotation, Some(false));
+            let px = target.document.get_layer(&pasted.id).unwrap();
+            assert_eq!(px.pixel_at(0, 0), [220, 40, 20, 255]);
+        }
+
+        // 2. Background layer pastes as normal unlocked layer (no is_background or Background locks).
+        content.update(cx, |app, cx| {
+            app.activate_document(&source_doc, cx).unwrap();
+            app.project_layers_with_selection(Some(&bg_id), cx);
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+            app.activate_document(&target_doc, cx).unwrap();
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        {
+            let pasted_bg_id = content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .paint_target_core_id
+                .clone()
+                .expect("pasted Background is selected");
+            let target = content
+                .read(cx)
+                .sessions
+                .get(&target_doc)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            let pasted_bg = target
+                .layers
+                .iter()
+                .find(|layer| layer.id == pasted_bg_id)
+                .expect("pasted Background exists");
+            assert_eq!(pasted_bg.name, "Background");
+            assert_eq!(pasted_bg.is_background, None);
+            assert!(!pasted_bg.locked);
+            assert_eq!(pasted_bg.lock_position, None);
+            assert_eq!(pasted_bg.lock_rotation, None);
+        }
+
+        // 3. Multi-layer copy (Text + Shape + Raster) preserves stack order, parametric params, 1 atomic undo/redo.
+        content.update(cx, |app, cx| {
+            app.activate_document(&source_doc, cx).unwrap();
+            app.project_layers_with_selections(
+                &[text_id.clone(), shape_id.clone(), raster_id.clone()],
+                cx,
+            );
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+            app.activate_document(&target_doc, cx).unwrap();
+            let top_target_id = app.active_core_layer_ids_for_test()[0].clone();
+            app.project_layers_with_selection(Some(&top_target_id), cx);
+        });
+        let target_layers_before = content.read(cx).active_core_layer_count_for_test().unwrap();
+        let target_cursor_before = history_cursor(&content, cx);
+        content.update(cx, |app, cx| {
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        assert_eq!(
+            history_cursor(&content, cx),
+            target_cursor_before + 1,
+            "multi-layer paste commits in 1 atomic undo entry"
+        );
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            target_layers_before + 3
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .len(),
+            3,
+            "all 3 newly pasted layers are selected"
+        );
+        let pasted_text_id = {
+            let target = content
+                .read(cx)
+                .sessions
+                .get(&target_doc)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot();
+            assert_eq!(target.layers[0].layer_type, LayerType::Text);
+            assert_eq!(target.layers[0].text_data.as_ref(), Some(&text_data));
+            assert_eq!(target.layers[1].layer_type, LayerType::Shape);
+            assert_eq!(target.layers[1].shape_params.as_ref(), Some(&shape_params));
+            assert_eq!(target.layers[2].layer_type, LayerType::Raster);
+            target.layers[0].id.clone()
+        };
+
+        // Text layer remains parametric and re-editable in the target document.
+        content.update(cx, |app, cx| {
+            let mut updated = text_data.clone();
+            updated.content = "Edited After Paste".to_string();
+            app.apply_core_command(
+                &target_doc,
+                Command::SetLayerParams {
+                    id: pasted_text_id.clone(),
+                    shape_params: None,
+                    text_data: Some(updated),
+                    name: None,
+                },
+                true,
+                cx,
+            )
+            .expect("pasted text layer stays re-editable");
+            app.step_history(true, cx).expect("undo text edit");
+            app.step_history(true, cx)
+                .expect("single undo removes all 3 pasted layers");
+        });
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            target_layers_before,
+            "single undo removes every layer from multi-layer paste"
+        );
+        content.update(cx, |app, cx| {
+            app.step_history(false, cx)
+                .expect("single redo restores all 3 pasted layers");
+        });
+        assert_eq!(
+            content.read(cx).active_core_layer_count_for_test().unwrap(),
+            target_layers_before + 3,
+            "single redo restores every layer from multi-layer paste"
+        );
+
+        // Source document stays completely untouched.
+        let source_layers_after = content
+            .read(cx)
+            .sessions
+            .get(&source_doc)
+            .unwrap()
+            .loaded_document()
+            .content_snapshot()
+            .to_ptz_content()
+            .layers;
+        assert_eq!(source_layers_after, source_layers_before);
+
+        // Locked non-Background layer copy preserves its lock.
+        content.update(cx, |app, cx| {
+            app.activate_document(&source_doc, cx).unwrap();
+            app.apply_core_command(
+                &source_doc,
+                Command::SetLocked {
+                    id: raster_id.clone(),
+                    kind: LockKind::Base,
+                    locked: true,
+                },
+                true,
+                cx,
+            )
+            .unwrap();
+            app.project_layers_with_selection(Some(&raster_id), cx);
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+            app.activate_document(&target_doc, cx).unwrap();
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        assert!(
+            content
+                .read(cx)
+                .sessions
+                .get(&target_doc)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot()
+                .layers[0]
+                .locked,
+            "copying a locked non-Background layer preserves its lock"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn out_of_bounds_layer_paste_recenters_into_smaller_canvas(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_core::document::content::{BlendMode, LayerType, Transform2D};
+    use photrez_core::protocol::Command;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(1000, 1000, cx).expect("large doc");
+        });
+        let large_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("large doc id");
+        content.update(cx, |app, cx| {
+            app.seed_layer(&large_doc, "far-layer", 40, 20, vec![255; 40 * 20 * 4])
+                .expect("seed far layer");
+            app.apply_core_command(
+                &large_doc,
+                Command::AddLayerWithState {
+                    id: "far-layer".to_string(),
+                    name: "Far".to_string(),
+                    width: 40.0,
+                    height: 20.0,
+                    index: 0,
+                    transform: Transform2D {
+                        x: 800.0,
+                        y: 700.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                    basic_adjustment: None,
+                    lock_transparency: None,
+                    lock_position: None,
+                    lock_rotation: None,
+                },
+                true,
+                cx,
+            )
+            .expect("add far layer");
+            app.project_layers_with_selection(Some("far-layer"), cx);
+            app.copy_selection_action(&crate::app::CopySelectionAction, cx);
+            app.create_document(100, 80, cx).expect("small doc");
+            app.paste_selection_action(&crate::app::PasteSelectionAction, cx);
+        });
+        let small_doc = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("small doc id");
+        let pasted = content
+            .read(cx)
+            .sessions
+            .get(&small_doc)
+            .unwrap()
+            .loaded_document()
+            .content_snapshot()
+            .layers[0]
+            .as_ref()
+            .clone();
+        assert_eq!(pasted.transform.x, 30.0, "(100 - 40) / 2");
+        assert_eq!(pasted.transform.y, 30.0, "(80 - 20) / 2");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn layer_cut_without_selection_removes_unlocked_layer_and_refuses_background_or_locked(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("blank doc");
+        });
+        let doc_id = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("doc id");
+
+        // Sole Background layer: cut_enabled is false, cut_selected_layers refuses cleanly.
+        assert!(!content.update(cx, |app, cx| app.cut_enabled(cx)));
+        let bg_refusal = content.update(cx, |app, cx| app.cut_selected_layers(cx));
+        assert!(bg_refusal.is_err(), "sole Background must refuse cut");
+        assert!(content.read(cx).layer_clipboard_for_test().is_none());
+        assert_eq!(content.read(cx).active_core_layer_count_for_test(), Some(1));
+
+        // Add an unlocked layer, lock it -> cut refuses cleanly.
+        content.update(cx, |app, cx| {
+            app.add_empty_layer(cx);
+        });
+        let top_id = content.read(cx).active_core_layer_ids_for_test()[0].clone();
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(top_id.clone(), cx);
+        });
+        assert!(!content.update(cx, |app, cx| app.cut_enabled(cx)));
+        let locked_refusal = content.update(cx, |app, cx| app.cut_selected_layers(cx));
+        assert!(locked_refusal.is_err(), "locked layer must refuse cut");
+        assert_eq!(content.read(cx).active_core_layer_count_for_test(), Some(2));
+
+        // Unlock -> cut copies & deletes in 1 atomic undo step; undo restores it.
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(top_id.clone(), cx);
+        });
+        assert!(content.update(cx, |app, cx| app.cut_enabled(cx)));
+        let cursor_before = history_cursor(&content, cx);
+        content.update(cx, |app, cx| {
+            app.cut_selection_action(&crate::app::CutSelectionAction, cx);
+        });
+        assert_eq!(history_cursor(&content, cx), cursor_before + 1);
+        assert_eq!(content.read(cx).active_core_layer_count_for_test(), Some(1));
+        assert_eq!(
+            content
+                .read(cx)
+                .layer_clipboard_for_test()
+                .map(|layers| layers.len()),
+            Some(1)
+        );
+        let (labels, _) = history_rows(&content, cx);
+        assert_eq!(labels.last().map(String::as_str), Some("Cut"));
+
+        content.update(cx, |app, cx| {
+            app.step_history(true, cx).expect("undo cut");
+        });
+        assert_eq!(
+            content
+                .read(cx)
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .content_snapshot()
+                .layers
+                .len(),
+            2,
+            "undo restores the cut layer"
+        );
+    })
+    .expect("test window remains open");
+}
