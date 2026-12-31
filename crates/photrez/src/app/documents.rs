@@ -20,6 +20,12 @@ pub(crate) struct NextDocumentTab;
 #[action(namespace = photrez, no_json)]
 pub(crate) struct PreviousDocumentTab;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentSwitchMode {
+    Standard,
+    KeepCrossDocDrag,
+}
+
 impl App {
     /// Cycle the open tabs; the ends wrap.
     fn cycle_document_tab(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -105,6 +111,15 @@ impl App {
         doc_id: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.activate_document_with_mode(doc_id, DocumentSwitchMode::Standard, cx)
+    }
+
+    pub(crate) fn activate_document_with_mode(
+        &mut self,
+        doc_id: &str,
+        mode: DocumentSwitchMode,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if self
             .active_document
             .as_ref()
@@ -132,6 +147,10 @@ impl App {
         } else {
             self.composite_for(doc_id)?
         };
+        let preserved_drag = match mode {
+            DocumentSwitchMode::KeepCrossDocDrag => self.canvas_cross_doc_drag.take(),
+            DocumentSwitchMode::Standard => None,
+        };
         self.clear_navigator_preview();
         self.cancel_zoom_animation();
         self.cancel_canvas_gesture(cx);
@@ -140,7 +159,12 @@ impl App {
         self.cancel_color_picker_for_document_change(cx);
         if self.state.read(cx).text_edit.is_some() {
             // A refused commit keeps the draft open; do not switch away from it.
-            self.commit_text_edit(cx)?;
+            if let Err(error) = self.commit_text_edit(cx) {
+                if preserved_drag.is_some() {
+                    self.clear_layer_drag_and_hover(cx);
+                }
+                return Err(error);
+            }
         }
         self.cancel_color_picker_for_document_change(cx);
         let camera = self.tab_cameras.remove(doc_id).flatten();
@@ -174,6 +198,12 @@ impl App {
             state.status_error = None;
         });
         self.reset_transient_for_active_document(cx);
+        if let Some(mut drag) = preserved_drag {
+            drag.switched_to_target = true;
+            drag.hover_doc_point = None;
+            self.canvas_cross_doc_drag = Some(drag);
+            self.apply_canvas_cursor(None, cx);
+        }
         self.project_layers(cx);
         self.project_history(cx);
         self.project_tabs(cx);
@@ -275,6 +305,17 @@ impl App {
         };
         if self.sessions.get(doc_id).is_none() {
             return false;
+        }
+        if self
+            .canvas_cross_doc_drag
+            .as_ref()
+            .is_some_and(|drag| drag.source_doc_id == doc_id)
+            || self
+                .canvas_cross_doc_candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.source_doc_id == doc_id)
+        {
+            self.cancel_canvas_cross_doc_drag(cx);
         }
         if self
             .active_document

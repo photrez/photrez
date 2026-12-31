@@ -9,6 +9,8 @@ use crate::app::cross_doc::{InsertPosition, LayerDragPayload, LayerDropTarget};
 use gpui_kit::test::TestWindowExt;
 use photrez_core::document::content::{PtzDocumentContent, PtzLayer};
 
+mod canvas_drag;
+
 const FIXTURE_DOC: &str = "bounded-raster-doc";
 const FIXTURE_PNG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

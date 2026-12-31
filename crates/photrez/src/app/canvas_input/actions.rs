@@ -17,6 +17,10 @@ impl App {
         _: &CancelCanvasGesture,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_canvas_cross_doc_drag(cx) {
+            self.apply_canvas_cursor(None, cx);
+            return;
+        }
         // Any layer drag in flight ends here, and so does its hover timer.
         self.clear_layer_drag_and_hover(cx);
         let (

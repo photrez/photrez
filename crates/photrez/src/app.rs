@@ -299,6 +299,10 @@ pub struct App {
     crop_drag: Option<crop::CropDrag>,
     /// The live Move-tool empty-canvas layer marquee.
     move_marquee: Option<layer_marquee::MoveMarquee>,
+    /// Armed copy-only candidate for dragging a locked or Background layer across tabs.
+    canvas_cross_doc_candidate: Option<cross_doc::CanvasCrossDocCandidate>,
+    /// Active Move-tool canvas-to-tab-to-canvas cross-document copy drag.
+    canvas_cross_doc_drag: Option<cross_doc::CanvasCrossDocDrag>,
     /// The live Move-tool transform drag.
     transform_drag: Option<transform_move::TransformDrag>,
     /// The live Selection-tool rotation of the committed selection.
@@ -1300,6 +1304,12 @@ impl Render for App {
         // on the frame a dialog disappears it still names the pre-dialog element.
         let dialog_id = self.state.read(cx).active_dialog;
         let dialog_open = dialog_id.is_some();
+        if (dialog_open || self.state.read(cx).loading.is_some())
+            && (self.canvas_cross_doc_drag.is_some() || self.canvas_cross_doc_candidate.is_some())
+        {
+            self.cancel_canvas_cross_doc_drag(cx);
+            self.release_canvas_pointer(window);
+        }
         if dialog_open
             || self.state.read(cx).loading.is_some()
             || self.state.read(cx).color_picker.is_none()

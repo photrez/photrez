@@ -719,6 +719,8 @@ impl App {
             dropped_position: None,
             crop_drag: None,
             move_marquee: None,
+            canvas_cross_doc_candidate: None,
+            canvas_cross_doc_drag: None,
             transform_drag: None,
             selection_rotation_drag: None,
             selection_resize_drag: None,

@@ -54,6 +54,22 @@ const EXPORT_ICON: f32 = 14.0;
 /// Resolves to `"Export…"` in the English catalogue.
 const EXPORT_LABEL_KEY: &str = "menus.items.export";
 
+/// Return the visible tab covering `position`, clipped to the scrollable tab-strip viewport.
+pub(crate) fn tab_at_point(
+    position: Point<gpui_kit::Pixels>,
+    strip_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    tab_bounds: &[(String, gpui_kit::Bounds<gpui_kit::Pixels>)],
+) -> Option<String> {
+    let strip = strip_bounds?;
+    if !strip.contains(&position) {
+        return None;
+    }
+    tab_bounds
+        .iter()
+        .find(|(_, bounds)| bounds.contains(&position))
+        .map(|(doc_id, _)| doc_id.clone())
+}
+
 /// Baseline tab: x=52, y=46, 89.86×37px; the strip fills the 781px editor column.
 /// The strip is #141414, the active tab #171717, and borders #333333.
 pub fn render(
@@ -63,6 +79,10 @@ pub fn render(
     window: &gpui_kit::Window,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    let (strip_bounds, tab_bounds) = {
+        let s = state.read(cx);
+        (s.bounds.tab_strip.clone(), s.bounds.document_tabs.clone())
+    };
     let mut strip = h_flex()
         .h(px(BAR_H))
         .flex_shrink_0()
@@ -75,7 +95,10 @@ pub fn render(
         // Inter is required for the measured 89.86px "Baseline" tab width.
         .font_family(ui::FONT_UI)
         // The scroll goes after the clip wrapper, which would override it.
-        .child(ui::clip(tab_list(state, tabs, active_id, cx)).overflow_x_scroll());
+        .child(crate::views::option_bar::SelectPanelSurface::new(
+            ui::clip(tab_list(state, tabs, active_id, tab_bounds, cx)).overflow_x_scroll(),
+            strip_bounds,
+        ));
     if tabs.len() >= OVERFLOW_AT {
         strip = strip.child(overflow_button(state, tabs, active_id, cx));
     }
@@ -149,9 +172,18 @@ fn tab_list(
     state: &gpui_kit::Entity<crate::state::AppState>,
     tabs: &[crate::state::TabRow],
     active_id: Option<&str>,
+    tab_bounds: crate::state::TabBoundsCell,
     cx: &Context<crate::app::App>,
 ) -> gpui_kit::Stateful<Div> {
+    let doc_ids: Vec<String> = tabs.iter().map(|row| row.doc_id.clone()).collect();
     h_flex()
+        .on_children_prepainted(move |children, _, _| {
+            let mut entries = tab_bounds.borrow_mut();
+            entries.clear();
+            for (doc_id, bounds) in doc_ids.iter().zip(children.iter()) {
+                entries.push((doc_id.clone(), *bounds));
+            }
+        })
         .id("document-tab-list")
         .self_stretch()
         .items_stretch()
@@ -535,5 +567,57 @@ impl Render for TabDragGhost {
             .text_size(px(TAB_TEXT))
             .text_color(color::TEXT)
             .child(self.name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_at_point;
+    use gpui_kit::{Bounds, point, px, size};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn tab_at_point_clips_scrolled_out_tabs_to_strip_viewport() {
+        let strip = Some(rect(52.0, 46.0, 200.0, 38.0));
+        let tabs = vec![
+            ("scrolled-left".to_string(), rect(-40.0, 46.0, 80.0, 38.0)),
+            ("visible-a".to_string(), rect(52.0, 46.0, 100.0, 38.0)),
+            ("partial-b".to_string(), rect(152.0, 46.0, 150.0, 38.0)),
+            ("scrolled-right".to_string(), rect(302.0, 46.0, 100.0, 38.0)),
+        ];
+
+        assert_eq!(
+            tab_at_point(point(px(10.0), px(60.0)), strip, &tabs),
+            None,
+            "scrolled-out tab to the left of the strip must not hit-test"
+        );
+        assert_eq!(
+            tab_at_point(point(px(340.0), px(60.0)), strip, &tabs),
+            None,
+            "scrolled-out tab to the right of the strip must not hit-test"
+        );
+        assert_eq!(
+            tab_at_point(point(px(100.0), px(60.0)), strip, &tabs).as_deref(),
+            Some("visible-a"),
+            "fully visible tab inside the strip hits"
+        );
+        assert_eq!(
+            tab_at_point(point(px(200.0), px(60.0)), strip, &tabs).as_deref(),
+            Some("partial-b"),
+            "visible portion of a partially clipped tab hits"
+        );
+        assert_eq!(
+            tab_at_point(point(px(260.0), px(60.0)), strip, &tabs),
+            None,
+            "clipped portion of a partially visible tab outside strip bounds must not hit"
+        );
+        assert_eq!(
+            tab_at_point(point(px(100.0), px(60.0)), None, &tabs),
+            None,
+            "missing strip bounds never hit"
+        );
     }
 }

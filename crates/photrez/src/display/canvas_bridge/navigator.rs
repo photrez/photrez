@@ -331,6 +331,8 @@ pub(crate) struct CanvasOverlay {
     pub shape_preview: Option<ShapePreview>,
     /// Live Area Text drag box `(x, y, width, height)` in document space.
     pub text_box_preview: Option<(f64, f64, f64, f64)>,
+    /// Live cross-document drop footprint `(x, y, width, height)` in target document space.
+    pub cross_doc_drop_preview: Option<(f64, f64, f64, f64)>,
 }
 
 /// What the cached Shape drag preview was built from.
