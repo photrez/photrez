@@ -1051,6 +1051,13 @@ fn canvas_element_inner(
                     window.paint_quad(fill(rect, color::ACCENT.opacity(0.15)));
                     window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
                 }
+                if let Some(preview) = overlay.cross_doc_drop_preview
+                    && let Some(rect) =
+                        doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, preview)
+                {
+                    window.paint_quad(fill(rect, color::ACCENT.opacity(0.1)));
+                    window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
+                }
                 if let Some(frame) = overlay.transform {
                     let mut path = PathBuilder::stroke(px(if overlay.transform_controls {
                         1.5

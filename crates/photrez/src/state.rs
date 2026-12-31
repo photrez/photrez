@@ -346,6 +346,9 @@ pub struct NewDocPreset {
 
 /// A laid-out element rectangle, shared so pointer math reads one cell.
 pub type BoundsCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>;
+/// Laid-out document tab rectangles in strip order, refreshed each frame.
+pub type TabBoundsCell =
+    std::rc::Rc<std::cell::RefCell<Vec<(String, gpui_kit::Bounds<gpui_kit::Pixels>)>>>;
 /// A pointer capture held across renders while a drag is in flight.
 pub type CaptureCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>;
 /// A bar-slider pointer capture: the owning slider and its captured hitbox.
@@ -640,6 +643,10 @@ pub struct MeasuredBounds {
     pub brush_menu_capture: SliderCaptureCell,
     /// Each top-level menu trigger's laid-out box, indexed by `MenuId`.
     pub menu_trigger: [BoundsCell; 8],
+    /// Scrollable document-tab viewport bounds for pointer-captured hit testing.
+    pub tab_strip: BoundsCell,
+    /// Per-tab laid-out bounds in strip order, refreshed each frame.
+    pub document_tabs: TabBoundsCell,
 }
 
 impl Default for MeasuredBounds {
@@ -676,6 +683,8 @@ impl Default for MeasuredBounds {
             rename_field: BoundsCell::default(),
             brush_menu_capture: SliderCaptureCell::default(),
             menu_trigger: std::array::from_fn(|_| BoundsCell::default()),
+            tab_strip: BoundsCell::default(),
+            document_tabs: TabBoundsCell::default(),
         }
     }
 }

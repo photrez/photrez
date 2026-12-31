@@ -611,8 +611,10 @@ impl App {
                 self.sample_eyedropper(x, y, cx);
             }
             ToolId::Move => {
+                self.canvas_cross_doc_candidate = None;
                 let modify = event.modifiers.shift
                     || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
+                let screen = (f32::from(event.position.x), f32::from(event.position.y));
                 // The live zoom drives both the priority query and the drag start.
                 let handle_zoom = self
                     .effective_camera()
@@ -623,6 +625,8 @@ impl App {
                 } else {
                     None
                 };
+                let on_resize_or_rotate = active_handle
+                    .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move);
                 // Alt auto-selects first, but a resize/rotate handle keeps its layer.
                 let on_move_handle = match active_handle {
                     Some(handle) => handle == crate::app::transform_geometry::Handle::Move,
@@ -632,16 +636,22 @@ impl App {
                     self.move_auto_select_click(x, y, false, cx);
                 }
                 let alt_duplicate = event.modifiers.alt && on_move_handle;
-                if active_handle
-                    .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
-                    && self.begin_transform_drag((x, y), handle_zoom, cx)
-                {
+                if on_resize_or_rotate && self.begin_transform_drag((x, y), handle_zoom, cx) {
                     return;
                 }
                 if !alt_duplicate
                     && self.state.read(cx).move_auto_select
                     && self.move_auto_select_click(x, y, modify, cx)
                 {
+                    if !modify
+                        && !on_resize_or_rotate
+                        && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+                        && layer.visible
+                        && (layer.locked
+                            || crate::app::transform_geometry::effective_lock_position(&layer))
+                    {
+                        self.arm_canvas_cross_doc_candidate(vec![layer.id], screen);
+                    }
                     return;
                 }
                 if self.begin_transform_drag((x, y), handle_zoom, cx) {
@@ -650,12 +660,18 @@ impl App {
                     }
                     return;
                 }
+                if !modify && !on_resize_or_rotate {
+                    let candidate_ids =
+                        self.passive_cross_doc_candidate_ids(x, y, contained_mapped.is_some(), cx);
+                    if !candidate_ids.is_empty() {
+                        self.arm_canvas_cross_doc_candidate(candidate_ids, screen);
+                    }
+                }
                 // A miss starts the marquee; a Background-only page keeps its selection.
                 let on_pasteboard = contained_mapped.is_none();
                 if self.layer_hit_at(x, y).is_none()
                     && (on_pasteboard || self.has_selectable_layer())
                 {
-                    let screen = (f32::from(event.position.x), f32::from(event.position.y));
                     self.begin_move_marquee((x, y), screen, modify, cx);
                 }
             }
@@ -742,6 +758,12 @@ impl App {
             }
             return;
         }
+        if self.update_canvas_cross_doc_drag(event.position, bounds, event.modifiers.shift, cx) {
+            return;
+        }
+        if self.maybe_promote_canvas_cross_doc_drag(event.position, event.modifiers.shift, cx) {
+            return;
+        }
         if self.move_marquee.is_some() {
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
@@ -783,6 +805,9 @@ impl App {
             cx.notify();
             return;
         }
+        if self.canvas_cross_doc_candidate.is_some() {
+            return;
+        }
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             let camera = self.active_camera();
             let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
@@ -801,7 +826,18 @@ impl App {
                 window,
                 cx,
             );
-            self.track_edge_scroll(event.position, cx);
+            if self
+                .state
+                .read(cx)
+                .bounds
+                .tab_strip
+                .get()
+                .is_some_and(|strip| strip.contains(&event.position))
+            {
+                self.stop_edge_scroll();
+            } else {
+                self.track_edge_scroll(event.position, cx);
+            }
             return;
         }
         if self.update_crop_drag_at(
@@ -1176,6 +1212,11 @@ impl App {
                     )
                 })
             });
+        let cross_doc_shift_changed = self.canvas_cross_doc_drag.as_mut().is_some_and(|drag| {
+            let changed = drag.shift_held != modifiers.shift;
+            drag.shift_held = modifiers.shift;
+            changed
+        });
         self.pointer_modify = modify;
         self.pointer_alt = modifiers.alt;
         let gradient_changed = gradient_badge.is_some();
@@ -1183,7 +1224,7 @@ impl App {
             self.state
                 .update(cx, |state, _| state.gradient_badge = Some(badge));
         }
-        if shape_changed || gradient_changed || modify_changed {
+        if shape_changed || gradient_changed || modify_changed || cross_doc_shift_changed {
             cx.notify();
         }
         if alt_changed {
@@ -1234,6 +1275,7 @@ impl App {
     pub(crate) fn canvas_drag_active(&self) -> bool {
         self.transform_drag.is_some()
             || self.group_transform_drag.is_some()
+            || self.canvas_cross_doc_drag.is_some()
             || self.pending_gesture.is_some()
             || self.selection_rotation_drag.is_some()
             || self.selection_resize_drag.is_some()
@@ -1244,6 +1286,65 @@ impl App {
             || self.text_edit_drag_anchor.is_some()
             || self.picker_canvas_sampling
             || self.pan.is_some()
+    }
+
+    fn passive_cross_doc_candidate_ids(
+        &self,
+        doc_x: f64,
+        doc_y: f64,
+        on_canvas: bool,
+        cx: &Context<Self>,
+    ) -> Vec<String> {
+        let selected = self.selected_core_ids(cx);
+        if let Some(hit_id) = self.layer_hit_at(doc_x, doc_y) {
+            if selected.contains(&hit_id) {
+                return selected;
+            }
+            return vec![hit_id];
+        }
+        if !on_canvas {
+            return Vec::new();
+        }
+        let Ok((_, loaded)) = self.active_loaded() else {
+            return Vec::new();
+        };
+        let content = loaded.content_snapshot();
+        if !self.has_selectable_layer() {
+            if !selected.is_empty()
+                && selected.iter().any(|id| {
+                    content.layers.iter().any(|layer| {
+                        layer.id == *id
+                            && layer.visible
+                            && (layer.locked
+                                || layer.is_background == Some(true)
+                                || crate::app::transform_geometry::effective_lock_position(layer))
+                    })
+                })
+            {
+                return selected;
+            }
+            return self.background_layer_id().into_iter().collect();
+        }
+        if !selected.is_empty() {
+            let mut has_visible_background = false;
+            let all_non_movable = selected.iter().all(|id| {
+                content
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == *id)
+                    .is_some_and(|layer| {
+                        if layer.is_background == Some(true) && layer.visible {
+                            has_visible_background = true;
+                        }
+                        layer.locked
+                            || crate::app::transform_geometry::effective_lock_position(layer)
+                    })
+            });
+            if all_non_movable && has_visible_background {
+                return selected;
+            }
+        }
+        Vec::new()
     }
 
     /// The pointer left the canvas: no hover cursor or sprite may outlive it.
@@ -1298,6 +1399,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
+        if self.finish_canvas_cross_doc_drag(event.position, bounds, event.modifiers.shift, cx) {
+            return;
+        }
         if self.text_edit_drag_anchor.is_some() {
             self.text_edit_pointer_up();
             return;

@@ -207,6 +207,7 @@ impl App {
         self.picker_canvas_sampling = false;
         self.brush_adjust = None;
         self.cancel_move_marquee(cx);
+        self.cancel_canvas_cross_doc_drag(cx);
         self.state.update(cx, |state, _| state.hud = None);
         self.cancel_transform_drag(cx);
         self.cancel_selection_rotation(cx);
@@ -616,6 +617,9 @@ impl App {
         }
         if self.state.read(cx).color_picker.is_some() {
             return CursorPolicy::Crosshair;
+        }
+        if self.canvas_cross_doc_drag.is_some() {
+            return CursorPolicy::Cloning;
         }
         let transform_mode = self
             .transform_drag

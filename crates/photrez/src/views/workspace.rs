@@ -242,6 +242,11 @@ pub(crate) fn render(
     if !has_document || canvas.is_none() {
         canvas_bounds.set(None);
     }
+    if !has_document {
+        let bounds = &state.read(cx).bounds;
+        bounds.tab_strip.set(None);
+        bounds.document_tabs.borrow_mut().clear();
+    }
     let zoom_percent = canvas.and_then(|image| {
         let (doc_w, doc_h) = image.dimensions();
         let concrete = camera.or_else(|| {
@@ -925,7 +930,9 @@ fn canvas_hitbox(
             gpui_kit::MouseButton::Left,
             cx.listener(
                 |app: &mut crate::app::App, _: &gpui_kit::MouseUpEvent, _window, cx| {
-                    app.clear_layer_drag_and_hover(cx);
+                    if !app.has_canvas_cross_doc_drag() {
+                        app.clear_layer_drag_and_hover(cx);
+                    }
                 },
             ),
         )

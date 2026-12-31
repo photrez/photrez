@@ -116,7 +116,12 @@ impl App {
             cx.notify();
             return;
         }
-        let _ = self.activate_document(tab_id, cx);
+        let mode = if self.canvas_cross_doc_drag.is_some() {
+            super::documents::DocumentSwitchMode::KeepCrossDocDrag
+        } else {
+            super::documents::DocumentSwitchMode::Standard
+        };
+        let _ = self.activate_document_with_mode(tab_id, mode, cx);
         cx.notify();
     }
 }

@@ -25,6 +25,34 @@ pub(crate) const CASCADE_OFFSET_PX: f64 = 24.0;
 /// Ceiling on simultaneously open documents.
 pub(crate) const MAX_DOCUMENTS: usize = 16;
 
+/// Minimum screen-pixel travel squared before a passive drag promotes off-canvas.
+const CANVAS_CROSS_DOC_SLOP_SQ: f32 = 9.0;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveTextDraft {
+    pub layer_id: String,
+    pub data: photrez_core::document::layer_params::TextData,
+    pub preview: (u32, u32),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CanvasCrossDocCandidate {
+    pub source_doc_id: String,
+    pub core_ids: Vec<String>,
+    pub start_screen: (f32, f32),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CanvasCrossDocDrag {
+    pub source_doc_id: String,
+    pub core_ids: Vec<String>,
+    pub switched_to_target: bool,
+    pub hover_doc_point: Option<(f64, f64)>,
+    pub preview_size: (f64, f64),
+    pub shift_held: bool,
+    pub text_draft: Option<ActiveTextDraft>,
+}
+
 /// Layer drag payload carrying canonical layer ids in stack order plus UI row fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerDragPayload {
@@ -98,6 +126,347 @@ pub(crate) fn resolve_row_drop(
 }
 
 impl App {
+    pub(crate) fn has_canvas_cross_doc_drag(&self) -> bool {
+        self.canvas_cross_doc_drag.is_some()
+    }
+
+    pub(crate) fn tab_at_point(
+        &self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        let state = self.state.read(cx);
+        let strip_bounds = state.bounds.tab_strip.get();
+        let tab_bounds = state.bounds.document_tabs.borrow();
+        crate::views::document_tabs::tab_at_point(position, strip_bounds, &tab_bounds)
+    }
+
+    pub(crate) fn arm_canvas_cross_doc_candidate(
+        &mut self,
+        core_ids: Vec<String>,
+        start_screen: (f32, f32),
+    ) {
+        if core_ids.is_empty() {
+            return;
+        }
+        let Ok(source_doc_id) = self.active_doc_id() else {
+            return;
+        };
+        self.canvas_cross_doc_candidate = Some(CanvasCrossDocCandidate {
+            source_doc_id,
+            core_ids,
+            start_screen,
+        });
+    }
+
+    fn capture_active_text_draft(
+        &self,
+        source_doc_id: &str,
+        cx: &Context<Self>,
+    ) -> Option<ActiveTextDraft> {
+        if self.active_doc_id().ok().as_deref() != Some(source_doc_id) {
+            return None;
+        }
+        self.state.read(cx).text_edit.as_ref().and_then(|session| {
+            if session.content.trim().is_empty() {
+                return None;
+            }
+            let mut data = session.data.clone();
+            data.content = session.content.clone();
+            Some(ActiveTextDraft {
+                layer_id: session.layer_id.clone(),
+                data,
+                preview: session.preview,
+            })
+        })
+    }
+
+    fn start_canvas_cross_doc_drag(
+        &mut self,
+        source_doc_id: String,
+        core_ids: Vec<String>,
+        target_tab_id: &str,
+        shift_held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text_draft = self.capture_active_text_draft(&source_doc_id, cx);
+        let Ok(source_layers) =
+            self.doc_layers_in_stack_order(&source_doc_id, &core_ids, text_draft.as_ref())
+        else {
+            return false;
+        };
+        if source_layers.is_empty() {
+            return false;
+        }
+        let (_, _, width, height) = layers_union_aabb(&source_layers);
+        self.stop_edge_scroll();
+        self.canvas_cross_doc_candidate = None;
+        self.canvas_cross_doc_drag = Some(CanvasCrossDocDrag {
+            source_doc_id,
+            core_ids,
+            switched_to_target: false,
+            hover_doc_point: None,
+            preview_size: (width.max(1.0), height.max(1.0)),
+            shift_held,
+            text_draft,
+        });
+        self.state
+            .update(cx, |state, _| state.layer_drag_active = true);
+        self.tab_hover_drag(&true, target_tab_id, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn maybe_promote_canvas_cross_doc_drag(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        shift_held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(target_tab) = self.tab_at_point(position, cx) else {
+            return false;
+        };
+        if let Some(drag) = self.group_transform_drag.as_ref() {
+            if drag.mode != super::transform_move::TransformMode::Move {
+                return false;
+            }
+            let Ok(source_doc_id) = self.active_doc_id() else {
+                return false;
+            };
+            if target_tab == source_doc_id {
+                return false;
+            }
+            let mut core_ids = self.selected_core_ids(cx);
+            if core_ids.is_empty() {
+                core_ids = drag
+                    .members
+                    .iter()
+                    .map(|member| member.id.clone())
+                    .collect();
+            }
+            self.cancel_transform_drag(cx);
+            return self.start_canvas_cross_doc_drag(
+                source_doc_id,
+                core_ids,
+                &target_tab,
+                shift_held,
+                cx,
+            );
+        }
+        if let Some(drag) = self.transform_drag.as_ref() {
+            if drag.mode != super::transform_move::TransformMode::Move {
+                return false;
+            }
+            let Ok(source_doc_id) = self.active_doc_id() else {
+                return false;
+            };
+            if target_tab == source_doc_id {
+                return false;
+            }
+            let core_ids = vec![drag.layer_id.clone()];
+            self.cancel_transform_drag(cx);
+            return self.start_canvas_cross_doc_drag(
+                source_doc_id,
+                core_ids,
+                &target_tab,
+                shift_held,
+                cx,
+            );
+        }
+        if let Some(candidate) = self.canvas_cross_doc_candidate.as_ref() {
+            if target_tab == candidate.source_doc_id {
+                return false;
+            }
+            let dx = f32::from(position.x) - candidate.start_screen.0;
+            let dy = f32::from(position.y) - candidate.start_screen.1;
+            if dx * dx + dy * dy < CANVAS_CROSS_DOC_SLOP_SQ {
+                return false;
+            }
+            let source_doc_id = candidate.source_doc_id.clone();
+            let core_ids = candidate.core_ids.clone();
+            self.cancel_move_marquee(cx);
+            return self.start_canvas_cross_doc_drag(
+                source_doc_id,
+                core_ids,
+                &target_tab,
+                shift_held,
+                cx,
+            );
+        }
+        false
+    }
+
+    pub(crate) fn update_canvas_cross_doc_drag(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        bounds: &std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+        shift_held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(source_doc_id) = self
+            .canvas_cross_doc_drag
+            .as_ref()
+            .map(|drag| drag.source_doc_id.clone())
+        else {
+            return false;
+        };
+        self.stop_edge_scroll();
+        if let Some(drag) = self.canvas_cross_doc_drag.as_mut() {
+            drag.shift_held = shift_held;
+        }
+        if let Some(tab_id) = self.tab_at_point(position, cx) {
+            if let Some(drag) = self.canvas_cross_doc_drag.as_mut() {
+                drag.hover_doc_point = None;
+            }
+            if tab_id != source_doc_id {
+                self.tab_hover_drag(&true, &tab_id, cx);
+            } else if let Some(prev_tab) = self.state.read(cx).layer_drag_hover_tab.clone() {
+                self.tab_hover_drag(&false, &prev_tab, cx);
+            } else {
+                self.cancel_tab_hover_switch(cx);
+            }
+            cx.notify();
+            return true;
+        }
+        if let Some(prev_tab) = self.state.read(cx).layer_drag_hover_tab.clone() {
+            self.tab_hover_drag(&false, &prev_tab, cx);
+        } else {
+            self.cancel_tab_hover_switch(cx);
+        }
+        // Read live target canvas dimensions so a mid-drag switch never uses stale closure sizes.
+        let hover_point = self
+            .active_document
+            .as_ref()
+            .filter(|doc| doc.doc_id != source_doc_id)
+            .filter(|_| {
+                bounds
+                    .get()
+                    .is_some_and(|surface| surface.contains(&position))
+            })
+            .and_then(|doc| {
+                super::canvas_doc_coords_free(
+                    position,
+                    bounds,
+                    doc.canvas.dimensions(),
+                    self.active_camera(),
+                )
+            });
+        if let Some(drag) = self.canvas_cross_doc_drag.as_mut() {
+            drag.hover_doc_point = hover_point;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_canvas_cross_doc_drag(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        bounds: &std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+        shift_held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.canvas_cross_doc_candidate = None;
+        let Some(drag) = self.canvas_cross_doc_drag.take() else {
+            return false;
+        };
+        self.clear_layer_drag_and_hover(cx);
+        if let Some(target_doc_id) = self
+            .tab_at_point(position, cx)
+            .filter(|doc_id| doc_id != &drag.source_doc_id)
+        {
+            self.apply_canvas_cross_doc_drop(
+                &drag,
+                LayerDropTarget::Tab {
+                    doc_id: target_doc_id,
+                },
+                cx,
+            );
+            return true;
+        }
+        if let Some(active_doc_id) = self
+            .active_document
+            .as_ref()
+            .filter(|doc| doc.doc_id != drag.source_doc_id)
+            .map(|doc| doc.doc_id.clone())
+            && bounds
+                .get()
+                .is_some_and(|surface| surface.contains(&position))
+        {
+            let target = if shift_held {
+                LayerDropTarget::Tab {
+                    doc_id: active_doc_id,
+                }
+            } else if let Some(doc_size) = self
+                .active_document
+                .as_ref()
+                .map(|doc| doc.canvas.dimensions())
+                && let Some(at) =
+                    super::canvas_doc_coords_free(position, bounds, doc_size, self.active_camera())
+            {
+                LayerDropTarget::Canvas {
+                    doc_id: active_doc_id,
+                    at,
+                }
+            } else {
+                LayerDropTarget::Tab {
+                    doc_id: active_doc_id,
+                }
+            };
+            self.apply_canvas_cross_doc_drop(&drag, target, cx);
+            return true;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_canvas_cross_doc_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        self.canvas_cross_doc_candidate = None;
+        if self.canvas_cross_doc_drag.take().is_none() {
+            return false;
+        }
+        self.clear_layer_drag_and_hover(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cross_doc_drop_preview_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let drag = self.canvas_cross_doc_drag.as_ref()?;
+        let active_doc = self.active_document.as_ref()?;
+        if active_doc.doc_id == drag.source_doc_id {
+            return None;
+        }
+        let at = drag.hover_doc_point?;
+        let (doc_w, doc_h) = self.active_document_size().ok()?;
+        let (box_w, box_h) = drag.preview_size;
+        if drag.shift_held {
+            Some((
+                ((doc_w - box_w) / 2.0).max(0.0),
+                ((doc_h - box_h) / 2.0).max(0.0),
+                box_w,
+                box_h,
+            ))
+        } else {
+            Some((at.0 - box_w / 2.0, at.1 - box_h / 2.0, box_w, box_h))
+        }
+    }
+
+    fn apply_canvas_cross_doc_drop(
+        &mut self,
+        drag: &CanvasCrossDocDrag,
+        target: LayerDropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let payload = LayerDragPayload {
+            source_doc_id: drag.source_doc_id.clone(),
+            core_ids: drag.core_ids.clone(),
+            row_id: 0,
+        };
+        match self.layer_drag_with_draft(&payload, target, false, drag.text_draft.as_ref(), cx) {
+            Ok(()) => self.set_status_error(None, cx),
+            Err(message) => self.show_toast(message, ToastSeverity::Error, cx),
+        }
+    }
+
     /// Production entry point: run the drop and surface guard failures the way
     /// the drop path does (error toast), clearing the status bar on success.
     pub(crate) fn apply_layer_drag(
@@ -122,11 +491,23 @@ impl App {
         alt: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let text_draft = self.capture_active_text_draft(&payload.source_doc_id, cx);
+        self.layer_drag_with_draft(payload, target, alt, text_draft.as_ref(), cx)
+    }
+
+    fn layer_drag_with_draft(
+        &mut self,
+        payload: &LayerDragPayload,
+        target: LayerDropTarget,
+        alt: bool,
+        text_draft: Option<&ActiveTextDraft>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if payload.core_ids.is_empty() {
             return Err("Layer was deleted. Drop cancelled.".to_string());
         }
         let source_layers =
-            self.doc_layers_in_stack_order(&payload.source_doc_id, &payload.core_ids)?;
+            self.doc_layers_in_stack_order(&payload.source_doc_id, &payload.core_ids, text_draft)?;
 
         let same_doc_target = match &target {
             LayerDropTarget::Canvas { doc_id, .. }
@@ -608,6 +989,7 @@ impl App {
         &self,
         doc_id: &str,
         core_ids: &[String],
+        text_draft: Option<&ActiveTextDraft>,
     ) -> Result<Vec<PtzLayer>, String> {
         let Some(session) = self.sessions.get(doc_id) else {
             return Err("Source document was closed. Drop cancelled.".to_string());
@@ -618,7 +1000,29 @@ impl App {
             .layers
             .iter()
             .filter(|layer| wanted.contains(layer.id.as_str()))
-            .map(|layer| layer.as_ref().clone())
+            .map(|layer| {
+                let mut layer = layer.as_ref().clone();
+                if matches!(layer.layer_type, LayerType::Text)
+                    && let Some(draft) = text_draft.filter(|draft| draft.layer_id == layer.id)
+                {
+                    let (width, height) = if draft.data.box_mode
+                        == photrez_core::document::layer_params::TextBoxMode::Area
+                    {
+                        (
+                            draft.data.box_width.max(1.0),
+                            draft.data.box_height.max(1.0),
+                        )
+                    } else if draft.preview.0 > 0 && draft.preview.1 > 0 {
+                        (f64::from(draft.preview.0), f64::from(draft.preview.1))
+                    } else {
+                        (layer.width, layer.height)
+                    };
+                    layer.width = width;
+                    layer.height = height;
+                    layer.text_data = Some(draft.data.clone());
+                }
+                layer
+            })
             .collect();
         if resolved.len() != wanted.len() {
             return Err("Layer was deleted. Drop cancelled.".to_string());
@@ -682,21 +1086,6 @@ fn cross_doc_transforms(
     doc_h: f64,
     at: Option<(f64, f64)>,
 ) -> Vec<Transform2D> {
-    if layers.len() == 1 {
-        let layer = &layers[0];
-        let position = match at {
-            Some(at) => (at.0 - layer.width / 2.0, at.1 - layer.height / 2.0),
-            None => (
-                ((doc_w - layer.width) / 2.0).max(0.0),
-                ((doc_h - layer.height) / 2.0).max(0.0),
-            ),
-        };
-        return vec![Transform2D {
-            x: position.0,
-            y: position.1,
-            ..layer.transform.clone()
-        }];
-    }
     let (min_x, min_y, group_w, group_h) = layers_union_aabb(layers);
     let (dst_x, dst_y) = match at {
         Some(at) => (at.0 - group_w / 2.0, at.1 - group_h / 2.0),

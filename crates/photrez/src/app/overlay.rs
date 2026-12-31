@@ -334,6 +334,7 @@ impl App {
             .move_marquee
             .as_ref()
             .and_then(|marquee| marquee.rect());
+        overlay.cross_doc_drop_preview = self.cross_doc_drop_preview_rect();
         // A cleared selection keeps row 0 as the native primary; it must not
         // paint a transform frame for a layer the user no longer selected.
         // The canvas viewport paints the frame for the Shape tool too, so
@@ -413,6 +414,7 @@ impl App {
             && self.pending_gesture.is_none()
             && self.transform_drag.is_none()
             && self.move_marquee.is_none()
+            && self.canvas_cross_doc_drag.is_none()
             && let (Some(position), Some(_)) = (self.hover_pos, self.canvas_bounds.get())
         {
             let doc_size = self
@@ -730,6 +732,13 @@ impl App {
         cx: &Context<Self>,
     ) -> Option<(f64, f64, f64, f64)> {
         self.canvas_overlay(cx).text_box_preview
+    }
+    #[cfg(test)]
+    pub(crate) fn cross_doc_drop_preview_for_test(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        self.canvas_overlay(cx).cross_doc_drop_preview
     }
 }
 
