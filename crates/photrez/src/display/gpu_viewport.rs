@@ -16,15 +16,16 @@ use std::sync::Weak;
 use gpui_kit::size;
 use gpui_kit::{Bounds, DevicePixels, Pixels, Size, Window};
 use photrez_core::document::content::{
-    BlendMode as CoreBlendMode, DocumentView, LayerType, Transform2D,
+    BlendMode as CoreBlendMode, DocumentView, LayerMaskMeta, LayerType, Transform2D,
 };
 use photrez_core::document::layer_params::TextData;
 use photrez_core::pixel::Document;
+use photrez_core::raster::mask::MaskStateNode;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
 use photrez_gpu::frame::CropPreview;
 use photrez_gpu::{
-    BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
-    ViewportMode,
+    BasicAdjustment, BlendMode, FrameSource, GpuLayerMask, LayerDesc, LayerTransform, MaskTileData,
+    TileData, Viewport, ViewportMode,
 };
 
 use crate::services::gpu_sentinel::GpuSentinel;
@@ -797,10 +798,13 @@ fn state_from_bitmap(
     Some(Arc::new(StateNode::new(grid, 0)))
 }
 
-/// One layer of an owned frame: metadata plus the immutable tile state.
+/// One layer of an owned frame: metadata plus the immutable tile and mask states.
 struct GpuLayer {
     desc: LayerDesc,
     state: Arc<StateNode>,
+    mask_state: Option<Arc<MaskStateNode>>,
+    canonical_transform: Option<(Transform2D, (f64, f64))>,
+    canonical_mask: Option<LayerMaskMeta>,
     /// Content-derived base for preview tile ids. A rebuilt preview keeps its
     /// upload key, so a deferred mip upload resumes after a cache eviction.
     preview_key: Option<u64>,
@@ -830,6 +834,20 @@ fn preview_key(doc_id: &str, layer_id: &str, content_hash: u64) -> u64 {
     bytes.extend_from_slice(layer_id.as_bytes());
     bytes.extend_from_slice(&content_hash.to_le_bytes());
     fnv(&bytes)
+}
+
+fn transform_is_finite(transform: &Transform2D) -> bool {
+    transform.x.is_finite()
+        && transform.y.is_finite()
+        && transform.scale_x.is_finite()
+        && transform.scale_y.is_finite()
+        && transform.rotation.is_finite()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuildClipBaseState {
+    Hidden,
+    Visible,
 }
 
 /// Transient text draft for a newly clicked text layer not yet committed to core.
@@ -886,44 +904,44 @@ impl GpuDocumentFrame {
         cache: &mut ShapeTextCache,
         draft: NewTextDraft<'_>,
     ) -> Option<Self> {
-        let mut frame = Self::build(content, document, cache, None, None)?;
-        if draft.data.content.trim().is_empty() {
-            return Some(frame);
-        }
-        let hash = fnv(&serde_json::to_vec(draft.data).ok()?);
-        let (width, height, state) =
-            cache.cached(content.id, draft.layer_id, hash, false, || {
-                photrez_core::render::rasterize_text_preview(draft.data, Some(crate::INTER))
-            })?;
-        let draft_layer = GpuLayer {
-            desc: LayerDesc {
-                uid: layer_uid(draft.layer_id),
-                width,
-                height,
-                opacity: 255,
-                blend: BlendMode::Normal,
-                adjustment: adjustment(None),
-                transform: layer_transform(&Transform2D {
-                    x: draft.doc_x,
-                    y: draft.doc_y,
-                    scale_x: 1.0,
-                    scale_y: 1.0,
-                    rotation: 0.0,
-                    flip_h: false,
-                    flip_v: false,
-                }),
-            },
-            state,
-            preview_key: Some(preview_key(content.id, draft.layer_id, hash)),
+        let planned_draft = if draft.data.content.trim().is_empty() {
+            None
+        } else {
+            let hash = fnv(&serde_json::to_vec(draft.data).ok()?);
+            let (width, height, state) =
+                cache.cached(content.id, draft.layer_id, hash, false, || {
+                    photrez_core::render::rasterize_text_preview(draft.data, Some(crate::INTER))
+                })?;
+            let draft_layer = GpuLayer {
+                desc: LayerDesc {
+                    uid: layer_uid(draft.layer_id),
+                    width,
+                    height,
+                    opacity: 255,
+                    blend: BlendMode::Normal,
+                    adjustment: adjustment(None),
+                    transform: layer_transform(&Transform2D {
+                        x: draft.doc_x,
+                        y: draft.doc_y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    }),
+                    visible: true,
+                    mask: None,
+                    clipping_mask: false,
+                },
+                state,
+                mask_state: None,
+                canonical_transform: None,
+                canonical_mask: None,
+                preview_key: Some(preview_key(content.id, draft.layer_id, hash)),
+            };
+            Some((draft.insert_index.min(content.layers.len()), draft_layer))
         };
-        let top_index = draft.insert_index.min(content.layers.len());
-        let visible_above = content.layers[..top_index]
-            .iter()
-            .filter(|layer| layer.visible)
-            .count();
-        let paint_pos = frame.layers.len().saturating_sub(visible_above);
-        frame.layers.insert(paint_pos, draft_layer);
-        Some(frame)
+        Self::build_with_draft(content, document, cache, None, None, planned_draft)
     }
 
     fn build(
@@ -933,80 +951,170 @@ impl GpuDocumentFrame {
         text_draft: Option<(&str, &TextData)>,
         shape_draft: Option<(&str, &photrez_core::document::layer_params::ShapeParams)>,
     ) -> Option<Self> {
-        let mut layers = Vec::with_capacity(content.layers.len());
+        Self::build_with_draft(content, document, cache, text_draft, shape_draft, None)
+    }
+
+    fn build_with_draft(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+        text_draft: Option<(&str, &TextData)>,
+        shape_draft: Option<(&str, &photrez_core::document::layer_params::ShapeParams)>,
+        mut new_text_draft: Option<(usize, GpuLayer)>,
+    ) -> Option<Self> {
+        let extra = usize::from(new_text_draft.is_some());
+        let mut layers = Vec::with_capacity(content.layers.len() + extra);
+        let mut base_state: Option<BuildClipBaseState> = None;
+        if let Some((insert_top_index, _)) = new_text_draft.as_ref()
+            && *insert_top_index == content.layers.len()
+            && let Some((_, draft_layer)) = new_text_draft.take()
+        {
+            layers.push(draft_layer);
+            base_state = Some(BuildClipBaseState::Visible);
+        }
         // Content lists layers top first; the compositor paints bottom first.
-        for layer in content.layers.iter().rev() {
-            if !layer.visible {
-                continue;
-            }
-            if layer.has_active_mask() || layer.is_clipped() {
+        for (top_index, layer) in content.layers.iter().enumerate().rev() {
+            let is_clipped = layer.is_clipped();
+            if !layer.opacity.is_finite() || !transform_is_finite(&layer.transform) {
                 return None;
             }
-            let (width, height, state, preview_key) = match layer.layer_type {
-                LayerType::Raster => {
-                    let canonical = document.get_layer(&layer.id)?;
-                    (
-                        canonical.width,
-                        canonical.height,
-                        canonical.current_state(),
-                        None,
-                    )
+            let mut push_layer = true;
+            if !layer.visible {
+                if !is_clipped {
+                    base_state = Some(BuildClipBaseState::Hidden);
                 }
-                LayerType::Shape => {
-                    let (params, is_draft) = match shape_draft {
-                        Some((id, draft)) if id == layer.id.as_str() => (draft, true),
-                        _ => (layer.shape_params.as_ref()?, false),
-                    };
-                    let hash = fnv(&serde_json::to_vec(params).ok()?);
-                    let (width, height, state) =
-                        cache.cached(content.id, &layer.id, hash, !is_draft, || {
-                            photrez_core::render::rasterize_shape_preview(params)
-                        })?;
-                    (
-                        width,
-                        height,
-                        state,
-                        Some(preview_key(content.id, &layer.id, hash)),
-                    )
-                }
-                LayerType::Text => {
-                    let (data, is_draft) = match text_draft {
-                        Some((id, draft)) if id == layer.id.as_str() => (draft, true),
-                        _ => (layer.text_data.as_ref()?, false),
-                    };
-                    let hash = fnv(&serde_json::to_vec(data).ok()?);
-                    // A live draft skips the display mips; the commit warms them
-                    // once through the same cache entry.
-                    let (width, height, state) =
-                        cache.cached(content.id, &layer.id, hash, !is_draft, || {
-                            // Blank text paints nothing; the compositor draws it as 1x1 clear.
-                            if data.content.trim().is_empty() {
-                                return Some((1, 1, vec![0, 0, 0, 0]));
+                push_layer = false;
+            } else if is_clipped && matches!(base_state, Some(BuildClipBaseState::Hidden)) {
+                push_layer = false;
+            }
+
+            if push_layer {
+                let (gpu_mask, mask_state, canonical_mask) = if let Some(meta) = layer.mask.as_ref()
+                {
+                    if meta.enabled {
+                        if !transform_is_finite(&meta.transform) {
+                            return None;
+                        }
+                        let mask_state = document.get_mask(&layer.id).map(|m| m.current_state());
+                        let is_uniform = mask_state
+                            .as_ref()
+                            .is_none_or(|state| state.grid.is_uniform());
+                        let gpu_mask = GpuLayerMask {
+                            enabled: true,
+                            inverted: meta.inverted,
+                            default_value: meta.default_value,
+                            width: meta.width,
+                            height: meta.height,
+                            transform: layer_transform(&meta.transform),
+                            is_uniform,
+                        };
+                        if gpu_mask.is_fully_hidden() {
+                            if !is_clipped {
+                                base_state = Some(BuildClipBaseState::Hidden);
                             }
-                            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-                        })?;
-                    (
-                        width,
-                        height,
+                            push_layer = false;
+                        }
+                        if !push_layer || gpu_mask.is_identity() {
+                            (None, None, None)
+                        } else {
+                            (Some(gpu_mask), mask_state, Some(meta.clone()))
+                        }
+                    } else {
+                        (None, None, None)
+                    }
+                } else {
+                    (None, None, None)
+                };
+
+                if push_layer {
+                    let (width, height, state, preview_key) = match layer.layer_type {
+                        LayerType::Raster => {
+                            let canonical = document.get_layer(&layer.id)?;
+                            (
+                                canonical.width,
+                                canonical.height,
+                                canonical.current_state(),
+                                None,
+                            )
+                        }
+                        LayerType::Shape => {
+                            let (params, is_draft) = match shape_draft {
+                                Some((id, draft)) if id == layer.id.as_str() => (draft, true),
+                                _ => (layer.shape_params.as_ref()?, false),
+                            };
+                            let hash = fnv(&serde_json::to_vec(params).ok()?);
+                            let (width, height, state) =
+                                cache.cached(content.id, &layer.id, hash, !is_draft, || {
+                                    photrez_core::render::rasterize_shape_preview(params)
+                                })?;
+                            (
+                                width,
+                                height,
+                                state,
+                                Some(preview_key(content.id, &layer.id, hash)),
+                            )
+                        }
+                        LayerType::Text => {
+                            let (data, is_draft) = match text_draft {
+                                Some((id, draft)) if id == layer.id.as_str() => (draft, true),
+                                _ => (layer.text_data.as_ref()?, false),
+                            };
+                            let hash = fnv(&serde_json::to_vec(data).ok()?);
+                            // A live draft skips the display mips; the commit warms them
+                            // once through the same cache entry.
+                            let (width, height, state) =
+                                cache.cached(content.id, &layer.id, hash, !is_draft, || {
+                                    // Blank text paints nothing; the compositor draws it as 1x1 clear.
+                                    if data.content.trim().is_empty() {
+                                        return Some((1, 1, vec![0, 0, 0, 0]));
+                                    }
+                                    photrez_core::render::rasterize_text_preview(
+                                        data,
+                                        Some(crate::INTER),
+                                    )
+                                })?;
+                            (
+                                width,
+                                height,
+                                state,
+                                Some(preview_key(content.id, &layer.id, hash)),
+                            )
+                        }
+                        _ => return None,
+                    };
+                    let frame_size = crate::app::transform_geometry::layer_frame_size(layer);
+                    layers.push(GpuLayer {
+                        desc: LayerDesc {
+                            uid: layer_uid(&layer.id),
+                            width,
+                            height,
+                            opacity: (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+                            blend: blend_mode(&layer.blend_mode),
+                            adjustment: adjustment(layer.basic_adjustment.as_ref()),
+                            transform: layer_transform(&layer.transform),
+                            visible: true,
+                            mask: gpu_mask,
+                            clipping_mask: is_clipped,
+                        },
                         state,
-                        Some(preview_key(content.id, &layer.id, hash)),
-                    )
+                        mask_state,
+                        canonical_transform: Some((layer.transform.clone(), frame_size)),
+                        canonical_mask,
+                        preview_key,
+                    });
+                    if !is_clipped {
+                        base_state = Some(BuildClipBaseState::Visible);
+                    }
                 }
-                _ => return None,
-            };
-            layers.push(GpuLayer {
-                desc: LayerDesc {
-                    uid: layer_uid(&layer.id),
-                    width,
-                    height,
-                    opacity: (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    blend: blend_mode(&layer.blend_mode),
-                    adjustment: adjustment(layer.basic_adjustment.as_ref()),
-                    transform: layer_transform(&layer.transform),
-                },
-                state,
-                preview_key,
-            });
+            }
+
+            if let Some((insert_top_index, _)) = new_text_draft.as_ref()
+                && *insert_top_index == top_index
+                && let Some((_, draft_layer)) = new_text_draft.take()
+            {
+                layers.push(draft_layer);
+                base_state = Some(BuildClipBaseState::Visible);
+            }
         }
         Some(Self {
             layers,
@@ -1044,6 +1152,20 @@ impl GpuDocumentFrame {
     pub(crate) fn override_transform(&mut self, layer: usize, transform: &Transform2D) {
         if let Some(layer) = self.layers.get_mut(layer) {
             layer.desc.transform = layer_transform(transform);
+            if let (Some((old_transform, frame_size)), Some(canonical_mask), Some(gpu_mask)) = (
+                layer.canonical_transform.as_ref(),
+                layer.canonical_mask.as_ref(),
+                layer.desc.mask.as_mut(),
+            ) {
+                let mut preview_mask = canonical_mask.clone();
+                photrez_core::apply_linked_mask_transform_delta(
+                    old_transform,
+                    transform,
+                    *frame_size,
+                    &mut preview_mask,
+                );
+                gpu_mask.transform = layer_transform(&preview_mask.transform);
+            }
         }
     }
 
@@ -1081,6 +1203,22 @@ impl FrameSource for GpuDocumentFrame {
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
         let entry = self.layers.get(layer)?;
         Some(entry.block_id(tx, ty, entry.state.grid.tile_block(tx, ty)?.id()))
+    }
+
+    fn mask_tile(&self, layer: usize, tx: u32, ty: u32) -> Option<MaskTileData<'_>> {
+        let entry = self.layers.get(layer)?;
+        let block = entry.mask_state.as_ref()?.grid.tile_block(tx, ty)?;
+        Some(MaskTileData {
+            block_id: block.id(),
+            width: block.width(),
+            height: block.height(),
+            pixels: block.bytes(),
+        })
+    }
+
+    fn mask_tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        let entry = self.layers.get(layer)?;
+        Some(entry.mask_state.as_ref()?.grid.tile_block(tx, ty)?.id())
     }
 
     fn layer_requires_complete_upload(&self, layer: usize) -> bool {
@@ -1233,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn active_mask_and_clipping_mask_refuse_gpu_and_fall_back_to_cpu() {
+    fn active_mask_and_clipping_mask_build_valid_gpu_frames_and_filter_hidden_runs() {
         let mut document = Document::new();
         document
             .add_layer("base", 4, 4, vec![255; 64])
@@ -1241,6 +1379,9 @@ mod tests {
         document
             .add_layer("top", 4, 4, vec![255; 64])
             .expect("seed top");
+        document
+            .add_mask_from_row_major("top", 4, 4, 255, &[128u8; 16])
+            .expect("seed top mask");
 
         let mut cache = ShapeTextCache::new();
         let base = raster_layer("base");
@@ -1271,11 +1412,30 @@ mod tests {
             layers: &masked_layers,
             selection: None,
         };
-        assert!(
-            GpuDocumentFrame::new(&view, &document, &mut cache).is_none(),
-            "active layer mask must refuse GPU presentation and fall back to CPU"
-        );
+        let mut frame = GpuDocumentFrame::new(&view, &document, &mut cache)
+            .expect("active painted mask must build a GPU frame");
+        assert_eq!(frame.layer_count(), 2);
+        let top_mask = frame.layer(1).mask.expect("top mask present");
+        assert!(!top_mask.is_uniform);
+        assert!(frame.mask_tile(1, 0, 0).is_some());
+        assert!(frame.mask_tile_block_id(1, 0, 0).is_some());
 
+        // Linked mask follows live transform preview delta.
+        let moved = Transform2D {
+            x: 10.0,
+            y: -5.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        frame.override_transform(1, &moved);
+        let shifted_mask = frame.layer(1).mask.expect("shifted mask");
+        assert_eq!(shifted_mask.transform.x, 10.0);
+        assert_eq!(shifted_mask.transform.y, -5.0);
+
+        // Disabled mask stays on GPU with no active mask.
         let mut disabled_mask = masked;
         if let Some(mask) = disabled_mask.mask.as_mut() {
             mask.enabled = false;
@@ -1285,22 +1445,33 @@ mod tests {
             layers: &disabled_layers,
             ..view
         };
-        assert!(
-            GpuDocumentFrame::new(&disabled_view, &document, &mut cache).is_some(),
-            "disabled mask may stay on GPU path"
-        );
+        let disabled_frame = GpuDocumentFrame::new(&disabled_view, &document, &mut cache)
+            .expect("disabled mask stays on GPU");
+        assert!(disabled_frame.layer(1).mask.is_none());
 
+        // Clipped layer builds on GPU; hiding its base hides both base and clipped child.
         let mut clipped = raster_layer("top");
         clipped.clipping_mask = Some(true);
-        let clipped_layers = vec![Arc::new(clipped), Arc::new(base)];
+        let clipped_layers = vec![Arc::new(clipped.clone()), Arc::new(base.clone())];
         let clipped_view = DocumentView {
             layers: &clipped_layers,
             ..view
         };
-        assert!(
-            GpuDocumentFrame::new(&clipped_view, &document, &mut cache).is_none(),
-            "clipping mask must refuse GPU presentation and fall back to CPU"
-        );
+        let clipped_frame = GpuDocumentFrame::new(&clipped_view, &document, &mut cache)
+            .expect("clipping mask builds on GPU");
+        assert_eq!(clipped_frame.layer_count(), 2);
+        assert!(clipped_frame.layer(1).clipping_mask);
+
+        let mut hidden_base = base;
+        hidden_base.visible = false;
+        let hidden_layers = vec![Arc::new(clipped), Arc::new(hidden_base)];
+        let hidden_view = DocumentView {
+            layers: &hidden_layers,
+            ..view
+        };
+        let hidden_frame = GpuDocumentFrame::new(&hidden_view, &document, &mut cache)
+            .expect("hidden clipping run builds empty GPU frame");
+        assert_eq!(hidden_frame.layer_count(), 0);
     }
 
     #[test]
@@ -2010,6 +2181,284 @@ mod tests {
             assert!(
                 pixel_within_parity(*g, *c),
                 "pixel {index}: gpu {g:?} vs cpu {c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn visible_zero_opacity_layers_remain_in_frame_for_slider_preview() {
+        let mut base = raster_layer("base");
+        base.opacity = 0.0;
+        let mut child = raster_layer("child");
+        child.clipping_mask = Some(true);
+        child.opacity = 0.0;
+
+        let layers = [Arc::new(child), Arc::new(base)];
+        let view = DocumentView {
+            id: "doc-zero-opacity",
+            name: "Doc Zero Opacity",
+            width: 16.0,
+            height: 16.0,
+            layers: &layers,
+            selection: None,
+        };
+        let mut document = Document::new();
+        document
+            .add_layer("base", 16, 16, vec![255; 16 * 16 * 4])
+            .expect("base");
+        document
+            .add_layer("child", 16, 16, vec![255; 16 * 16 * 4])
+            .expect("child");
+
+        let mut cache = ShapeTextCache::new();
+        let mut frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("frame");
+        let base_idx = frame
+            .index_of(Some("base"))
+            .expect("zero-opacity base retained");
+        let child_idx = frame
+            .index_of(Some("child"))
+            .expect("zero-opacity clipped child retained");
+        assert_eq!(frame.layer(base_idx).opacity, 0);
+        assert_eq!(frame.layer(child_idx).opacity, 0);
+
+        frame.override_opacity(base_idx, 0.5);
+        frame.override_opacity(child_idx, 0.75);
+        assert_eq!(frame.layer(base_idx).opacity, 128);
+        assert_eq!(frame.layer(child_idx).opacity, 191);
+    }
+
+    #[test]
+    fn new_text_draft_above_hidden_base_becomes_clipping_base_for_clipped_child() {
+        let bg = raster_layer("bg");
+        let mut hidden_base = raster_layer("hidden_base");
+        hidden_base.visible = false;
+        let mut clipped_child = raster_layer("clipped_child");
+        clipped_child.clipping_mask = Some(true);
+
+        // Top-first stack: [clipped_child, hidden_base, bg].
+        let layers = [Arc::new(clipped_child), Arc::new(hidden_base), Arc::new(bg)];
+        let view = DocumentView {
+            id: "doc-text-clip",
+            name: "Doc Text Clip",
+            width: 64.0,
+            height: 64.0,
+            layers: &layers,
+            selection: None,
+        };
+        let mut document = Document::new();
+        for id in ["bg", "hidden_base", "clipped_child"] {
+            document
+                .add_layer(id, 64, 64, vec![255; 64 * 64 * 4])
+                .expect("layer");
+        }
+
+        let mut cache = ShapeTextCache::new();
+        let draft_data = text_data("Hi");
+        let frame = GpuDocumentFrame::with_new_text_draft(
+            &view,
+            &document,
+            &mut cache,
+            NewTextDraft {
+                layer_id: "draft_text",
+                insert_index: 1,
+                doc_x: 8.0,
+                doc_y: 8.0,
+                data: &draft_data,
+            },
+        )
+        .expect("frame with draft");
+
+        // Paint order (bottom-up): [bg, draft_text, clipped_child].
+        assert_eq!(frame.layer_count(), 3);
+        assert_eq!(frame.index_of(Some("bg")), Some(0));
+        assert_eq!(frame.index_of(Some("draft_text")), Some(1));
+        assert_eq!(frame.index_of(Some("clipped_child")), Some(2));
+        assert!(!frame.layer(1).clipping_mask);
+        assert!(frame.layer(2).clipping_mask);
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_mixed_masked_and_clipped_frame_matches_cpu_compositor_within_parity() {
+        #[cfg(windows)]
+        let mut backend = {
+            let Some(device) = photrez_gpu::create_test_device() else {
+                panic!("no Direct3D device from hardware or WARP");
+            };
+            photrez_gpu::GpuBackend::new(&device, 1).expect("gpu backend")
+        };
+        #[cfg(target_os = "linux")]
+        let mut backend = {
+            let Some((device, queue)) = photrez_gpu::create_test_device() else {
+                if std::env::var("CI").is_ok() {
+                    panic!("no wgpu device available in CI");
+                }
+                return;
+            };
+            photrez_gpu::GpuBackend::new(device, queue, 1).expect("gpu backend")
+        };
+        #[cfg(target_os = "macos")]
+        let mut backend = {
+            let Some((device, queue)) = photrez_gpu::create_test_device() else {
+                if photrez_gpu::PLATFORM_HAS_GPU_BACKEND && std::env::var("CI").is_ok() {
+                    panic!("no Metal device available in CI while macOS GPU default is enabled");
+                }
+                return;
+            };
+            photrez_gpu::GpuBackend::new(device, queue, 1).expect("gpu backend")
+        };
+        backend.set_upload_budget(std::time::Duration::MAX);
+
+        let mut document = Document::new();
+        let mut bg_pixels = vec![0u8; 64 * 64 * 4];
+        for (index, pixel) in bg_pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = index as u32 % 64;
+            let y = index as u32 / 64;
+            *pixel = [(x * 4) as u8, (y * 4) as u8, 128, 255];
+        }
+        document
+            .add_layer("bg", 64, 64, bg_pixels)
+            .expect("seed bg");
+
+        let mut paint_pixels = vec![0u8; 64 * 64 * 4];
+        for (index, pixel) in paint_pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = index as u32 % 64;
+            let y = index as u32 / 64;
+            *pixel = [230, (x * 3) as u8, (255 - y * 3) as u8, 240];
+        }
+        document
+            .add_layer("clipped_raster", 64, 64, paint_pixels)
+            .expect("seed clipped_raster");
+
+        let mut shape_mask_bytes = vec![255u8; 48 * 48];
+        for y in 0..48u32 {
+            for x in 0..48u32 {
+                shape_mask_bytes[(y * 48 + x) as usize] = if x < 12 {
+                    0
+                } else {
+                    ((x * 5 + y * 3) % 256) as u8
+                };
+            }
+        }
+        document
+            .add_mask_from_row_major("shape_base", 48, 48, 0, &shape_mask_bytes)
+            .expect("seed shape mask");
+
+        let mut text_mask_bytes = vec![255u8; 40 * 40];
+        for y in 0..40u32 {
+            for x in 0..40u32 {
+                text_mask_bytes[(y * 40 + x) as usize] = ((x * 6) % 256) as u8;
+            }
+        }
+        document
+            .add_mask_from_row_major("text_top", 40, 40, 255, &text_mask_bytes)
+            .expect("seed text mask");
+
+        let mut bg = raster_layer("bg");
+        bg.width = 64.0;
+        bg.height = 64.0;
+
+        // Shape base layer with painted mask and partial opacity.
+        let mut shape_base = shape_layer("shape_base", shape_params());
+        shape_base.opacity = 0.8;
+        shape_base.transform.x = 6.0;
+        shape_base.transform.y = 4.0;
+        shape_base.mask = Some(LayerMaskMeta {
+            enabled: true,
+            inverted: false,
+            linked: false,
+            default_value: 0,
+            width: 48,
+            height: 48,
+            transform: Transform2D {
+                x: 8.0,
+                y: 6.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 10.0,
+                flip_h: false,
+                flip_v: false,
+            },
+        });
+
+        // Clipped raster layer over shape_base with Multiply blend.
+        let mut clipped_raster = raster_layer("clipped_raster");
+        clipped_raster.width = 64.0;
+        clipped_raster.height = 64.0;
+        clipped_raster.opacity = 0.85;
+        clipped_raster.blend_mode = CoreBlendMode::Multiply;
+        clipped_raster.clipping_mask = Some(true);
+
+        // Text layer with inverted painted mask.
+        let mut text_top = text_layer("text_top", text_data("Hi"));
+        text_top.transform.x = 10.0;
+        text_top.transform.y = 12.0;
+        text_top.mask = Some(LayerMaskMeta {
+            enabled: true,
+            inverted: true,
+            linked: true,
+            default_value: 255,
+            width: 40,
+            height: 40,
+            transform: Transform2D {
+                x: 10.0,
+                y: 12.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+        });
+
+        // Layers are ordered top-first in DocumentView.
+        let layers = [
+            Arc::new(text_top),
+            Arc::new(clipped_raster),
+            Arc::new(shape_base),
+            Arc::new(bg),
+        ];
+        let view = DocumentView {
+            id: "doc-mask-clip",
+            name: "Doc Mask Clip",
+            width: 64.0,
+            height: 64.0,
+            layers: &layers,
+            selection: None,
+        };
+
+        let mut cache = ShapeTextCache::new();
+        let frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("mixed frame");
+        let viewport = Viewport {
+            texture_width: 64,
+            texture_height: 64,
+            document_width: 64,
+            document_height: 64,
+            page_x: 0.0,
+            page_y: 0.0,
+            page_width: 64.0,
+            page_height: 64.0,
+        };
+        let presented = backend.compose(&frame, viewport, None).expect("compose");
+        let gpu = backend.read_presented_rgba(&presented).expect("readback");
+        let cpu = photrez_core::render::compositor::composite_view_with_font_data(
+            view,
+            &document,
+            Some(crate::INTER),
+        )
+        .expect("cpu composite");
+        assert_eq!((cpu.width, cpu.height), (64, 64));
+        assert_eq!(gpu.len(), cpu.pixels.len());
+        for (index, (g, c)) in gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cpu.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            assert!(
+                pixel_within_parity(*g, *c),
+                "masked+clipped pixel {index}: gpu {g:?} vs cpu {c:?}"
             );
         }
     }

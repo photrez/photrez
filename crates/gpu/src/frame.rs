@@ -130,6 +130,40 @@ impl LayerTransform {
     }
 }
 
+/// One layer's optional grayscale mask parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuLayerMask {
+    pub enabled: bool,
+    pub inverted: bool,
+    pub default_value: u8,
+    pub width: u32,
+    pub height: u32,
+    pub transform: LayerTransform,
+    /// True when the sparse mask grid has no allocated tiles and evaluates uniformly.
+    pub is_uniform: bool,
+}
+
+impl GpuLayerMask {
+    /// Effective 0..=255 scalar outside mask bounds and for uniform masks.
+    pub fn effective_default(self) -> u8 {
+        if self.inverted {
+            255 - self.default_value
+        } else {
+            self.default_value
+        }
+    }
+
+    /// True when the active mask uniformly hides every pixel.
+    pub fn is_fully_hidden(self) -> bool {
+        self.enabled && self.is_uniform && self.effective_default() == 0
+    }
+
+    /// True when the mask leaves every pixel unchanged.
+    pub fn is_identity(self) -> bool {
+        !self.enabled || (self.is_uniform && self.effective_default() == 255)
+    }
+}
+
 /// One layer's parameters for a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerDesc {
@@ -142,6 +176,9 @@ pub struct LayerDesc {
     pub blend: BlendMode,
     pub adjustment: BasicAdjustment,
     pub transform: LayerTransform,
+    pub visible: bool,
+    pub mask: Option<GpuLayerMask>,
+    pub clipping_mask: bool,
 }
 
 /// One tile's straight-alpha RGBA8 bytes at one mip level.
@@ -151,6 +188,15 @@ pub struct TileData<'a> {
     /// pointer means changed bytes.
     pub block_id: u64,
     /// Clipped mip dimensions.
+    pub width: u32,
+    pub height: u32,
+    pub pixels: &'a [u8],
+}
+
+/// One sparse grayscale mask tile (up to 256x256, 1 byte per pixel).
+#[derive(Clone, Copy, Debug)]
+pub struct MaskTileData<'a> {
+    pub block_id: u64,
     pub width: u32,
     pub height: u32,
     pub pixels: &'a [u8],
@@ -171,6 +217,16 @@ pub trait FrameSource {
     /// a hash never forces mip generation.
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
         self.tile(layer, 0, tx, ty).map(|tile| tile.block_id)
+    }
+
+    /// Sparse 256x256 grayscale mask tile at `(tx, ty)`, or `None` when default/uniform.
+    fn mask_tile(&self, _layer: usize, _tx: u32, _ty: u32) -> Option<MaskTileData<'_>> {
+        None
+    }
+
+    /// Stable block identity of the sparse mask tile at `(tx, ty)`.
+    fn mask_tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        self.mask_tile(layer, tx, ty).map(|tile| tile.block_id)
     }
 
     /// Whether this layer carries a live stroke whose tiles must upload atomically.
@@ -253,10 +309,64 @@ pub(crate) mod tests {
         mips
     }
 
-    /// One test layer: a grid of solid or patterned tiles.
+    /// One sparse grayscale mask tile of a test layer.
+    #[derive(Clone)]
+    pub struct TestMaskTile {
+        pub block_id: u64,
+        pub width: u32,
+        pub height: u32,
+        pub pixels: Vec<u8>,
+    }
+
+    /// One test layer: a grid of solid or patterned tiles plus optional sparse mask tiles.
     pub struct TestLayer {
         pub desc: LayerDesc,
         pub tiles: Vec<Option<TestTile>>,
+        pub mask_tiles: Vec<Option<TestMaskTile>>,
+    }
+
+    impl TestLayer {
+        #[cfg_attr(
+            not(any(windows, target_os = "linux", target_os = "macos")),
+            allow(dead_code)
+        )]
+        pub fn set_mask_row_major(
+            &mut self,
+            mask: GpuLayerMask,
+            row_major: &[u8],
+            block_base: u64,
+        ) {
+            let tiles_x = mask.width.div_ceil(256);
+            let tiles_y = mask.height.div_ceil(256);
+            let mut tiles = Vec::with_capacity((tiles_x * tiles_y) as usize);
+            let mut any_non_default = false;
+            for ty in 0..tiles_y {
+                for tx in 0..tiles_x {
+                    let tw = mask.width.saturating_sub(tx * 256).min(256);
+                    let th = mask.height.saturating_sub(ty * 256).min(256);
+                    let mut pixels = Vec::with_capacity((tw * th) as usize);
+                    for row in 0..th {
+                        let start = ((ty * 256 + row) * mask.width + tx * 256) as usize;
+                        pixels.extend_from_slice(&row_major[start..start + tw as usize]);
+                    }
+                    if pixels.iter().all(|&byte| byte == mask.default_value) {
+                        tiles.push(None);
+                    } else {
+                        any_non_default = true;
+                        tiles.push(Some(TestMaskTile {
+                            block_id: block_base + u64::from(ty * tiles_x + tx) + 1,
+                            width: tw,
+                            height: th,
+                            pixels,
+                        }));
+                    }
+                }
+            }
+            let mut final_mask = mask;
+            final_mask.is_uniform = !any_non_default;
+            self.desc.mask = Some(final_mask);
+            self.mask_tiles = tiles;
+        }
     }
 
     /// A frame backed by owned test data.
@@ -298,7 +408,11 @@ pub(crate) mod tests {
                     )));
                 }
             }
-            self.layers.push(TestLayer { desc, tiles });
+            self.layers.push(TestLayer {
+                desc,
+                tiles,
+                mask_tiles: Vec::new(),
+            });
             self.layers.last_mut().expect("just pushed")
         }
     }
@@ -324,6 +438,251 @@ pub(crate) mod tests {
                 pixels,
             })
         }
+
+        fn mask_tile(&self, layer: usize, tx: u32, ty: u32) -> Option<MaskTileData<'_>> {
+            let layer = &self.layers[layer];
+            let mask = layer.desc.mask?;
+            let tiles_x = mask.width.div_ceil(256);
+            let tile = layer
+                .mask_tiles
+                .get((ty * tiles_x + tx) as usize)?
+                .as_ref()?;
+            Some(MaskTileData {
+                block_id: tile.block_id,
+                width: tile.width,
+                height: tile.height,
+                pixels: &tile.pixels,
+            })
+        }
+    }
+
+    fn parity_viewport() -> Viewport {
+        Viewport {
+            texture_width: 384,
+            texture_height: 320,
+            document_width: 300,
+            document_height: 260,
+            page_x: 0.0,
+            page_y: 0.0,
+            page_width: 384.0,
+            page_height: 320.0,
+        }
+    }
+
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub fn test_layer_desc(
+        uid: u64,
+        width: u32,
+        height: u32,
+        blend: BlendMode,
+        opacity: u8,
+    ) -> LayerDesc {
+        LayerDesc {
+            uid,
+            width,
+            height,
+            opacity,
+            blend,
+            adjustment: BasicAdjustment::NONE,
+            transform: LayerTransform::IDENTITY,
+            visible: true,
+            mask: None,
+            clipping_mask: false,
+        }
+    }
+
+    fn tint_layer_tiles(layer: &mut TestLayer, r_bias: u8, g_bias: u8, b_bias: u8, alpha: u8) {
+        let tint = |bytes: &mut [u8]| {
+            for px in bytes.as_chunks_mut::<4>().0 {
+                px[0] = px[0].wrapping_add(r_bias);
+                px[1] = px[1].wrapping_add(g_bias);
+                px[2] = px[2].wrapping_add(b_bias);
+                px[3] = alpha;
+            }
+        };
+        for tile in layer.tiles.iter_mut().flatten() {
+            tint(&mut tile.pixels);
+            for (_, _, mip) in &mut tile.mips {
+                tint(mip);
+            }
+        }
+    }
+
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub fn uniform_mask_frame(default_value: u8, inverted: bool, enabled: bool) -> TestFrame {
+        let mut frame = TestFrame::new(parity_viewport());
+        frame.push(test_layer_desc(101, 300, 260, BlendMode::Normal, 255), 2, 2);
+        let top = frame.push(test_layer_desc(102, 300, 260, BlendMode::Normal, 210), 2, 2);
+        tint_layer_tiles(top, 120, 40, 200, 255);
+        top.desc.mask = Some(GpuLayerMask {
+            enabled,
+            inverted,
+            default_value,
+            width: 300,
+            height: 260,
+            transform: LayerTransform::IDENTITY,
+            is_uniform: true,
+        });
+        frame
+    }
+
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub fn multi_tile_painted_mask_frame(
+        default_value: u8,
+        inverted: bool,
+        mask_transform: LayerTransform,
+        layer_transform: LayerTransform,
+        block_base: u64,
+    ) -> TestFrame {
+        let mut frame = TestFrame::new(parity_viewport());
+        frame.push(test_layer_desc(201, 300, 260, BlendMode::Normal, 255), 2, 2);
+        let top = frame.push(test_layer_desc(202, 300, 260, BlendMode::Normal, 230), 2, 2);
+        tint_layer_tiles(top, 90, 170, 50, 240);
+        top.desc.transform = layer_transform;
+        let (mw, mh) = (280u32, 270u32);
+        let mut mask_bytes = vec![default_value; (mw * mh) as usize];
+        for y in 0..mh {
+            for x in 0..mw {
+                // Span across both x=256 and y=256 tile seams with smooth gradients and sharp edges.
+                let val = if x < 24 && y < 24 {
+                    0
+                } else if x >= 244 && y >= 244 {
+                    ((x - 244) * 7 + (y - 244) * 9).min(255) as u8
+                } else {
+                    ((x * 3 + y * 5) % 256) as u8
+                };
+                mask_bytes[(y * mw + x) as usize] = val;
+            }
+        }
+        top.set_mask_row_major(
+            GpuLayerMask {
+                enabled: true,
+                inverted,
+                default_value,
+                width: mw,
+                height: mh,
+                transform: mask_transform,
+                is_uniform: false,
+            },
+            &mask_bytes,
+            block_base,
+        );
+        frame
+    }
+
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub fn clipping_run_frame(blend_a: BlendMode, blend_b: BlendMode) -> TestFrame {
+        let mut frame = TestFrame::new(parity_viewport());
+        // Layer 0: opaque backdrop so reading destination alpha instead of base alpha would fail.
+        let bg = frame.push(test_layer_desc(301, 300, 260, BlendMode::Normal, 255), 2, 2);
+        tint_layer_tiles(bg, 30, 80, 140, 255);
+
+        // Layer 1: translucent offset base layer with a painted mask.
+        let base = frame.push(test_layer_desc(302, 180, 160, BlendMode::Normal, 190), 1, 1);
+        tint_layer_tiles(base, 200, 50, 30, 220);
+        base.desc.transform = LayerTransform {
+            x: 45.0,
+            y: 35.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_degrees: 12.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let mut base_mask = vec![255u8; 180 * 160];
+        for y in 0..160u32 {
+            for x in 0..180u32 {
+                base_mask[(y * 180 + x) as usize] = if x < 40 {
+                    0
+                } else if x < 120 {
+                    ((x - 40) * 3).min(255) as u8
+                } else {
+                    255
+                };
+            }
+        }
+        base.set_mask_row_major(
+            GpuLayerMask {
+                enabled: true,
+                inverted: false,
+                default_value: 255,
+                width: 180,
+                height: 160,
+                transform: base.desc.transform,
+                is_uniform: false,
+            },
+            &base_mask,
+            30_000,
+        );
+
+        // Layer 2: clipped child 1 with non-Normal blend mode.
+        let child_a = frame.push(test_layer_desc(303, 300, 260, blend_a, 220), 2, 2);
+        tint_layer_tiles(child_a, 40, 210, 90, 240);
+        child_a.desc.clipping_mask = true;
+
+        // Layer 3: clipped child 2 with non-Normal blend mode and adjustment.
+        let child_b = frame.push(test_layer_desc(304, 300, 260, blend_b, 175), 2, 2);
+        tint_layer_tiles(child_b, 220, 140, 40, 255);
+        child_b.desc.clipping_mask = true;
+        child_b.desc.adjustment = BasicAdjustment {
+            brightness: 15.0,
+            contrast: 20.0,
+            saturation: -10.0,
+        };
+
+        // Layer 4: unclipped top layer outside the clipping run.
+        let top = frame.push(test_layer_desc(305, 90, 80, BlendMode::Normal, 160), 1, 1);
+        tint_layer_tiles(top, 180, 30, 220, 255);
+        top.desc.transform.x = 180.0;
+        top.desc.transform.y = 140.0;
+
+        frame
+    }
+
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub fn hidden_base_and_orphan_clipping_frame() -> TestFrame {
+        let mut frame = TestFrame::new(parity_viewport());
+        // Layer 0: orphan clipped layer at bottom renders unclipped.
+        let orphan = frame.push(test_layer_desc(401, 140, 120, BlendMode::Normal, 255), 1, 1);
+        tint_layer_tiles(orphan, 190, 60, 40, 255);
+        orphan.desc.clipping_mask = true;
+
+        // Layer 1: hidden base layer hides its clipped child.
+        let hidden_base = frame.push(test_layer_desc(402, 200, 200, BlendMode::Normal, 255), 1, 1);
+        hidden_base.desc.visible = false;
+        let hidden_child = frame.push(test_layer_desc(403, 300, 260, BlendMode::Normal, 255), 2, 2);
+        tint_layer_tiles(hidden_child, 255, 255, 0, 255);
+        hidden_child.desc.clipping_mask = true;
+
+        // Layer 3: visible base + clipped child.
+        let visible_base = frame.push(test_layer_desc(404, 100, 100, BlendMode::Normal, 210), 1, 1);
+        tint_layer_tiles(visible_base, 30, 140, 220, 255);
+        visible_base.desc.transform.x = 150.0;
+        visible_base.desc.transform.y = 110.0;
+        let visible_child = frame.push(
+            test_layer_desc(405, 300, 260, BlendMode::Overlay, 200),
+            2,
+            2,
+        );
+        tint_layer_tiles(visible_child, 230, 190, 60, 255);
+        visible_child.desc.clipping_mask = true;
+
+        frame
     }
 
     #[test]

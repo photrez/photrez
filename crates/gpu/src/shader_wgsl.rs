@@ -6,10 +6,11 @@
 
 pub const VERTEX_ENTRY: &str = "vs_main";
 pub const COMPOSITE_ENTRY: &str = "fs_composite";
+pub const COMPOSITE_CLIP_BASE_ENTRY: &str = "fs_composite_clip_base";
 pub const BLIT_ENTRY: &str = "fs_blit";
 
-/// Byte size of the std140-aligned `CompositeParams` uniform block (`9 * 16`).
-pub const COMPOSITE_PARAMS_BYTES: u64 = 144;
+/// Byte size of the std140-aligned `CompositeParams` uniform block (`13 * 16`).
+pub const COMPOSITE_PARAMS_BYTES: u64 = 208;
 
 fn blend_switch_wgsl() -> String {
     let arms = [
@@ -52,12 +53,29 @@ struct CompositeParams {
     misc: vec4<u32>,
     crop: vec4<f32>,
     crop_pivot: vec4<f32>,
+    mask_size: vec4<f32>,
+    mask_transform: vec4<f32>,
+    mask_rotation: vec4<f32>,
+    mask_misc: vec4<u32>,
+};
+
+struct EvalResult {
+    color: vec4<f32>,
+    base_alpha: f32,
+};
+
+struct ClipBaseOut {
+    @location(0) color: vec4<f32>,
+    @location(1) base_alpha: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: CompositeParams;
 @group(0) @binding(1) var tiles: texture_2d_array<f32>;
 @group(0) @binding(2) var indirection: texture_2d_array<u32>;
 @group(0) @binding(3) var destination: texture_2d<f32>;
+@group(0) @binding(4) var mask_tiles: texture_2d_array<f32>;
+@group(0) @binding(5) var mask_indirection: texture_2d_array<u32>;
+@group(0) @binding(6) var clip_base_alpha: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_id: u32) -> @builtin(position) vec4<f32> {
@@ -70,6 +88,9 @@ fn div255(value: u32) -> u32 {
 }
 
 fn adjust_pixel(color: vec4<f32>) -> vec4<f32> {
+    if (params.adjust.x == 0.0 && params.adjust.y == 0.0 && params.adjust.z == 0.0) {
+        return color;
+    }
     let brightness = clamp(params.adjust.x, -100.0, 100.0);
     let contrast = clamp(params.adjust.y, -100.0, 100.0);
     let saturation = clamp(params.adjust.z, -100.0, 100.0);
@@ -130,6 +151,65 @@ fn load_texel(position: vec2<i32>) -> vec4<f32> {
     let local = vec2<u32>(position) % vec2<u32>(256u);
     let raw = textureLoad(tiles, vec2<i32>(local), i32(slice), 0);
     return adjust_pixel(raw);
+}
+
+fn load_mask_texel(position: vec2<i32>) -> f32 {
+    let default_norm = params.mask_size.z / 255.0;
+    if (position.x < 0 || position.y < 0) {
+        return default_norm;
+    }
+    let tile = vec2<u32>(position) / vec2<u32>(256u);
+    if (tile.x >= 64u || tile.y >= 64u) {
+        return default_norm;
+    }
+    let slice = textureLoad(mask_indirection, vec2<i32>(tile), i32(params.mask_misc.z), 0).r;
+    if (slice == 0xFFFFu) {
+        return default_norm;
+    }
+    let local = vec2<u32>(position) % vec2<u32>(256u);
+    return textureLoad(mask_tiles, vec2<i32>(local), i32(slice), 0).r;
+}
+
+fn sample_mask(document: vec2<f32>) -> u32 {
+    if (params.mask_misc.x == 1u) {
+        return u32(round(clamp(params.mask_size.w, 0.0, 255.0)));
+    }
+    var signed_scale = params.mask_transform.zw;
+    if (params.mask_rotation.z > 0.5) {
+        signed_scale.x = -signed_scale.x;
+    }
+    if (params.mask_rotation.w > 0.5) {
+        signed_scale.y = -signed_scale.y;
+    }
+    var raw = u32(round(clamp(params.mask_size.z, 0.0, 255.0)));
+    if (signed_scale.x != 0.0 && signed_scale.y != 0.0
+        && params.mask_size.x > 0.0 && params.mask_size.y > 0.0) {
+        let centre = params.mask_transform.xy + params.mask_size.xy * abs(params.mask_transform.zw) * 0.5;
+        let relative = document - centre;
+        let local = vec2<f32>(
+            relative.x * params.mask_rotation.x + relative.y * params.mask_rotation.y,
+            -relative.x * params.mask_rotation.y + relative.y * params.mask_rotation.x,
+        );
+        let uv = local / signed_scale + params.mask_size.xy * 0.5;
+        if (uv.x >= 0.0 && uv.x < params.mask_size.x && uv.y >= 0.0 && uv.y < params.mask_size.y) {
+            let max_coord = max(params.mask_size.xy - vec2<f32>(1.0), vec2<f32>(0.0));
+            let sample_pos = clamp(uv - vec2<f32>(0.5), vec2<f32>(0.0), max_coord);
+            let p0 = vec2<i32>(floor(sample_pos));
+            let p1 = min(p0 + vec2<i32>(1), vec2<i32>(params.mask_size.xy) - vec2<i32>(1));
+            let frac = sample_pos - floor(sample_pos);
+            let s00 = load_mask_texel(p0);
+            let s10 = load_mask_texel(vec2<i32>(p1.x, p0.y));
+            let s01 = load_mask_texel(vec2<i32>(p0.x, p1.y));
+            let s11 = load_mask_texel(p1);
+            let top = s00 + (s10 - s00) * frac.x;
+            let bottom = s01 + (s11 - s01) * frac.x;
+            raw = u32(round(clamp(top + (bottom - top) * frac.y, 0.0, 1.0) * 255.0));
+        }
+    }
+    if (params.mask_misc.y != 0u) {
+        return 255u - raw;
+    }
+    return raw;
 }
 
 fn sample_layer(position: vec2<f32>, mip_dimensions: vec2<u32>) -> vec4<f32> {
@@ -239,13 +319,15 @@ fn blended_channel(
     return min((premul * 255u + out_alpha / 2u) / out_alpha, 255u);
 }
 
-@fragment
-fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = position.xy;
+fn eval_composite(pixel: vec2<f32>) -> EvalResult {
+    var result: EvalResult;
+    result.base_alpha = 0.0;
+    let dst_color = textureLoad(destination, vec2<i32>(pixel), 0);
     let document = texture_to_document(pixel);
     if (document.x < 0.0 || document.y < 0.0
         || document.x >= params.viewport.z || document.y >= params.viewport.w) {
-        return textureLoad(destination, vec2<i32>(pixel), 0);
+        result.color = dst_color;
+        return result;
     }
     let mip_scale = exp2(params.layer_size.w);
     let mip_dimensions = vec2<u32>(ceil(params.layer_size.xy / mip_scale));
@@ -254,22 +336,34 @@ fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     let covered = layer_coverage(pixel);
     var src = vec4<u32>(round(clamp(sampled, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
     src.a = u32(round(f32(src.a) * covered));
+    if (params.mask_misc.x != 0u) {
+        let mask_val = sample_mask(document);
+        src.a = div255(src.a * mask_val);
+    }
     let opacity = u32(params.layer_size.z);
+    result.base_alpha = f32(div255(src.a * opacity)) / 255.0;
+    if (params.mask_misc.w != 0u) {
+        let clip_norm = textureLoad(clip_base_alpha, vec2<i32>(pixel), 0).r;
+        let clip_a = u32(round(clamp(clip_norm, 0.0, 1.0) * 255.0));
+        src.a = div255(src.a * clip_a);
+    }
     let src_alpha = div255(src.a * opacity);
-    let dst_color = textureLoad(destination, vec2<i32>(pixel), 0);
     let dst = vec4<u32>(round(dst_color * 255.0));
     if (src_alpha == 0u) {
-        return dst_color;
+        result.color = dst_color;
+        return result;
     }
     let mode = params.misc.x;
     if (mode == 0u && src_alpha == 255u) {
-        return vec4<f32>(src) / 255.0;
+        result.color = vec4<f32>(vec3<f32>(src.rgb), 255.0) / 255.0;
+        return result;
     }
     let inv = 255u - src_alpha;
     let dst_alpha = dst.a;
     let out_alpha = min(src_alpha + div255(dst_alpha * inv), 255u);
     if (out_alpha == 0u) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        result.color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return result;
     }
     var rgb: vec3<u32>;
     if (mode == 0u) {
@@ -285,7 +379,22 @@ fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
             blended_channel(mode, dst.z, src.z, src_alpha, dst_alpha, inv, out_alpha),
         );
     }
-    return vec4<f32>(vec3<f32>(rgb), f32(out_alpha)) / 255.0;
+    result.color = vec4<f32>(vec3<f32>(rgb), f32(out_alpha)) / 255.0;
+    return result;
+}
+
+@fragment
+fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return eval_composite(position.xy).color;
+}
+
+@fragment
+fn fs_composite_clip_base(@builtin(position) position: vec4<f32>) -> ClipBaseOut {
+    let evaluated = eval_composite(position.xy);
+    return ClipBaseOut(
+        evaluated.color,
+        vec4<f32>(evaluated.base_alpha, 0.0, 0.0, 1.0),
+    );
 }
 "#,
     );
@@ -319,6 +428,7 @@ mod tests {
         let source = composite_wgsl();
         assert!(source.contains(&format!("fn {VERTEX_ENTRY}(")));
         assert!(source.contains(&format!("fn {COMPOSITE_ENTRY}(")));
+        assert!(source.contains(&format!("fn {COMPOSITE_CLIP_BASE_ENTRY}(")));
         assert!(source.contains("0xFFFFu"));
         assert!(source.contains("var<uniform>"));
         assert!(!source.contains("var<storage"), "must stay GLES 3.0 safe");

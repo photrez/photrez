@@ -18,7 +18,10 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// A directory of `<hash>_<profile>.dxbc` files.
+/// Disk cache format/schema version; bump whenever shader bindings or semantics change.
+pub const SHADER_CACHE_VERSION: &str = "v2";
+
+/// A directory of `<hash>_<version>_<profile>.dxbc` files.
 #[derive(Clone, Debug)]
 pub struct ShaderCache {
     root: PathBuf,
@@ -55,11 +58,15 @@ impl ShaderCache {
 
     /// Cache file for one source text and profile.
     pub fn path(&self, source: &str, profile: &str) -> PathBuf {
-        let mut hashed = source.as_bytes().to_vec();
+        let mut hashed = SHADER_CACHE_VERSION.as_bytes().to_vec();
+        hashed.push(0);
+        hashed.extend_from_slice(source.as_bytes());
         hashed.push(0);
         hashed.extend_from_slice(profile.as_bytes());
-        self.root
-            .join(format!("{:016x}_{profile}.dxbc", fnv1a64(&hashed)))
+        self.root.join(format!(
+            "{:016x}_{SHADER_CACHE_VERSION}_{profile}.dxbc",
+            fnv1a64(&hashed)
+        ))
     }
 
     pub fn load(&self, source: &str, profile: &str) -> Option<Vec<u8>> {
@@ -110,7 +117,10 @@ mod tests {
         assert_eq!(cache.load("source", "ps_4_1"), Some(b"DXBCdata".to_vec()));
         assert_eq!(cache.load("source", "ps_5_0"), None);
         let path = cache.path("source", "ps_4_1");
-        assert!(path.ends_with(format!("{:016x}_ps_4_1.dxbc", fnv1a64(b"source\0ps_4_1"))));
+        assert!(path.ends_with(format!(
+            "{:016x}_{SHADER_CACHE_VERSION}_ps_4_1.dxbc",
+            fnv1a64(b"v2\0source\0ps_4_1")
+        )));
         fs::write(&path, b"not bytecode").expect("write");
         assert_eq!(cache.load("source", "ps_4_1"), None);
         let _ = fs::remove_dir_all(&root);
