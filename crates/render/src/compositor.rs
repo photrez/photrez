@@ -245,6 +245,7 @@ enum LayerSource<'a> {
 
 struct ResolvedMask<'a> {
     grid: Option<&'a MaskGrid>,
+    uniform: bool,
     width: u32,
     height: u32,
     default_value: u8,
@@ -258,9 +259,11 @@ impl<'a> ResolvedMask<'a> {
         if !meta.enabled {
             return None;
         }
+        let uniform = grid.is_none_or(MaskGrid::is_uniform);
         let exact_offsets = exact_layer_offsets(&meta.transform);
         Some(Self {
             grid,
+            uniform,
             width: meta.width,
             height: meta.height,
             default_value: meta.default_value,
@@ -278,21 +281,17 @@ impl<'a> ResolvedMask<'a> {
         }
     }
 
-    fn is_uniform(&self) -> bool {
-        self.grid.is_none_or(MaskGrid::is_uniform)
-    }
-
     fn is_fully_hidden(&self) -> bool {
-        self.is_uniform() && self.effective_default() == 0
+        self.uniform && self.effective_default() == 0
     }
 
     fn is_identity(&self) -> bool {
-        self.is_uniform() && self.effective_default() == 255
+        self.uniform && self.effective_default() == 255
     }
 
     fn sample(&self, doc_x: usize, doc_y: usize) -> u8 {
         let raw = if let Some(grid) = self.grid {
-            if grid.is_uniform() || self.width == 0 || self.height == 0 {
+            if self.uniform || self.width == 0 || self.height == 0 {
                 self.default_value
             } else if let Some((ox, oy)) = self.exact_offsets {
                 let mx = doc_x as i64 - ox;
@@ -313,14 +312,14 @@ impl<'a> ResolvedMask<'a> {
                     self.default_value
                 }
             } else {
-                sample_transformed_mask(
+                sample_transformed_mask_point(
                     grid,
                     self.width,
                     self.height,
                     self.default_value,
                     self.transform,
-                    doc_x,
-                    doc_y,
+                    doc_x as f64 + 0.5,
+                    doc_y as f64 + 0.5,
                 )
             }
         } else {
@@ -330,14 +329,42 @@ impl<'a> ResolvedMask<'a> {
     }
 }
 
-fn sample_transformed_mask(
+/// Sample a layer mask at a document-space point using the compositor's exact transform and bilinear rule.
+pub fn sample_mask_at_doc_point(
+    meta: &LayerMaskMeta,
+    grid: Option<&MaskGrid>,
+    uniform: bool,
+    doc_x: f64,
+    doc_y: f64,
+) -> u8 {
+    let raw = if let Some(grid) = grid {
+        if uniform || meta.width == 0 || meta.height == 0 {
+            meta.default_value
+        } else {
+            sample_transformed_mask_point(
+                grid,
+                meta.width,
+                meta.height,
+                meta.default_value,
+                &meta.transform,
+                doc_x,
+                doc_y,
+            )
+        }
+    } else {
+        meta.default_value
+    };
+    if meta.inverted { 255 - raw } else { raw }
+}
+
+fn sample_transformed_mask_point(
     grid: &MaskGrid,
     mask_w: u32,
     mask_h: u32,
     default_value: u8,
     transform: &Transform2D,
-    doc_x: usize,
-    doc_y: usize,
+    doc_x: f64,
+    doc_y: f64,
 ) -> u8 {
     let width = f64::from(mask_w);
     let height = f64::from(mask_h);
@@ -350,8 +377,8 @@ fn sample_transformed_mask(
     let cy = transform.y + (height * transform.scale_y.abs()) / 2.0;
     let theta = transform.rotation.to_radians();
     let (sin, cos) = theta.sin_cos();
-    let rx = doc_x as f64 + 0.5 - cx;
-    let ry = doc_y as f64 + 0.5 - cy;
+    let rx = doc_x - cx;
+    let ry = doc_y - cy;
     let local_x = rx * cos + ry * sin;
     let local_y = -rx * sin + ry * cos;
     let u = local_x / sx + width / 2.0;

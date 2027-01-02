@@ -297,9 +297,9 @@ mod tests {
     }
 
     #[test]
-    fn archive_budget_allows_200_layers_and_201_structural_entries() {
+    fn archive_budget_allows_200_layers_and_200_masks_within_structural_entries() {
         assert_eq!(MAX_LAYER_COUNT, 200);
-        assert_eq!(MAX_STRUCTURAL_ENTRIES, 201);
+        assert_eq!(MAX_STRUCTURAL_ENTRIES, 401);
         let mut budget = ArchiveBudget::new();
         budget.reserve_document_json(1).unwrap();
         for index in 0..MAX_LAYER_COUNT {
@@ -307,13 +307,24 @@ mod tests {
                 .reserve_layer(&format!("layer-{index}"), 1, 1, 1)
                 .unwrap();
         }
+        assert_eq!(budget.layer_count(), 200);
+        assert_eq!(budget.entry_count(), 201);
+        assert!(matches!(
+            budget.reserve_layer("overflow", 1, 1, 1),
+            Err(ServiceError::ResourceLimit(_))
+        ));
+        for index in 0..MAX_LAYER_COUNT {
+            budget
+                .reserve_mask(&format!("layer-{index}"), 1, 1, 1)
+                .unwrap();
+        }
 
         assert_eq!(budget.layer_count(), 200);
         assert_eq!(budget.entry_count(), MAX_STRUCTURAL_ENTRIES);
-        assert_eq!(budget.total_decoded_bytes(), 800);
-        assert_eq!(budget.total_encoded_bytes(), 201);
+        assert_eq!(budget.total_decoded_bytes(), 1000);
+        assert_eq!(budget.total_encoded_bytes(), 401);
         assert!(matches!(
-            budget.reserve_layer("overflow", 1, 1, 1),
+            budget.reserve_mask("overflow", 1, 1, 1),
             Err(ServiceError::ResourceLimit(_))
         ));
         assert_eq!(budget.layer_count(), 200);

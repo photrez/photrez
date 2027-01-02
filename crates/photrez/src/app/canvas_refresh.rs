@@ -77,6 +77,7 @@ pub(crate) struct ProjectionLayer {
 
 pub(crate) struct ProjectionInput {
     pub(crate) layers: Vec<ProjectionLayer>,
+    pub(crate) masks: Vec<(String, Arc<photrez_core::raster::mask::MaskStateNode>)>,
 }
 
 impl ProjectionCache {
@@ -92,6 +93,19 @@ impl ProjectionCache {
                     };
                     if seen.insert(block.id()) {
                         bytes += block.lod0().len() as u64;
+                    }
+                }
+            }
+        }
+        let mut seen_masks = std::collections::HashSet::new();
+        for (_, mask) in &self.input.masks {
+            for ty in 0..mask.grid.tiles_h() {
+                for tx in 0..mask.grid.tiles_w() {
+                    let Some(block) = mask.grid.tile_block(tx, ty) else {
+                        continue;
+                    };
+                    if seen_masks.insert(block.id()) {
+                        bytes += block.bytes().len() as u64;
                     }
                 }
             }
@@ -113,6 +127,11 @@ impl photrez_core::render::RenderInput for ProjectionInput {
             grid: &layer.state.grid,
             lod: 0,
         })
+    }
+
+    fn layer_mask(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerMask<'_>> {
+        let (_, mask) = self.masks.iter().find(|(id, _)| id == layer_id)?;
+        Some(photrez_core::render::RenderLayerMask { grid: &mask.grid })
     }
 }
 
@@ -148,6 +167,10 @@ impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
             grid,
             lod,
         })
+    }
+
+    fn layer_mask(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerMask<'_>> {
+        self.inner.layer_mask(layer_id)
     }
 }
 
@@ -185,6 +208,12 @@ pub(crate) fn scale_content_to_display(
         layer.transform.y *= scale_y;
         layer.transform.scale_x *= scale_x;
         layer.transform.scale_y *= scale_y;
+        if let Some(mask) = layer.mask.as_mut() {
+            mask.transform.x *= scale_x;
+            mask.transform.y *= scale_y;
+            mask.transform.scale_x *= scale_x;
+            mask.transform.scale_y *= scale_y;
+        }
         if !layer.width.is_finite() || !layer.height.is_finite() {
             continue;
         }
@@ -863,7 +892,13 @@ impl App {
                 state: canonical.current_state(),
             });
         }
-        let input = Arc::new(ProjectionInput { layers });
+        let mut masks = Vec::new();
+        for layer in &content.layers {
+            if let Some(mask) = loaded.document.get_mask(&layer.id) {
+                masks.push((layer.id.clone(), mask.current_state()));
+            }
+        }
+        let input = Arc::new(ProjectionInput { layers, masks });
         self.navigator_preview_key = Some(key.clone());
         self.navigator_preview_generation = self.navigator_preview_generation.wrapping_add(1);
         let generation = self.navigator_preview_generation;
@@ -1607,11 +1642,17 @@ impl App {
                 state,
             });
         }
+        let mut masks = Vec::new();
+        for layer in content.layers {
+            if let Some(mask) = loaded.document.get_mask(&layer.id) {
+                masks.push((layer.id.clone(), mask.current_state()));
+            }
+        }
         let cache = Arc::new(ProjectionCache {
             doc_id: doc_id.to_string(),
             version,
             content: content.to_ptz_content(),
-            input: Arc::new(ProjectionInput { layers }),
+            input: Arc::new(ProjectionInput { layers, masks }),
         });
         self.projection_cache = Some(Arc::clone(&cache));
         Some(cache)
@@ -1792,7 +1833,13 @@ impl App {
                     state: canonical.current_state(),
                 });
             }
-            (content, ProjectionInput { layers }, version)
+            let mut masks = Vec::new();
+            for layer in &content.layers {
+                if let Some(mask) = loaded.document.get_mask(&layer.id) {
+                    masks.push((layer.id.clone(), mask.current_state()));
+                }
+            }
+            (content, ProjectionInput { layers, masks }, version)
         };
         self.canvas_refresh_generation = self.canvas_refresh_generation.wrapping_add(1);
         self.canvas_refresh_active = true;
@@ -1929,6 +1976,7 @@ mod tests {
                 epoch: 1,
                 state: Arc::new(StateNode::new(TileGrid::from_row_major(3, 3, &pixels), 1)),
             }],
+            masks: Vec::new(),
         };
         (content, input)
     }
@@ -2695,6 +2743,7 @@ mod tests {
                 epoch: 1,
                 state: Arc::new(StateNode::new(grid, 1)),
             }],
+            masks: Vec::new(),
         };
         (content, input)
     }

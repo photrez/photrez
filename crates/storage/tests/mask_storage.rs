@@ -12,23 +12,40 @@ use photrez_storage::save_stream::SaveStream;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-fn temp_dir(label: &str) -> PathBuf {
-    let unique = format!(
-        "photrez-mask-storage-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_nanos()
-    );
-    let dir = std::env::temp_dir().join(unique);
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    std::fs::canonicalize(&dir).expect("canonicalize temp dir")
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        let unique = format!(
+            "photrez-mask-storage-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(std::fs::canonicalize(&dir).expect("canonicalize temp dir"))
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 #[test]
 fn ptz_v4_round_trip_preserves_uniform_and_painted_masks_and_clipping() {
-    let dir = temp_dir("roundtrip");
+    let guard = TempDirGuard::new("roundtrip");
+    let dir = guard.path().clone();
     let files =
         RootFileIo::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).expect("root io");
     let path = dir.join("masked.ptz");
@@ -97,7 +114,6 @@ fn ptz_v4_round_trip_preserves_uniform_and_painted_masks_and_clipping() {
         .save_to_no_replace(&files, &path, &SaveStream)
         .expect("save v4");
 
-    // Verify uniform mask emits no PNG entry while painted mask emits masks/top.png.
     let bytes = std::fs::read(&path).expect("read archive");
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("open zip");
     assert!(zip.by_name("masks/top.png").is_ok());
@@ -119,8 +135,6 @@ fn ptz_v4_round_trip_preserves_uniform_and_painted_masks_and_clipping() {
     let bg_mask = reopened.document.get_mask("background").expect("bg mask");
     assert!(bg_mask.grid().is_uniform());
     assert_eq!(bg_mask.grid().byte_size(), 0);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn write_custom_zip(path: &PathBuf, entries: &[(&str, &[u8])]) {
@@ -136,7 +150,8 @@ fn write_custom_zip(path: &PathBuf, entries: &[(&str, &[u8])]) {
 
 #[test]
 fn loader_rejects_path_traversal_orphan_and_mismatched_mask_entries() {
-    let dir = temp_dir("security");
+    let guard = TempDirGuard::new("security");
+    let dir = guard.path().clone();
     let files =
         RootFileIo::new(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).expect("root io");
     let valid_layer_png = photrez_core::pixel::export::encode_image(4, 4, &[255; 64], "png", 100)
@@ -218,6 +233,4 @@ fn loader_rejects_path_traversal_orphan_and_mismatched_mask_entries() {
         ],
     );
     assert!(load_document_candidate(&files, &orphan_path).is_err());
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -153,6 +153,11 @@ impl DocumentCore {
         let Some(bottom) = self.layers.get(bottom_pos).cloned() else {
             return Ok(());
         };
+        if selection_splits_clipping_run(&self.layers.0, &[pos, bottom_pos]) {
+            return Err(e_invalid(
+                "mergeDown cannot split an active clipping mask group",
+            ));
+        }
         let name = bottom.name.clone();
         let locked = bottom.locked || top.locked;
         let blend_mode = bottom.blend_mode.clone();
@@ -228,6 +233,15 @@ impl DocumentCore {
         if selected.len() < 2 {
             return Ok(());
         }
+        let mut positions: Vec<usize> = selected
+            .iter()
+            .filter_map(|s| self.layers.position_by_id(&s.id))
+            .collect();
+        if selection_splits_clipping_run(&self.layers.0, &positions) {
+            return Err(e_invalid(
+                "mergeSelected cannot split an active clipping mask group",
+            ));
+        }
         let name = selected[0].name.clone();
         let locked = selected.iter().any(|l| l.locked);
         let (x, y, w, h) = resolve_merge_bounds(self, bounds)?;
@@ -262,10 +276,6 @@ impl DocumentCore {
         };
         // Remove all selected ids in descending index order (keeps indices
         // stable), then insert the merged node at the highest selected position.
-        let mut positions: Vec<usize> = selected
-            .iter()
-            .filter_map(|s| self.layers.position_by_id(&s.id))
-            .collect();
         let Some(highest_pos) = positions.iter().copied().min() else {
             return Ok(());
         };
@@ -499,4 +509,27 @@ impl DocumentCore {
         self.finish_forward(_e);
         Ok(())
     }
+}
+
+fn selection_splits_clipping_run(layers: &[std::sync::Arc<PtzLayer>], selected: &[usize]) -> bool {
+    let mut base = layers.len();
+    while base > 0 {
+        base -= 1;
+        if layers[base].clipping_mask == Some(true) {
+            continue;
+        }
+        let mut top = base;
+        while top > 0 && layers[top - 1].clipping_mask == Some(true) {
+            top -= 1;
+        }
+        if top < base {
+            let selected_in_run = (top..=base).filter(|idx| selected.contains(idx)).count();
+            let run_len = base - top + 1;
+            if selected_in_run > 0 && selected_in_run < run_len {
+                return true;
+            }
+        }
+        base = top;
+    }
+    false
 }

@@ -242,6 +242,43 @@ impl Document {
                 }
                 Ok(())
             }
+            Command::ApplyLayerMask { id, pixels } => {
+                let Some(px_in) = pixels else {
+                    return Ok(());
+                };
+                if !px_in.width.is_finite()
+                    || !px_in.height.is_finite()
+                    || px_in.width < 1.0
+                    || px_in.height < 1.0
+                    || px_in.width.fract() != 0.0
+                    || px_in.height.fract() != 0.0
+                    || px_in.width > 16_384.0
+                    || px_in.height > 16_384.0
+                {
+                    return Err(err(
+                        "applyLayerMask pixel dimensions must be integral within 1..=16384",
+                    ));
+                }
+                let Some(existing) = self.layers.get(id) else {
+                    return Err(err("applyLayerMask target layer has no pixel buffer"));
+                };
+                let w = px_in.width as u32;
+                let h = px_in.height as u32;
+                if existing.width != w || existing.height != h {
+                    return Err(err(
+                        "applyLayerMask pixel dimensions do not match the canonical buffer",
+                    ));
+                }
+                let expected_len = (w as usize)
+                    .checked_mul(h as usize)
+                    .and_then(|n| n.checked_mul(4));
+                if expected_len != Some(px_in.rgba.len()) {
+                    return Err(err(
+                        "applyLayerMask rgba length does not match the canonical buffer",
+                    ));
+                }
+                Ok(())
+            }
             Command::ApplyCrop {
                 width,
                 height,
@@ -812,14 +849,21 @@ impl Document {
                         if let Some(px) = self.layers.get(&layer_id) {
                             px.grid().prewarm_mips();
                         }
-                        self.history.attach_pixel_deltas(
-                            entry_index,
-                            vec![PixelDelta {
-                                layer_id,
-                                before,
-                                after,
-                            }],
-                        );
+                        if let Some(pixel_entry_index) = self
+                            .history
+                            .entries
+                            .iter()
+                            .position(|entry| entry.seq == entry_seq)
+                        {
+                            self.history.attach_pixel_deltas(
+                                pixel_entry_index,
+                                vec![PixelDelta {
+                                    layer_id,
+                                    before,
+                                    after,
+                                }],
+                            );
+                        }
                     }
                 }
                 PendingMaskOp::Crop {
@@ -921,24 +965,7 @@ fn bake_mask_into_raster(
     let l_cx = layer_transform.x + (lw * layer_transform.scale_x.abs()) / 2.0;
     let l_cy = layer_transform.y + (lh * layer_transform.scale_y.abs()) / 2.0;
     let (l_sin, l_cos) = layer_transform.rotation.to_radians().sin_cos();
-
-    let mw = f64::from(mask_meta.width);
-    let mh = f64::from(mask_meta.height);
-    let m_sx = mask_meta.transform.scale_x
-        * if mask_meta.transform.flip_h {
-            -1.0
-        } else {
-            1.0
-        };
-    let m_sy = mask_meta.transform.scale_y
-        * if mask_meta.transform.flip_v {
-            -1.0
-        } else {
-            1.0
-        };
-    let m_cx = mask_meta.transform.x + (mw * mask_meta.transform.scale_x.abs()) / 2.0;
-    let m_cy = mask_meta.transform.y + (mh * mask_meta.transform.scale_y.abs()) / 2.0;
-    let (m_sin, m_cos) = mask_meta.transform.rotation.to_radians().sin_cos();
+    let uniform = grid.is_none_or(crate::raster::mask::MaskGrid::is_uniform);
 
     for y in 0..height {
         for x in 0..width {
@@ -946,29 +973,9 @@ fn bake_mask_into_raster(
             let ly = (f64::from(y) + 0.5 - lh / 2.0) * l_sy;
             let doc_x = l_cx + lx * l_cos - ly * l_sin;
             let doc_y = l_cy + lx * l_sin + ly * l_cos;
-            let raw = if let Some(grid) = grid {
-                if grid.is_uniform()
-                    || m_sx == 0.0
-                    || m_sy == 0.0
-                    || mask_meta.width == 0
-                    || mask_meta.height == 0
-                {
-                    mask_meta.default_value
-                } else {
-                    let rx = doc_x - m_cx;
-                    let ry = doc_y - m_cy;
-                    let u = (rx * m_cos + ry * m_sin) / m_sx + mw / 2.0;
-                    let v = (-rx * m_sin + ry * m_cos) / m_sy + mh / 2.0;
-                    if u < 0.0 || u >= mw || v < 0.0 || v >= mh {
-                        mask_meta.default_value
-                    } else {
-                        grid.pixel_at(u.floor() as u32, v.floor() as u32)
-                    }
-                }
-            } else {
-                mask_meta.default_value
-            };
-            let mask_val = if mask_meta.inverted { 255 - raw } else { raw };
+            let mask_val = crate::render::compositor::sample_mask_at_doc_point(
+                mask_meta, grid, uniform, doc_x, doc_y,
+            );
             let idx = (y as usize * width as usize + x as usize) * 4 + 3;
             if let Some(alpha) = rgba.get_mut(idx) {
                 let prod = u32::from(*alpha) * u32::from(mask_val);

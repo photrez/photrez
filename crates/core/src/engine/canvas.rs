@@ -330,6 +330,8 @@ impl DocumentCore {
                     && rot == 0.0
                     && export_scale_x == 1.0
                     && export_scale_y == 1.0
+                    && x.fract() == 0.0
+                    && y.fract() == 0.0
                     && mask.transform == identity_transform()
                 {
                     mask.width = final_w.round().max(1.0) as u32;
@@ -376,6 +378,8 @@ impl DocumentCore {
                 && rot == 0.0
                 && export_scale_x == 1.0
                 && export_scale_y == 1.0
+                && x.fract() == 0.0
+                && y.fract() == 0.0
                 && self
                     .layers
                     .get(i)
@@ -386,8 +390,8 @@ impl DocumentCore {
                     .push(crate::engine::mask::PendingMaskOp::Crop {
                         entry_seq,
                         layer_id: changed.id.clone(),
-                        crop_x: x.round() as i64,
-                        crop_y: y.round() as i64,
+                        crop_x: x as i64,
+                        crop_y: y as i64,
                         width: final_w.round().max(1.0) as u32,
                         height: final_h.round().max(1.0) as u32,
                     });

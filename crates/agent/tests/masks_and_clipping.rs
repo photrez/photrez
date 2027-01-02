@@ -112,7 +112,6 @@ fn agent_mask_clipping_inspect_and_render_workflow() {
     assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
     assert_eq!(&rgba[8..12], &[255, 0, 0, 255]);
 
-    // Invert mask + clip layer + remove mask.
     let inverted_ptz = dir.join("inverted.ptz");
     agent
         .run(Operation::SetLayerMaskOptions {
@@ -124,6 +123,19 @@ fn agent_mask_clipping_inspect_and_render_workflow() {
             output: inverted_ptz.clone(),
         })
         .expect("set options");
+    let opts_inspect = agent
+        .run(Operation::Inspect {
+            path: inverted_ptz.clone(),
+        })
+        .expect("inspect options");
+    let opts_red = opts_inspect["layers"]
+        .as_array()
+        .expect("layers")
+        .iter()
+        .find(|l| l["layer_id"] == "red")
+        .expect("red layer");
+    assert_eq!(opts_red["mask"]["inverted"], true);
+    assert_eq!(opts_red["mask"]["linked"], false);
     let clipped_ptz = dir.join("clipped.ptz");
     agent
         .run(Operation::SetClippingMask {
@@ -249,6 +261,21 @@ fn cli_mask_and_clipping_subcommands_round_trip() {
     ]);
     assert_eq!(opt_res["ok"], true);
     assert_eq!(opt_res["changed"], true);
+    let opts_insp = run(&[
+        "inspect",
+        "--read-root",
+        dir_str,
+        "--json",
+        opts.to_str().expect("utf8"),
+    ]);
+    let opts_top = opts_insp["layers"]
+        .as_array()
+        .expect("layers")
+        .iter()
+        .find(|l| l["layer_id"] == "top")
+        .expect("top");
+    assert_eq!(opts_top["mask"]["inverted"], true);
+    assert_eq!(opts_top["mask"]["linked"], false);
     let clip_res = run(&[
         "set-clipping-mask",
         "--read-root",

@@ -735,6 +735,13 @@ impl App {
                     .document
                     .add_mask_state(new_id, mask_state);
             }
+            let dx = transform.x - source_layer.transform.x;
+            let dy = transform.y - source_layer.transform.y;
+            let mask = source_layer.mask.clone().map(|mut mask| {
+                mask.transform.x += dx;
+                mask.transform.y += dy;
+                mask
+            });
             let command = Command::AddLayerWithState {
                 id: new_id.clone(),
                 name: source_layer.name.clone(),
@@ -753,7 +760,7 @@ impl App {
                 lock_transparency,
                 lock_position,
                 lock_rotation,
-                mask: source_layer.mask.clone(),
+                mask,
                 clipping_mask: source_layer.clipping_mask,
             };
             let applied = self

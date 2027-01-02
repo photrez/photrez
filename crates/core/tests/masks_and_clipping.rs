@@ -286,3 +286,301 @@ fn duplicate_crop_and_transform_canvas_preserve_masks_and_undo() {
     doc.apply_command((Command::Undo, None)).expect("undo crop");
     assert_eq!(doc.get_mask("top").expect("restored").pixel_at(0, 0), 10);
 }
+
+#[test]
+fn linked_mask_pivots_around_layer_center_on_rotation_and_scale() {
+    let mut doc = Document::new();
+    doc.add_layer("small", 4, 4, vec![255; 4 * 4 * 4])
+        .expect("seed small");
+    doc.seed(PtzDocumentContent {
+        id: "doc1".into(),
+        name: "Pivot".into(),
+        width: 8.0,
+        height: 8.0,
+        layers: vec![PtzLayer {
+            id: "small".into(),
+            name: "Small".into(),
+            layer_type: LayerType::Raster,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: None,
+            lock_transparency: None,
+            lock_position: None,
+            lock_rotation: None,
+            has_adjustments: None,
+            basic_adjustment: None,
+            resource_id: Some(1),
+            blend_mode: BlendMode::Normal,
+            transform: identity(),
+            width: 4.0,
+            height: 4.0,
+            shape_params: None,
+            text_data: None,
+            mask: None,
+            clipping_mask: None,
+        }],
+        selection: None,
+    })
+    .expect("seed");
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "small".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("small", 0, 0, 1, 1, vec![0])
+        .expect("hide (0,0)");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "small".into(),
+            transform: TransformPatch {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 90.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("rotate 90");
+    let view = doc.view();
+    let meta = view.layers[0].mask.as_ref().expect("mask");
+    let grid = doc.get_mask("small").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            3.5,
+            0.5
+        ),
+        0
+    );
+}
+
+#[test]
+fn fractional_crop_preserves_bilinear_mask_and_canvas_flip_rejects_overflow() {
+    let mut doc = seeded_doc();
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("top", 0, 0, 1, 8, vec![0; 8])
+        .expect("hide col 0");
+
+    doc.apply_command((
+        Command::ApplyCrop {
+            x: 0.25,
+            y: 0.0,
+            width: 4.0,
+            height: 4.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: true,
+            fill_background: None,
+        },
+        None,
+    ))
+    .expect("fractional crop");
+    let view = doc.view();
+    let meta = view.layers[0].mask.as_ref().expect("mask");
+    let grid = doc.get_mask("top").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            0.5,
+            0.5
+        ),
+        64
+    );
+
+    doc.apply_command((Command::Undo, None)).expect("undo");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "top".into(),
+            transform: TransformPatch {
+                x: 1e308,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("move extreme");
+    doc.apply_command((
+        Command::SetLayerMaskFlags {
+            id: "top".into(),
+            enabled: None,
+            inverted: None,
+            linked: Some(false),
+        },
+        None,
+    ))
+    .expect("unlink");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "top".into(),
+            transform: TransformPatch {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("move back");
+    assert!(
+        doc.apply_command((
+            Command::TransformCanvas {
+                op: CanvasTransform::FlipHorizontal,
+            },
+            None,
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn merge_down_and_merge_selected_reject_splitting_clipping_runs() {
+    let mut doc = seeded_doc();
+    doc.add_layer("top2", 8, 8, vec![128; 8 * 8 * 4])
+        .expect("seed top2");
+    doc.apply_command((
+        Command::AddLayer {
+            id: "top2".into(),
+            name: "Top2".into(),
+            width: 8.0,
+            height: 8.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: None,
+            shape_params: None,
+            text_data: None,
+        },
+        None,
+    ))
+    .expect("add top2");
+    doc.apply_command((
+        Command::SetClippingMask {
+            id: "top".into(),
+            clipped: true,
+        },
+        None,
+    ))
+    .expect("clip top");
+    doc.apply_command((
+        Command::SetClippingMask {
+            id: "top2".into(),
+            clipped: true,
+        },
+        None,
+    ))
+    .expect("clip top2");
+
+    assert!(
+        doc.apply_command((
+            Command::MergeDown {
+                id: "top2".into(),
+                merged_id: "m1".into(),
+                bounds: None,
+            },
+            None,
+        ))
+        .is_err()
+    );
+    assert!(
+        doc.apply_command((
+            Command::MergeSelected {
+                ids: vec!["top2".into(), "top".into()],
+                merged_id: "m2".into(),
+                bounds: None,
+            },
+            None,
+        ))
+        .is_err()
+    );
+    doc.apply_command((
+        Command::MergeSelected {
+            ids: vec!["top2".into(), "top".into(), "bg".into()],
+            merged_id: "m3".into(),
+            bounds: None,
+        },
+        None,
+    ))
+    .expect("full clipping run merges cleanly");
+}
+
+#[test]
+fn apply_layer_mask_validates_pixels_uses_bilinear_and_survives_history_cap() {
+    let mut doc = seeded_doc();
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("top", 0, 0, 8, 8, vec![128; 64])
+        .expect("paint mask 128");
+
+    assert!(
+        doc.apply_command((
+            Command::ApplyLayerMask {
+                id: "top".into(),
+                pixels: Some(photrez_core::protocol::RasterizePixels {
+                    width: 8.0,
+                    height: 8.0,
+                    rgba: Vec::new(),
+                }),
+            },
+            None,
+        ))
+        .is_err()
+    );
+    assert!(doc.view().layers[0].mask.is_some());
+    assert!(doc.get_mask("top").is_some());
+
+    // Push 55 pixel-bearing mask edits to hit the 50-entry retention cap before baking.
+    for step in 0..55u8 {
+        doc.write_mask_region("top", 0, 0, 1, 1, vec![100 + (step % 50)])
+            .expect("paint step");
+    }
+    doc.write_mask_region("top", 0, 0, 1, 1, vec![128])
+        .expect("set 128");
+    doc.apply_command((
+        Command::ApplyLayerMask {
+            id: "top".into(),
+            pixels: None,
+        },
+        None,
+    ))
+    .expect("apply mask at cap");
+    assert_eq!(doc.get_layer("top").expect("top").to_row_major()[3], 128);
+    doc.apply_command((Command::Undo, None))
+        .expect("undo apply mask at cap");
+    assert!(doc.get_mask("top").is_some());
+    assert_eq!(doc.get_layer("top").expect("top").to_row_major()[3], 255);
+}

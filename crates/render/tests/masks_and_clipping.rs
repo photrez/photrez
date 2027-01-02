@@ -277,8 +277,7 @@ fn clipping_mask_runs_blend_modes_hidden_base_orphan_and_region_parity() {
         selection: None,
     };
     let full = composite_layers(&doc, &input).expect("full");
-    // Left half has blended pixels; right half must stay completely transparent!
-    assert!(full.pixels[3] > 0);
+    assert_eq!(&full.pixels[0..4], &[100, 128, 0, 255]);
     assert_eq!(&full.pixels[2 * 4..3 * 4], &[0, 0, 0, 0]);
 
     // Region parity: tiling 2x2 sub-regions must match full composite bit-for-bit.

@@ -85,6 +85,14 @@ impl DocumentCore {
                             normalize_rotation(-mask.transform.rotation)
                         }
                     };
+                    if ![mask.transform.x, mask.transform.y, mask.transform.rotation]
+                        .iter()
+                        .all(|value| value.is_finite())
+                    {
+                        return Err(e_invalid(
+                            "transformCanvas would place a layer mask at a non-finite coordinate",
+                        ));
+                    }
                 }
             }
             // Only a Background that still spans the canvas is the canonical
@@ -181,7 +189,7 @@ impl DocumentCore {
 
 /// The layer's true frame: shape rect, text Area box or Point ink, else the
 /// stored bitmap size.
-fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
+pub(crate) fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
     match layer.layer_type {
         LayerType::Shape => layer
             .shape_params

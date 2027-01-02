@@ -42,24 +42,64 @@ pub(crate) enum PendingMaskOp {
     },
 }
 
-pub(crate) fn apply_linked_mask_transform_delta(
+/// Apply a layer transform delta to a linked mask around the layer's pivot.
+pub fn apply_linked_mask_transform_delta(
     old_layer: &Transform2D,
     new_layer: &Transform2D,
+    frame_size: (f64, f64),
     mask: &mut LayerMaskMeta,
 ) {
     if !mask.linked {
         return;
     }
-    mask.transform.x += new_layer.x - old_layer.x;
-    mask.transform.y += new_layer.y - old_layer.y;
-    if old_layer.scale_x != 0.0 && old_layer.scale_x.is_finite() {
-        mask.transform.scale_x *= new_layer.scale_x / old_layer.scale_x;
-    }
-    if old_layer.scale_y != 0.0 && old_layer.scale_y.is_finite() {
-        mask.transform.scale_y *= new_layer.scale_y / old_layer.scale_y;
-    }
-    mask.transform.rotation =
+    let (lw, lh) = frame_size;
+    let mw = f64::from(mask.width);
+    let mh = f64::from(mask.height);
+    let old_cx = old_layer.x + (lw * old_layer.scale_x.abs()) / 2.0;
+    let old_cy = old_layer.y + (lh * old_layer.scale_y.abs()) / 2.0;
+    let new_cx = new_layer.x + (lw * new_layer.scale_x.abs()) / 2.0;
+    let new_cy = new_layer.y + (lh * new_layer.scale_y.abs()) / 2.0;
+    let old_sx = old_layer.scale_x * if old_layer.flip_h { -1.0 } else { 1.0 };
+    let old_sy = old_layer.scale_y * if old_layer.flip_v { -1.0 } else { 1.0 };
+    let new_sx = new_layer.scale_x * if new_layer.flip_h { -1.0 } else { 1.0 };
+    let new_sy = new_layer.scale_y * if new_layer.flip_v { -1.0 } else { 1.0 };
+    let rel_sx = if old_sx != 0.0 && old_sx.is_finite() {
+        new_sx / old_sx
+    } else {
+        1.0
+    };
+    let rel_sy = if old_sy != 0.0 && old_sy.is_finite() {
+        new_sy / old_sy
+    } else {
+        1.0
+    };
+    let mask_cx = mask.transform.x + (mw * mask.transform.scale_x.abs()) / 2.0;
+    let mask_cy = mask.transform.y + (mh * mask.transform.scale_y.abs()) / 2.0;
+    let (old_sin, old_cos) = old_layer.rotation.to_radians().sin_cos();
+    let (new_sin, new_cos) = new_layer.rotation.to_radians().sin_cos();
+    let rx = mask_cx - old_cx;
+    let ry = mask_cy - old_cy;
+    let ux = (rx * old_cos + ry * old_sin) * rel_sx;
+    let uy = (-rx * old_sin + ry * old_cos) * rel_sy;
+    let next_mask_cx = new_cx + ux * new_cos - uy * new_sin;
+    let next_mask_cy = new_cy + ux * new_sin + uy * new_cos;
+    let next_scale_x = mask.transform.scale_x * rel_sx.abs();
+    let next_scale_y = mask.transform.scale_y * rel_sy.abs();
+    let next_x = next_mask_cx - (mw * next_scale_x.abs()) / 2.0;
+    let next_y = next_mask_cy - (mh * next_scale_y.abs()) / 2.0;
+    let next_rotation =
         normalize_rotation(mask.transform.rotation + (new_layer.rotation - old_layer.rotation));
+    if ![next_x, next_y, next_scale_x, next_scale_y, next_rotation]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return;
+    }
+    mask.transform.x = next_x;
+    mask.transform.y = next_y;
+    mask.transform.scale_x = next_scale_x;
+    mask.transform.scale_y = next_scale_y;
+    mask.transform.rotation = next_rotation;
     if new_layer.flip_h != old_layer.flip_h {
         mask.transform.flip_h = !mask.transform.flip_h;
     }
@@ -251,6 +291,34 @@ impl DocumentCore {
         }
         if !matches!(layer.layer_type, LayerType::Raster) {
             return Err(e_invalid("applyLayerMask requires a raster layer"));
+        }
+        if let Some(px) = pixels.as_ref() {
+            if !px.width.is_finite()
+                || !px.height.is_finite()
+                || px.width < 1.0
+                || px.height < 1.0
+                || px.width.fract() != 0.0
+                || px.height.fract() != 0.0
+                || px.width > 16_384.0
+                || px.height > 16_384.0
+            {
+                return Err(e_invalid(
+                    "applyLayerMask pixel dimensions must be integral within 1..=16384",
+                ));
+            }
+            if px.width != layer.width || px.height != layer.height {
+                return Err(e_invalid(
+                    "applyLayerMask pixel dimensions do not match the target layer",
+                ));
+            }
+            let expected_len = (px.width as usize)
+                .checked_mul(px.height as usize)
+                .and_then(|n| n.checked_mul(4));
+            if expected_len != Some(px.rgba.len()) {
+                return Err(e_invalid(
+                    "applyLayerMask rgba length does not match layer dimensions",
+                ));
+            }
         }
         let Some(mask_meta) = layer.mask.take() else {
             return Err(e_invalid(&format!("layer {id} has no mask")));

@@ -199,12 +199,22 @@ fn limits_reject_invalid_values_and_preserve_budget_at_boundaries() {
             .unwrap();
     }
     assert_eq!(layers.layer_count(), MAX_LAYER_COUNT);
-    assert_eq!(layers.entry_count(), MAX_STRUCTURAL_ENTRIES);
+    assert_eq!(layers.entry_count(), 1 + MAX_LAYER_COUNT);
     assert!(matches!(
         layers.reserve_layer("overflow", 1, 1, 0),
         Err(ServiceError::ResourceLimit(_))
     ));
+    for index in 0..MAX_LAYER_COUNT {
+        layers
+            .reserve_mask(&format!("layer-{index}"), 1, 1, 0)
+            .unwrap();
+    }
     assert_eq!(layers.layer_count(), MAX_LAYER_COUNT);
+    assert_eq!(layers.entry_count(), MAX_STRUCTURAL_ENTRIES);
+    assert!(matches!(
+        layers.reserve_mask("overflow", 1, 1, 0),
+        Err(ServiceError::ResourceLimit(_))
+    ));
     assert_eq!(layers.entry_count(), MAX_STRUCTURAL_ENTRIES);
 }
 

@@ -154,10 +154,20 @@ impl App {
             .iter_mut()
             .find(|layer| layer.id == layer_id)
             .ok_or_else(|| "the transformed layer is missing".to_string())?;
+        let old_transform = layer.transform.clone();
+        let frame_size = super::transform_geometry::layer_frame_size(layer);
         let damage = matches!(layer.layer_type, LayerType::Raster)
             .then(|| layer_damage_bounds(base_transform, transform, layer.width, layer.height))
             .flatten();
         layer.transform = transform.clone();
+        if let Some(mask) = layer.mask.as_mut() {
+            photrez_core::apply_linked_mask_transform_delta(
+                &old_transform,
+                &layer.transform,
+                frame_size,
+                mask,
+            );
+        }
         let region = damage.and_then(damage_region);
         Ok((doc_id, content, region))
     }
@@ -193,7 +203,17 @@ impl App {
             } else {
                 can_update_region = false;
             }
+            let old_transform = layer.transform.clone();
+            let frame_size = super::transform_geometry::layer_frame_size(layer);
             layer.transform = transform.clone();
+            if let Some(mask) = layer.mask.as_mut() {
+                photrez_core::apply_linked_mask_transform_delta(
+                    &old_transform,
+                    &layer.transform,
+                    frame_size,
+                    mask,
+                );
+            }
         }
         let region = if can_update_region {
             damage.and_then(damage_region)
@@ -236,10 +256,14 @@ impl App {
             )
         };
         let mut layers = Vec::with_capacity(layer_ids.len());
+        let mut masks = Vec::new();
         for layer_id in layer_ids {
             let session = self.sessions.get(doc_id)?;
             let loaded = session.loaded_document();
             let layer = loaded.document.get_layer(&layer_id)?;
+            if let Some(mask) = loaded.document.get_mask(&layer_id) {
+                masks.push((layer_id.clone(), mask.current_state()));
+            }
             let epoch = layer.epoch();
             let (scaled_w, scaled_h, bytes) = crate::app::viewport_cache::cached_layer(
                 &mut self.viewport_cache,
@@ -251,7 +275,7 @@ impl App {
             )?;
             layers.push((layer_id, scaled_w, scaled_h, bytes));
         }
-        Some((scale, PreviewInput { layers }))
+        Some((scale, PreviewInput { layers, masks }))
     }
 
     /// Paint one drag frame at display scale: `content` and `region` are
@@ -490,6 +514,12 @@ fn scale_content(content: &mut PtzDocumentContent, scale: f64) -> (u32, u32) {
             }
             layer.transform.x *= scale;
             layer.transform.y *= scale;
+            if let Some(mask) = layer.mask.as_mut() {
+                mask.transform.x *= scale;
+                mask.transform.y *= scale;
+                mask.transform.scale_x *= scale;
+                mask.transform.scale_y *= scale;
+            }
         }
     }
     (content.width as u32, content.height as u32)
