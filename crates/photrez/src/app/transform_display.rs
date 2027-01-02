@@ -549,6 +549,8 @@ mod tests {
                 height,
                 shape_params: None,
                 text_data: None,
+                mask: None,
+                clipping_mask: None,
             }],
             selection: None,
         }

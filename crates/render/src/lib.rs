@@ -16,7 +16,9 @@ pub(crate) mod text;
 #[cfg(test)]
 mod test_input;
 
-pub use input::{RenderInput, RenderLayerPixels, RenderLayerRegion, RenderLayerTiles};
+pub use input::{
+    RenderInput, RenderLayerMask, RenderLayerPixels, RenderLayerRegion, RenderLayerTiles,
+};
 #[doc(hidden)]
 pub use text::reset_font_cache_for_test;
 pub use text::{

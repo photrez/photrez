@@ -396,5 +396,74 @@ fn encode_image_inner(
     Ok(encoded_bytes)
 }
 
+pub fn encode_grayscale_png(width: u32, height: u32, gray_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "Mask PNG dimensions overflow".to_string())?;
+    if gray_bytes.len() != expected {
+        return Err("Invalid grayscale buffer length for width and height".to_string());
+    }
+    let img_buffer =
+        image::ImageBuffer::<image::Luma<u8>, _>::from_raw(width, height, gray_bytes.to_vec())
+            .ok_or_else(|| "Failed to create grayscale ImageBuffer".to_string())?;
+    let mut encoded = Vec::new();
+    img_buffer
+        .write_to(&mut Cursor::new(&mut encoded), image::ImageFormat::Png)
+        .map_err(|error| format!("Failed to encode grayscale PNG: {error}"))?;
+    Ok(encoded)
+}
+
+pub fn decode_grayscale_png_into(
+    png_bytes: &[u8],
+    dst: &mut [u8],
+) -> Result<DecodedImageMeta, String> {
+    let (ihdr_width, ihdr_height) = png_ihdr_dimensions(png_bytes)
+        .ok_or_else(|| "PNG decode failed: invalid PNG header".to_string())?;
+    let need = (ihdr_width as usize)
+        .checked_mul(ihdr_height as usize)
+        .ok_or_else(|| "PNG dimensions too large".to_string())?;
+    if dst.len() < need {
+        return Err(format!("buffer too small: {} < {}", dst.len(), need));
+    }
+    let rgba_budget = need
+        .checked_mul(4)
+        .ok_or_else(|| "PNG decode allocation limit too large".to_string())?;
+    let destination_limit =
+        u64::try_from(rgba_budget).map_err(|_| "destination buffer too large".to_string())?;
+    let max_alloc = png_decode_max_alloc(rgba_budget, png_bytes.len())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(ihdr_width);
+    limits.max_image_height = Some(ihdr_height);
+    limits.max_alloc = Some(max_alloc);
+
+    let mut reader =
+        image::ImageReader::with_format(Cursor::new(png_bytes), image::ImageFormat::Png);
+    reader.limits(limits);
+    let decoder = reader
+        .into_decoder()
+        .map_err(|error| format!("PNG decode failed: {error}"))?;
+    let decoded_bytes = image::ImageDecoder::total_bytes(&decoder);
+    let native_limit = destination_limit.saturating_mul(2);
+    if decoded_bytes > native_limit {
+        return Err(format!(
+            "PNG decoded allocation too large: {decoded_bytes} > {native_limit}"
+        ));
+    }
+    let img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|error| format!("PNG decode failed: {error}"))?;
+    let luma = img.to_luma8();
+    let (width, height) = luma.dimensions();
+    let pixels = luma.as_raw();
+    if dst.len() < pixels.len() {
+        return Err(format!(
+            "buffer too small: {} < {}",
+            dst.len(),
+            pixels.len()
+        ));
+    }
+    dst[..pixels.len()].copy_from_slice(pixels);
+    Ok(DecodedImageMeta { width, height })
+}
+
 #[cfg(test)]
 mod tests;

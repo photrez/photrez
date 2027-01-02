@@ -36,6 +36,19 @@ pub fn decoded_rgba_bytes(width: u64, height: u64) -> Result<u64, ServiceError> 
     Ok(bytes)
 }
 
+pub fn decoded_mask_bytes(width: u64, height: u64) -> Result<u64, ServiceError> {
+    let bytes = width
+        .checked_mul(height)
+        .ok_or_else(|| ServiceError::ResourceLimit("decoded mask size overflow".into()))?;
+    validate_dimensions(width, height)?;
+    if bytes > MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(ServiceError::ResourceLimit(format!(
+            "decoded mask exceeds the per-document budget of {MAX_DOCUMENT_DECODED_RGBA_BYTES} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
 fn validate_dimensions(width: u64, height: u64) -> Result<(), ServiceError> {
     if width == 0 || height == 0 || width > MAX_LAYER_DIMENSION || height > MAX_LAYER_DIMENSION {
         return Err(ServiceError::Validation(
@@ -135,6 +148,45 @@ impl ArchiveBudget {
         self.total_decoded_bytes = total_decoded_bytes;
         self.total_encoded_bytes = total_encoded_bytes;
         self.layer_count = layer_count;
+        self.entry_count = entry_count;
+        Ok(())
+    }
+
+    pub fn reserve_mask(
+        &mut self,
+        layer_id: &str,
+        width: u64,
+        height: u64,
+        encoded_bytes: u64,
+    ) -> Result<(), ServiceError> {
+        validate_layer_id(layer_id)?;
+        let decoded_bytes = decoded_mask_bytes(width, height)?;
+        if !self.document_json_reserved {
+            return Err(ServiceError::Validation(
+                "document.json must be reserved before masks".into(),
+            ));
+        }
+        let entry_count = self
+            .entry_count
+            .checked_add(1)
+            .filter(|count| *count <= MAX_STRUCTURAL_ENTRIES)
+            .ok_or_else(|| ServiceError::ResourceLimit("archive entry limit exceeded".into()))?;
+        let total_decoded_bytes = self
+            .total_decoded_bytes
+            .checked_add(decoded_bytes)
+            .filter(|total| *total <= MAX_DOCUMENT_DECODED_RGBA_BYTES)
+            .ok_or_else(|| {
+                ServiceError::ResourceLimit("per-document decoded byte budget exceeded".into())
+            })?;
+        let total_encoded_bytes = self
+            .total_encoded_bytes
+            .checked_add(encoded_bytes)
+            .filter(|total| *total <= MAX_ARCHIVE_ENTRY_BYTES)
+            .ok_or_else(|| {
+                ServiceError::ResourceLimit("archive entry byte limit exceeded".into())
+            })?;
+        self.total_decoded_bytes = total_decoded_bytes;
+        self.total_encoded_bytes = total_encoded_bytes;
         self.entry_count = entry_count;
         Ok(())
     }

@@ -967,4 +967,76 @@ pub(super) static SPECS: &[Spec] = &[
             OUTPUT,
         ],
     },
+    Spec {
+        tool: "add_layer_mask",
+        cli: "add-layer-mask",
+        about: "Add a layer mask (reveal_all, hide_all, or grayscale PNG) and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "mode",
+                kind: FieldKind::Str,
+                desc: "Mask initialization mode: reveal_all (default) or hide_all",
+                optional: true,
+            },
+            Field {
+                name: "mask_image",
+                kind: FieldKind::Str,
+                desc: "Optional grayscale PNG mask file inside a read root",
+                optional: true,
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "remove_layer_mask",
+        cli: "remove-layer-mask",
+        about: "Remove a layer mask and write a new .ptz",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "set_layer_mask_options",
+        cli: "set-layer-mask-options",
+        about: "Set layer mask enabled, inverted, or linked flags and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "enabled",
+                kind: FieldKind::Bool,
+                desc: "Enable or disable mask evaluation",
+                optional: true,
+            },
+            Field {
+                name: "inverted",
+                kind: FieldKind::Bool,
+                desc: "Invert mask values",
+                optional: true,
+            },
+            Field {
+                name: "linked",
+                kind: FieldKind::Bool,
+                desc: "Link mask transforms with layer transforms",
+                optional: true,
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_clipping_mask",
+        cli: "set-clipping-mask",
+        about: "Attach or detach a layer as a clipping mask and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "clipped",
+                kind: FieldKind::Bool,
+                desc: "Whether the layer is clipped to the base layer below it",
+                optional: false,
+            },
+            OUTPUT,
+        ],
+    },
 ];

@@ -37,6 +37,8 @@ fn seed_content(doc_id: &str, layer_id: &str, width: f64, height: f64) -> PtzDoc
             height,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         }],
         selection: None,
     }

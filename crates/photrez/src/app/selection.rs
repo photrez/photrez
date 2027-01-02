@@ -1522,6 +1522,8 @@ impl App {
                 lock_transparency,
                 lock_position,
                 lock_rotation,
+                mask: None,
+                clipping_mask: None,
             };
             let applied = self
                 .sessions

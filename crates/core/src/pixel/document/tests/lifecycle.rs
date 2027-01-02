@@ -43,7 +43,8 @@ fn history_report(r: &crate::pixel::Document) -> (usize, usize, Vec<String>) {
             crate::engine::history::EntryPayload::MultiPixel { deltas } => {
                 deltas.iter().map(|d| d.layer_id.clone()).collect()
             }
-            crate::engine::history::EntryPayload::Native { .. } => Vec::new(),
+            crate::engine::history::EntryPayload::Native { .. }
+            | crate::engine::history::EntryPayload::Mask { .. } => Vec::new(),
         })
         .collect();
     affected.sort();

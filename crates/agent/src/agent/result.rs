@@ -107,6 +107,23 @@ impl Agent {
                     "layer_type": &layer.layer_type,
                     "text_data": &layer.text_data,
                     "shape_params": &layer.shape_params,
+                    "mask": layer.mask.as_ref().map(|mask| {
+                        let uniform = document
+                            .document
+                            .get_mask(&layer.id)
+                            .is_none_or(|stored| stored.grid().is_uniform());
+                        json!({
+                            "enabled": mask.enabled,
+                            "inverted": mask.inverted,
+                            "linked": mask.linked,
+                            "default_value": mask.default_value,
+                            "width": mask.width,
+                            "height": mask.height,
+                            "uniform": uniform,
+                            "transform": &mask.transform,
+                        })
+                    }),
+                    "clipping_mask": layer.is_clipped(),
                 })
             })
             .collect();

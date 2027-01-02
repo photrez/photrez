@@ -40,6 +40,7 @@ use crate::engine::history::PixelDelta;
 /// ```
 pub struct Document {
     pub(crate) layers: HashMap<String, PixelLayer>,
+    pub(crate) masks: HashMap<String, crate::raster::MaskLayer>,
     /// Single authoritative history cursor for this document. Pixel deltas are
     /// stored as `EntryPayload::Pixel` entries here, holding the same
     /// `Arc<StateNode>` allocations the layers re-anchor to.
@@ -59,6 +60,7 @@ impl Document {
     pub fn new() -> Self {
         Self {
             layers: HashMap::new(),
+            masks: HashMap::new(),
             history: DocumentCore::new(),
             prepared_canvas_transform: None,
         }
@@ -76,6 +78,7 @@ impl Document {
     /// Drop the layer's pixel storage (layer removed).
     pub fn remove_layer(&mut self, layer_id: &str) {
         self.layers.remove(layer_id);
+        self.masks.remove(layer_id);
     }
 
     /// Reclaim pixel layers no longer reachable from live metadata or retained history.
@@ -84,8 +87,12 @@ impl Document {
             return;
         }
         let mut reachable = std::collections::HashSet::with_capacity(self.history.layers.0.len());
+        let mut reachable_masks = std::collections::HashSet::new();
         for layer in self.history.layers.iter() {
             reachable.insert(layer.id.as_str());
+            if layer.mask.is_some() {
+                reachable_masks.insert(layer.id.as_str());
+            }
         }
         for entry in &self.history.entries {
             match &entry.payload {
@@ -93,13 +100,20 @@ impl Document {
                     before,
                     after,
                     pixel_deltas,
+                    mask_deltas,
                     ..
                 } => {
                     for layer in before.iter().chain(after.iter()) {
                         reachable.insert(layer.id.as_str());
+                        if layer.mask.is_some() {
+                            reachable_masks.insert(layer.id.as_str());
+                        }
                     }
                     for delta in pixel_deltas {
                         reachable.insert(delta.layer_id.as_str());
+                    }
+                    for delta in mask_deltas {
+                        reachable_masks.insert(delta.layer_id.as_str());
                     }
                 }
                 crate::engine::history::EntryPayload::Pixel { layer_id, .. } => {
@@ -110,9 +124,14 @@ impl Document {
                         reachable.insert(delta.layer_id.as_str());
                     }
                 }
+                crate::engine::history::EntryPayload::Mask { layer_id, .. } => {
+                    reachable_masks.insert(layer_id.as_str());
+                }
             }
         }
         self.layers.retain(|id, _| reachable.contains(id.as_str()));
+        self.masks
+            .retain(|id, _| reachable_masks.contains(id.as_str()));
     }
 
     /// COW the change regions into the layer's canonical grid and return the
@@ -304,6 +323,27 @@ impl Document {
         }
         if let Some(plan) = self.history.pending_rasterize.take() {
             self.apply_rasterize_pixels(plan);
+        }
+        let mask_ops = std::mem::take(&mut self.history.pending_mask_ops);
+        if !mask_ops.is_empty() {
+            self.apply_pending_mask_ops(mask_ops);
+        }
+        let pending_masks = std::mem::take(&mut self.history.pending_masks);
+        for (layer_id, node) in pending_masks {
+            match node {
+                Some(state) => {
+                    if let Some(mask) = self.masks.get_mut(&layer_id) {
+                        mask.set_current(state);
+                        mask.bump_epoch();
+                    } else {
+                        self.masks
+                            .insert(layer_id, crate::raster::MaskLayer::from_state(state));
+                    }
+                }
+                None => {
+                    self.masks.remove(&layer_id);
+                }
+            }
         }
         let pending = std::mem::take(&mut self.history.pending_pixels);
         let mut handoffs = Vec::with_capacity(pending.len());
@@ -608,6 +648,251 @@ impl Document {
         self.prepared_canvas_transform = Some((layer_id.to_string(), layer_epoch, after));
     }
 
+    fn apply_pending_mask_ops(&mut self, ops: Vec<crate::engine::mask::PendingMaskOp>) {
+        use crate::engine::history::MaskDelta;
+        use crate::engine::mask::PendingMaskOp;
+        use crate::raster::mask::MaskStateNode;
+
+        for op in ops {
+            match op {
+                PendingMaskOp::Create {
+                    entry_seq,
+                    layer_id,
+                    width,
+                    height,
+                    default_value,
+                } => {
+                    let mask = crate::raster::MaskLayer::new(width, height, default_value);
+                    let after = mask.current_state();
+                    self.masks.insert(layer_id.clone(), mask);
+                    if let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    {
+                        self.history.attach_mask_deltas(
+                            entry_index,
+                            vec![MaskDelta {
+                                layer_id,
+                                before: None,
+                                after: Some(after),
+                            }],
+                        );
+                    }
+                }
+                PendingMaskOp::Remove {
+                    entry_seq,
+                    layer_id,
+                } => {
+                    let before = self
+                        .masks
+                        .remove(&layer_id)
+                        .map(|mask| mask.current_state());
+                    if let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    {
+                        self.history.attach_mask_deltas(
+                            entry_index,
+                            vec![MaskDelta {
+                                layer_id,
+                                before,
+                                after: None,
+                            }],
+                        );
+                    }
+                }
+                PendingMaskOp::Clone {
+                    entry_seq,
+                    src_id,
+                    dst_id,
+                } => {
+                    let Some(state) = self.masks.get(&src_id).map(|m| m.current_state()) else {
+                        continue;
+                    };
+                    self.masks.insert(
+                        dst_id.clone(),
+                        crate::raster::MaskLayer::from_state(state.clone()),
+                    );
+                    if let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    {
+                        self.history.attach_mask_deltas(
+                            entry_index,
+                            vec![MaskDelta {
+                                layer_id: dst_id,
+                                before: None,
+                                after: Some(state),
+                            }],
+                        );
+                    }
+                }
+                PendingMaskOp::ApplyToRaster {
+                    entry_seq,
+                    layer_id,
+                    mask_meta,
+                    layer_transform,
+                    pixels,
+                } => {
+                    let before_mask = self
+                        .masks
+                        .remove(&layer_id)
+                        .map(|mask| mask.current_state());
+                    let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    else {
+                        continue;
+                    };
+                    self.history.attach_mask_deltas(
+                        entry_index,
+                        vec![MaskDelta {
+                            layer_id: layer_id.clone(),
+                            before: before_mask.clone(),
+                            after: None,
+                        }],
+                    );
+                    let Some((w, h, epoch)) = self
+                        .layers
+                        .get(&layer_id)
+                        .map(|px| (px.width, px.height, px.epoch()))
+                    else {
+                        continue;
+                    };
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    let baked_rgba = match pixels {
+                        Some(px_in) => {
+                            if px_in.rgba.len() != w as usize * h as usize * 4 {
+                                continue;
+                            }
+                            px_in.rgba
+                        }
+                        None => {
+                            let Some(px) = self.layers.get(&layer_id) else {
+                                continue;
+                            };
+                            let mut rgba = px.to_row_major();
+                            if mask_meta.enabled {
+                                let grid = before_mask.as_ref().map(|m| &m.grid);
+                                bake_mask_into_raster(
+                                    &mut rgba,
+                                    w,
+                                    h,
+                                    &layer_transform,
+                                    &mask_meta,
+                                    grid,
+                                );
+                            }
+                            rgba
+                        }
+                    };
+                    let patch = TilePatch {
+                        x: 0,
+                        y: 0,
+                        w: w as usize,
+                        h: h as usize,
+                        data: baked_rgba,
+                    };
+                    if let Some((before, after)) =
+                        self.cow_tiles(&layer_id, std::slice::from_ref(&patch), epoch)
+                    {
+                        if let Some(px) = self.layers.get_mut(&layer_id) {
+                            px.bump_epoch();
+                        }
+                        if let Some(px) = self.layers.get(&layer_id) {
+                            px.grid().prewarm_mips();
+                        }
+                        self.history.attach_pixel_deltas(
+                            entry_index,
+                            vec![PixelDelta {
+                                layer_id,
+                                before,
+                                after,
+                            }],
+                        );
+                    }
+                }
+                PendingMaskOp::Crop {
+                    entry_seq,
+                    layer_id,
+                    crop_x,
+                    crop_y,
+                    width,
+                    height,
+                } => {
+                    let Some(mask) = self.masks.get_mut(&layer_id) else {
+                        continue;
+                    };
+                    let before = mask.current_state();
+                    let next_grid = before.grid.crop(crop_x, crop_y, width, height);
+                    let after = Arc::new(MaskStateNode::new(next_grid, mask.epoch() + 1));
+                    mask.set_current(after.clone());
+                    mask.bump_epoch();
+                    if let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    {
+                        self.history.attach_mask_deltas(
+                            entry_index,
+                            vec![MaskDelta {
+                                layer_id,
+                                before: Some(before),
+                                after: Some(after),
+                            }],
+                        );
+                    }
+                }
+                PendingMaskOp::RemapCanvas {
+                    entry_seq,
+                    layer_id,
+                    op,
+                } => {
+                    let Some(mask) = self.masks.get_mut(&layer_id) else {
+                        continue;
+                    };
+                    let before = mask.current_state();
+                    let next_grid = match op {
+                        CanvasTransform::Rotate90Cw => before.grid.remap_90_cw(),
+                        CanvasTransform::Rotate90Ccw => before.grid.remap_90_ccw(),
+                        CanvasTransform::Rotate180 => before.grid.remap_180(),
+                        CanvasTransform::FlipHorizontal => before.grid.flip_horizontal(),
+                        CanvasTransform::FlipVertical => before.grid.flip_vertical(),
+                    };
+                    let after = Arc::new(MaskStateNode::new(next_grid, mask.epoch() + 1));
+                    mask.set_current(after.clone());
+                    mask.bump_epoch();
+                    if let Some(entry_index) = self
+                        .history
+                        .entries
+                        .iter()
+                        .position(|entry| entry.seq == entry_seq)
+                    {
+                        self.history.attach_mask_deltas(
+                            entry_index,
+                            vec![MaskDelta {
+                                layer_id,
+                                before: Some(before),
+                                after: Some(after),
+                            }],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Re-anchor the layer to a replayed state and bump its epoch. A layer with
     /// no buffer reports epoch 0; the cursor move stays authoritative.
     fn write_restored_tiles(&mut self, layer_id: &str, node: &Arc<StateNode>) -> u64 {
@@ -618,6 +903,78 @@ impl Document {
         // changed, and it keeps the epoch counter monotonic for derived caches.
         layer.set_current(node.clone());
         layer.bump_epoch()
+    }
+}
+
+fn bake_mask_into_raster(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    layer_transform: &crate::document::content::Transform2D,
+    mask_meta: &crate::document::content::LayerMaskMeta,
+    grid: Option<&crate::raster::mask::MaskGrid>,
+) {
+    let lw = f64::from(width);
+    let lh = f64::from(height);
+    let l_sx = layer_transform.scale_x * if layer_transform.flip_h { -1.0 } else { 1.0 };
+    let l_sy = layer_transform.scale_y * if layer_transform.flip_v { -1.0 } else { 1.0 };
+    let l_cx = layer_transform.x + (lw * layer_transform.scale_x.abs()) / 2.0;
+    let l_cy = layer_transform.y + (lh * layer_transform.scale_y.abs()) / 2.0;
+    let (l_sin, l_cos) = layer_transform.rotation.to_radians().sin_cos();
+
+    let mw = f64::from(mask_meta.width);
+    let mh = f64::from(mask_meta.height);
+    let m_sx = mask_meta.transform.scale_x
+        * if mask_meta.transform.flip_h {
+            -1.0
+        } else {
+            1.0
+        };
+    let m_sy = mask_meta.transform.scale_y
+        * if mask_meta.transform.flip_v {
+            -1.0
+        } else {
+            1.0
+        };
+    let m_cx = mask_meta.transform.x + (mw * mask_meta.transform.scale_x.abs()) / 2.0;
+    let m_cy = mask_meta.transform.y + (mh * mask_meta.transform.scale_y.abs()) / 2.0;
+    let (m_sin, m_cos) = mask_meta.transform.rotation.to_radians().sin_cos();
+
+    for y in 0..height {
+        for x in 0..width {
+            let lx = (f64::from(x) + 0.5 - lw / 2.0) * l_sx;
+            let ly = (f64::from(y) + 0.5 - lh / 2.0) * l_sy;
+            let doc_x = l_cx + lx * l_cos - ly * l_sin;
+            let doc_y = l_cy + lx * l_sin + ly * l_cos;
+            let raw = if let Some(grid) = grid {
+                if grid.is_uniform()
+                    || m_sx == 0.0
+                    || m_sy == 0.0
+                    || mask_meta.width == 0
+                    || mask_meta.height == 0
+                {
+                    mask_meta.default_value
+                } else {
+                    let rx = doc_x - m_cx;
+                    let ry = doc_y - m_cy;
+                    let u = (rx * m_cos + ry * m_sin) / m_sx + mw / 2.0;
+                    let v = (-rx * m_sin + ry * m_cos) / m_sy + mh / 2.0;
+                    if u < 0.0 || u >= mw || v < 0.0 || v >= mh {
+                        mask_meta.default_value
+                    } else {
+                        grid.pixel_at(u.floor() as u32, v.floor() as u32)
+                    }
+                }
+            } else {
+                mask_meta.default_value
+            };
+            let mask_val = if mask_meta.inverted { 255 - raw } else { raw };
+            let idx = (y as usize * width as usize + x as usize) * 4 + 3;
+            if let Some(alpha) = rgba.get_mut(idx) {
+                let prod = u32::from(*alpha) * u32::from(mask_val);
+                *alpha = ((prod + 128 + ((prod + 128) >> 8)) >> 8) as u8;
+            }
+        }
     }
 }
 

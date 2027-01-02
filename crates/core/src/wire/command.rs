@@ -2,7 +2,8 @@
 // no serialization of their own: every JSON surface maps its own shape.
 
 use crate::document::content::{
-    BasicAdjustment, BlendMode, LayerType, SelectionState, ShapeParams, TextData, Transform2D,
+    BasicAdjustment, BlendMode, LayerMaskMeta, LayerType, SelectionState, ShapeParams, TextData,
+    Transform2D,
 };
 
 pub type DocumentVersion = u64;
@@ -112,6 +113,8 @@ pub enum Command {
         lock_transparency: Option<bool>,
         lock_position: Option<bool>,
         lock_rotation: Option<bool>,
+        mask: Option<LayerMaskMeta>,
+        clipping_mask: Option<bool>,
     },
     DeleteLayer {
         id: String,
@@ -374,6 +377,27 @@ pub enum Command {
     // the host op, which falls back to select-all (full canvas from seeded canonical
     // dims; canonical absent rejects with E_INVALID like SelectAll). No history entry.
     InvertSelection,
+    AddLayerMask {
+        id: String,
+        default_value: u8,
+    },
+    RemoveLayerMask {
+        id: String,
+    },
+    SetLayerMaskFlags {
+        id: String,
+        enabled: Option<bool>,
+        inverted: Option<bool>,
+        linked: Option<bool>,
+    },
+    SetClippingMask {
+        id: String,
+        clipped: bool,
+    },
+    ApplyLayerMask {
+        id: String,
+        pixels: Option<RasterizePixels>,
+    },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandResult {

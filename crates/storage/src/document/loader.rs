@@ -146,6 +146,8 @@ impl LoadedDocument {
             height: f64::from(height),
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let content = PtzDocumentContent {
             id: document_id.clone(),
@@ -181,12 +183,21 @@ struct ArchiveEntry {
 enum EntryName {
     Document,
     Layer(String),
+    Mask(String),
 }
 
 struct RasterMetadata {
     id: String,
     width: u32,
     height: u32,
+    entry: Option<ArchiveEntry>,
+}
+
+struct MaskMetadata {
+    id: String,
+    width: u32,
+    height: u32,
+    default_value: u8,
     entry: Option<ArchiveEntry>,
 }
 
@@ -232,6 +243,7 @@ pub fn load_document_candidate_with_progress(
     let mut seen_names = HashSet::with_capacity(archive.len());
     let mut document_entry: Option<ArchiveEntry> = None;
     let mut layer_entries = HashMap::new();
+    let mut mask_entries = HashMap::new();
     for index in 0..archive.len() {
         let file = archive.by_index(index).map_err(invalid_archive)?;
         if file.encrypted() || file.is_symlink() {
@@ -256,6 +268,9 @@ pub fn load_document_candidate_with_progress(
             EntryName::Document => document_entry = Some(entry),
             EntryName::Layer(layer_id) => {
                 layer_entries.insert(layer_id, entry);
+            }
+            EntryName::Mask(layer_id) => {
+                mask_entries.insert(layer_id, entry);
             }
         }
     }
@@ -297,7 +312,7 @@ pub fn load_document_candidate_with_progress(
         viewport,
     };
 
-    let rasters = validate_content(&content, layer_entries, &mut budget)?;
+    let (rasters, masks) = validate_content(&content, layer_entries, mask_entries, &mut budget)?;
     progress(0.20);
 
     let mut document = Document::new();
@@ -318,6 +333,22 @@ pub fn load_document_candidate_with_progress(
             .add_layer(&raster.id, raster.width, raster.height, pixels)
             .map_err(|error| validation(format!("cannot seed raster pixels: {error}")))?;
         progress(0.20 + 0.70 * ((index + 1) as f32 / raster_total as f32));
+    }
+    for mask in &masks {
+        if let Some(entry) = &mask.entry {
+            let bytes = decode_mask(&mut archive, entry, mask)?;
+            document
+                .add_mask_from_row_major(
+                    &mask.id,
+                    mask.width,
+                    mask.height,
+                    mask.default_value,
+                    &bytes,
+                )
+                .map_err(|error| validation(format!("cannot seed mask pixels: {error}")))?;
+        } else {
+            document.add_mask_layer(&mask.id, mask.width, mask.height, mask.default_value);
+        }
     }
     document
         .seed(content)
@@ -350,24 +381,35 @@ fn parse_entry_name(name: &str) -> Result<EntryName, ServiceError> {
     if name == "document.json" {
         return Ok(EntryName::Document);
     }
-    let Some(file_name) = name.strip_prefix("layers/") else {
-        return Err(validation("unexpected or unsafe project archive entry"));
-    };
-    let Some(layer_id) = file_name.strip_suffix(".png") else {
-        return Err(validation("unexpected or unsafe project archive entry"));
-    };
-    if layer_id.contains('/') || layer_id.contains('\\') {
-        return Err(validation("unexpected or unsafe project archive entry"));
+    if let Some(file_name) = name.strip_prefix("layers/") {
+        let Some(layer_id) = file_name.strip_suffix(".png") else {
+            return Err(validation("unexpected or unsafe project archive entry"));
+        };
+        if layer_id.contains('/') || layer_id.contains('\\') {
+            return Err(validation("unexpected or unsafe project archive entry"));
+        }
+        ptz_limits::validate_layer_id(layer_id)?;
+        return Ok(EntryName::Layer(layer_id.to_owned()));
     }
-    ptz_limits::validate_layer_id(layer_id)?;
-    Ok(EntryName::Layer(layer_id.to_owned()))
+    if let Some(file_name) = name.strip_prefix("masks/") {
+        let Some(layer_id) = file_name.strip_suffix(".png") else {
+            return Err(validation("unexpected or unsafe project archive entry"));
+        };
+        if layer_id.contains('/') || layer_id.contains('\\') {
+            return Err(validation("unexpected or unsafe project archive entry"));
+        }
+        ptz_limits::validate_layer_id(layer_id)?;
+        return Ok(EntryName::Mask(layer_id.to_owned()));
+    }
+    Err(validation("unexpected or unsafe project archive entry"))
 }
 
 fn validate_content(
     content: &PtzDocumentContent,
     mut layer_entries: HashMap<String, ArchiveEntry>,
+    mut mask_entries: HashMap<String, ArchiveEntry>,
     budget: &mut ArchiveBudget,
-) -> Result<Vec<RasterMetadata>, ServiceError> {
+) -> Result<(Vec<RasterMetadata>, Vec<MaskMetadata>), ServiceError> {
     if content.id.is_empty() {
         return Err(validation("document ID must not be empty"));
     }
@@ -385,6 +427,7 @@ fn validate_content(
 
     let mut ids = HashSet::with_capacity(content.layers.len());
     let mut rasters = Vec::new();
+    let mut masks = Vec::new();
     for layer in &content.layers {
         ptz_limits::validate_layer_id(&layer.id)?;
         if !ids.insert(layer.id.as_str()) {
@@ -440,13 +483,40 @@ fn validate_content(
                 ));
             }
         }
+        if let Some(mask_meta) = &layer.mask {
+            ptz_limits::decoded_mask_bytes(
+                u64::from(mask_meta.width),
+                u64::from(mask_meta.height),
+            )?;
+            let entry = mask_entries.remove(&layer.id);
+            if let Some(entry_ref) = &entry {
+                budget.reserve_mask(
+                    &layer.id,
+                    u64::from(mask_meta.width),
+                    u64::from(mask_meta.height),
+                    entry_ref.size,
+                )?;
+            }
+            masks.push(MaskMetadata {
+                id: layer.id.clone(),
+                width: mask_meta.width,
+                height: mask_meta.height,
+                default_value: mask_meta.default_value,
+                entry,
+            });
+        }
     }
     if !layer_entries.is_empty() {
         return Err(validation(
             "project raster entries do not match raster metadata",
         ));
     }
-    Ok(rasters)
+    if !mask_entries.is_empty() {
+        return Err(validation(
+            "project mask entries do not match mask metadata",
+        ));
+    }
+    Ok((rasters, masks))
 }
 
 pub(super) fn integer_dimension(
@@ -486,6 +556,37 @@ fn decode_raster<R: Read + Seek>(
     if (decoded.width(), decoded.height()) != (raster.width, raster.height) {
         return Err(validation(
             "decoded raster dimensions do not match document metadata",
+        ));
+    }
+    Ok(pixels)
+}
+
+fn decode_mask<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    entry: &ArchiveEntry,
+    mask: &MaskMetadata,
+) -> Result<Vec<u8>, ServiceError> {
+    let png_bytes = read_entry(archive, entry, MAX_ARCHIVE_ENTRY_BYTES)?;
+    if !png_bytes.starts_with(PNG_SIGNATURE) {
+        return Err(validation("mask entry does not have a PNG signature"));
+    }
+    let dimensions = png_dimensions(&png_bytes)
+        .map_err(|error| validation(format!("invalid mask PNG header: {error}")))?;
+    if (dimensions.width(), dimensions.height()) != (mask.width, mask.height) {
+        return Err(validation(
+            "mask PNG dimensions do not match document metadata",
+        ));
+    }
+    let decoded_size =
+        ptz_limits::decoded_mask_bytes(u64::from(mask.width), u64::from(mask.height))?;
+    let capacity = usize::try_from(decoded_size)
+        .map_err(|_| resource_limit("decoded mask size does not fit in memory"))?;
+    let mut pixels = vec![0; capacity];
+    let decoded = photrez_core::pixel::export::decode_grayscale_png_into(&png_bytes, &mut pixels)
+        .map_err(|error| validation(format!("invalid mask PNG data: {error}")))?;
+    if (decoded.width(), decoded.height()) != (mask.width, mask.height) {
+        return Err(validation(
+            "decoded mask dimensions do not match document metadata",
         ));
     }
     Ok(pixels)

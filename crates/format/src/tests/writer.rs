@@ -68,6 +68,8 @@ fn raster() -> PtzLayer {
         height: 600.0,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -116,6 +118,8 @@ fn shape() -> PtzLayer {
             arrow_head: false,
         }),
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -165,6 +169,8 @@ fn text() -> PtzLayer {
             strikethrough: Some(false),
             uppercase: Some(false),
         }),
+        mask: None,
+        clipping_mask: None,
     }
 }
 

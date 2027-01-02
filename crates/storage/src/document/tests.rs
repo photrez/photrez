@@ -123,6 +123,8 @@ fn typed_layer(
         height,
         shape_params,
         text_data,
+        mask: None,
+        clipping_mask: None,
     })
     .expect("typed layer serializes")
 }
@@ -251,7 +253,7 @@ fn unsupported_document_version_is_rejected() {
     let mut metadata: Value =
         serde_json::from_slice(&document_json(vec![raster_layer("layer-1", 1, 1)], 1, 1))
             .expect("fixture metadata parses");
-    metadata["version"] = json!(4);
+    metadata["version"] = json!(5);
     let metadata = serde_json::to_vec(&metadata).expect("metadata serializes");
     let bytes = archive(&[
         ("document.json", &metadata),

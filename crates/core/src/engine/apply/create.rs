@@ -130,6 +130,8 @@ impl DocumentCore {
                         LayerType::Text => text_data,
                         _ => None,
                     },
+                    mask: None,
+                    clipping_mask: None,
                 };
                 // Insert at the host-supplied index (clamped), not pushed at end.
                 self.layers = self.layers.insert_at(layer, index);
@@ -153,6 +155,8 @@ impl DocumentCore {
                 lock_transparency,
                 lock_position,
                 lock_rotation,
+                mask,
+                clipping_mask,
             } => {
                 if self.layers.0.len() >= crate::limits::MAX_LAYER_COUNT {
                     return Err(ProtocolError {
@@ -274,6 +278,8 @@ impl DocumentCore {
                         LayerType::Text => text_data,
                         _ => None,
                     },
+                    mask,
+                    clipping_mask,
                 };
                 self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
@@ -384,6 +390,8 @@ mod tests {
                 lock_transparency: Some(true),
                 lock_position: Some(true),
                 lock_rotation: Some(false),
+                mask: None,
+                clipping_mask: None,
             },
             None,
         ))
@@ -435,6 +443,8 @@ mod tests {
                 lock_transparency: None,
                 lock_position: None,
                 lock_rotation: None,
+                mask: None,
+                clipping_mask: None,
             },
             None,
         ))
@@ -476,6 +486,8 @@ mod tests {
                     lock_transparency: None,
                     lock_position: None,
                     lock_rotation: None,
+                    mask: None,
+                    clipping_mask: None,
                 },
                 None,
             ))

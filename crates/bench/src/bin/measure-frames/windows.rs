@@ -224,6 +224,8 @@ fn layered_fixture(width: u32, height: u32, layers: usize) -> Result<(u32, u32, 
             height: f64::from(height),
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         });
     }
     let content = PtzDocumentContent {

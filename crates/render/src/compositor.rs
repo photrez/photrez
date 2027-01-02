@@ -11,10 +11,11 @@
 use super::{shape, text};
 use crate::input::RenderInput;
 use photrez_document::content::{
-    BlendMode, DocumentView, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
+    BlendMode, DocumentView, LayerMaskMeta, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
 use photrez_document::layer_params::BasicAdjustment;
 use photrez_raster::kernel::{BasicAdjustmentKernel, apply_basic_adjustment};
+use photrez_raster::mask::MaskGrid;
 use photrez_raster::state_node::TileGrid;
 use std::borrow::{Borrow, Cow};
 use std::fmt;
@@ -242,6 +243,139 @@ enum LayerSource<'a> {
     Tiles { grid: &'a TileGrid, lod: u32 },
 }
 
+struct ResolvedMask<'a> {
+    grid: Option<&'a MaskGrid>,
+    width: u32,
+    height: u32,
+    default_value: u8,
+    inverted: bool,
+    transform: &'a Transform2D,
+    exact_offsets: Option<(i64, i64)>,
+}
+
+impl<'a> ResolvedMask<'a> {
+    fn from_layer(meta: &'a LayerMaskMeta, grid: Option<&'a MaskGrid>) -> Option<Self> {
+        if !meta.enabled {
+            return None;
+        }
+        let exact_offsets = exact_layer_offsets(&meta.transform);
+        Some(Self {
+            grid,
+            width: meta.width,
+            height: meta.height,
+            default_value: meta.default_value,
+            inverted: meta.inverted,
+            transform: &meta.transform,
+            exact_offsets,
+        })
+    }
+
+    fn effective_default(&self) -> u8 {
+        if self.inverted {
+            255 - self.default_value
+        } else {
+            self.default_value
+        }
+    }
+
+    fn is_uniform(&self) -> bool {
+        self.grid.is_none_or(MaskGrid::is_uniform)
+    }
+
+    fn is_fully_hidden(&self) -> bool {
+        self.is_uniform() && self.effective_default() == 0
+    }
+
+    fn is_identity(&self) -> bool {
+        self.is_uniform() && self.effective_default() == 255
+    }
+
+    fn sample(&self, doc_x: usize, doc_y: usize) -> u8 {
+        let raw = if let Some(grid) = self.grid {
+            if grid.is_uniform() || self.width == 0 || self.height == 0 {
+                self.default_value
+            } else if let Some((ox, oy)) = self.exact_offsets {
+                let mx = doc_x as i64 - ox;
+                let my = doc_y as i64 - oy;
+                if mx >= 0 && my >= 0 && (mx as u32) < self.width && (my as u32) < self.height {
+                    let lx = if self.transform.flip_h {
+                        self.width - 1 - mx as u32
+                    } else {
+                        mx as u32
+                    };
+                    let ly = if self.transform.flip_v {
+                        self.height - 1 - my as u32
+                    } else {
+                        my as u32
+                    };
+                    grid.pixel_at(lx, ly)
+                } else {
+                    self.default_value
+                }
+            } else {
+                sample_transformed_mask(
+                    grid,
+                    self.width,
+                    self.height,
+                    self.default_value,
+                    self.transform,
+                    doc_x,
+                    doc_y,
+                )
+            }
+        } else {
+            self.default_value
+        };
+        if self.inverted { 255 - raw } else { raw }
+    }
+}
+
+fn sample_transformed_mask(
+    grid: &MaskGrid,
+    mask_w: u32,
+    mask_h: u32,
+    default_value: u8,
+    transform: &Transform2D,
+    doc_x: usize,
+    doc_y: usize,
+) -> u8 {
+    let width = f64::from(mask_w);
+    let height = f64::from(mask_h);
+    let sx = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
+    let sy = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
+    if sx == 0.0 || sy == 0.0 {
+        return default_value;
+    }
+    let cx = transform.x + (width * transform.scale_x.abs()) / 2.0;
+    let cy = transform.y + (height * transform.scale_y.abs()) / 2.0;
+    let theta = transform.rotation.to_radians();
+    let (sin, cos) = theta.sin_cos();
+    let rx = doc_x as f64 + 0.5 - cx;
+    let ry = doc_y as f64 + 0.5 - cy;
+    let local_x = rx * cos + ry * sin;
+    let local_y = -rx * sin + ry * cos;
+    let u = local_x / sx + width / 2.0;
+    let v = local_y / sy + height / 2.0;
+    if u < 0.0 || u >= width || v < 0.0 || v >= height {
+        return default_value;
+    }
+    let sample_x = (u - 0.5).clamp(0.0, width - 1.0);
+    let sample_y = (v - 0.5).clamp(0.0, height - 1.0);
+    let x0 = sample_x.floor() as u32;
+    let y0 = sample_y.floor() as u32;
+    let x1 = (x0 + 1).min(mask_w - 1);
+    let y1 = (y0 + 1).min(mask_h - 1);
+    let fx = sample_x - f64::from(x0);
+    let fy = sample_y - f64::from(y0);
+    let p00 = f64::from(grid.pixel_at(x0, y0));
+    let p10 = f64::from(grid.pixel_at(x1, y0));
+    let p01 = f64::from(grid.pixel_at(x0, y1));
+    let p11 = f64::from(grid.pixel_at(x1, y1));
+    let top = p00 + (p10 - p00) * fx;
+    let bottom = p01 + (p11 - p01) * fx;
+    (top + (bottom - top) * fy).round().clamp(0.0, 255.0) as u8
+}
+
 /// One resolved layer: its source pixels read once from `RenderInput`, plus the
 /// geometry and blend parameters every band reuses.
 struct ResolvedLayer<'a> {
@@ -254,6 +388,9 @@ struct ResolvedLayer<'a> {
     adjustment: Option<&'a BasicAdjustment>,
     exact_offsets: Option<(i64, i64)>,
     bounds: Option<(f64, f64, f64, f64)>,
+    mask: Option<ResolvedMask<'a>>,
+    has_clipped_children: bool,
+    clipped_to_base: bool,
 }
 
 #[allow(clippy::too_many_arguments)] // the public seam's record plus the test-visible worker count
@@ -334,16 +471,30 @@ fn composite_document_in_region_with_workers<L: Borrow<PtzLayer>>(
     })
 }
 
+enum ClipBaseState {
+    Hidden,
+    Visible(usize),
+}
+
 fn resolve_layers<'a, L: Borrow<PtzLayer>>(
     layers: &'a [L],
     pixels: &'a dyn RenderInput,
     font_data: Option<&[u8]>,
     region: CompositeRegion,
 ) -> Result<Vec<ResolvedLayer<'a>>, CompositeError> {
-    let mut resolved = Vec::new();
+    let mut resolved: Vec<ResolvedLayer<'a>> = Vec::new();
+    let mut base_state: Option<ClipBaseState> = None;
+
     for layer in layers.iter().rev() {
         let layer: &'a PtzLayer = layer.borrow();
+        let is_clipped = layer.is_clipped();
         if !layer.visible || layer.opacity <= 0.0 {
+            if !is_clipped {
+                base_state = Some(ClipBaseState::Hidden);
+            }
+            continue;
+        }
+        if is_clipped && matches!(base_state, Some(ClipBaseState::Hidden)) {
             continue;
         }
         if !layer.opacity.is_finite() {
@@ -364,6 +515,44 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
                 layer_id: layer.id.clone(),
             });
         }
+
+        let mask = if let Some(meta) = layer.mask.as_ref() {
+            if meta.enabled {
+                if !transform_is_finite(&meta.transform) {
+                    return Err(CompositeError::UnsupportedTransform {
+                        layer_id: layer.id.clone(),
+                    });
+                }
+                let grid = pixels.layer_mask(&layer.id).map(|m| m.grid);
+                let resolved_mask = ResolvedMask::from_layer(meta, grid);
+                if resolved_mask
+                    .as_ref()
+                    .is_some_and(ResolvedMask::is_fully_hidden)
+                {
+                    if !is_clipped {
+                        base_state = Some(ClipBaseState::Hidden);
+                    }
+                    continue;
+                }
+                resolved_mask.filter(|m| !m.is_identity())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let clipped_to_base = if is_clipped {
+            if let Some(ClipBaseState::Visible(base_idx)) = base_state {
+                resolved[base_idx].has_clipped_children = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         if layer.layer_type == LayerType::Raster
             && let Some(region_pixels) =
                 pixels.layer_region(&layer.id, region.x, region.y, region.width, region.height)
@@ -428,6 +617,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
                     &transform,
                 )
             };
+            let idx = resolved.len();
             resolved.push(ResolvedLayer {
                 source: LayerSource::Rows(source),
                 width: region_pixels.width as usize,
@@ -438,7 +628,13 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
                 adjustment: None,
                 exact_offsets,
                 bounds,
+                mask,
+                has_clipped_children: false,
+                clipped_to_base,
             });
+            if !is_clipped {
+                base_state = Some(ClipBaseState::Visible(idx));
+            }
             continue;
         }
         // Shape and Text sources rasterize their whole bitmap; reject by cheap
@@ -469,12 +665,18 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
                 exact_offsets,
                 bounds,
             ) {
+                if !is_clipped {
+                    base_state = Some(ClipBaseState::Hidden);
+                }
                 continue;
             }
         }
         let exact_offsets = exact_layer_offsets(&layer.transform);
         let (width, height, source) = layer_source(layer, pixels, font_data)?;
         if width == 0 && height == 0 {
+            if !is_clipped {
+                base_state = Some(ClipBaseState::Hidden);
+            }
             continue;
         }
         // A tile-backed layer with no stored tile is transparent everywhere;
@@ -482,6 +684,9 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
         if let LayerSource::Tiles { grid, .. } = &source
             && grid.tile_count() == 0
         {
+            if !is_clipped {
+                base_state = Some(ClipBaseState::Hidden);
+            }
             continue;
         }
         let bounds = if exact_offsets.is_some() {
@@ -489,6 +694,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
         } else {
             transformed_bounds(width as usize, height as usize, &layer.transform)
         };
+        let idx = resolved.len();
         resolved.push(ResolvedLayer {
             source,
             width: width as usize,
@@ -499,26 +705,66 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             adjustment: layer.basic_adjustment.as_ref(),
             exact_offsets,
             bounds,
+            mask,
+            has_clipped_children: false,
+            clipped_to_base,
         });
+        if !is_clipped {
+            base_state = Some(ClipBaseState::Visible(idx));
+        }
     }
     Ok(resolved)
 }
 
+struct ClipTarget<'a> {
+    record_base_alpha: Option<&'a mut [u8]>,
+    clip_alpha: Option<&'a [u8]>,
+}
+
 fn composite_band(out: &mut [u8], region: CompositeRegion, layers: &[ResolvedLayer<'_>]) {
+    let mut clip_alpha: Option<Vec<u8>> = None;
     for layer in layers {
-        if !layer_intersects_region(
+        if !layer.clipped_to_base {
+            clip_alpha = None;
+        }
+        let intersects = layer_intersects_region(
             layer.width as u32,
             layer.height as u32,
             region,
             layer.exact_offsets,
             layer.bounds,
-        ) {
+        );
+        if layer.has_clipped_children {
+            let mut base_alpha = vec![0u8; region.width as usize * region.height as usize];
+            if intersects {
+                let target = ClipTarget {
+                    record_base_alpha: Some(&mut base_alpha),
+                    clip_alpha: None,
+                };
+                if layer.exact_offsets.is_some() {
+                    composite_exact(out, region, layer, target);
+                } else {
+                    composite_transformed(out, region, layer, target);
+                }
+            }
+            clip_alpha = Some(base_alpha);
             continue;
         }
+        if !intersects {
+            continue;
+        }
+        let target = ClipTarget {
+            record_base_alpha: None,
+            clip_alpha: if layer.clipped_to_base {
+                clip_alpha.as_deref()
+            } else {
+                None
+            },
+        };
         if layer.exact_offsets.is_some() {
-            composite_exact(out, region, layer);
+            composite_exact(out, region, layer, target);
         } else {
-            composite_transformed(out, region, layer);
+            composite_transformed(out, region, layer, target);
         }
     }
 }
@@ -868,7 +1114,12 @@ fn region_override_transform(
     }
 }
 
-fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {
+fn composite_exact(
+    out: &mut [u8],
+    region: CompositeRegion,
+    layer: &ResolvedLayer<'_>,
+    mut clip: ClipTarget<'_>,
+) {
     let layer_width = layer.width;
     let layer_height = layer.height;
     let transform = &*layer.transform;
@@ -900,6 +1151,8 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
         ((left - offset_x) as usize, (right - offset_x) as usize)
     };
     let width = (right - left) as usize;
+    let has_mask_or_clip =
+        layer.mask.is_some() || clip.record_base_alpha.is_some() || clip.clip_alpha.is_some();
     let kernel = layer
         .adjustment
         .filter(|adjustment| !adjustment_is_zero(adjustment))
@@ -937,13 +1190,24 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
                 } else {
                     layer_y
                 }) - source_y0;
-                let dst_start = (((y - region.y as i64) as usize * region.width as usize)
-                    + (left - region.x as i64) as usize)
-                    * 4;
+                let region_row_offset = ((y - region.y as i64) as usize * region.width as usize)
+                    + (left - region.x as i64) as usize;
+                let dst_start = region_row_offset * 4;
                 let dst_row = &mut out[dst_start..][..width * 4];
                 let src_start = source_y * crop_width * 4;
                 let src_row = &source[src_start..][..width * 4];
-                blend_exact_row(dst_row, src_row, layer);
+                if has_mask_or_clip {
+                    blend_exact_row_masked(
+                        dst_row,
+                        src_row,
+                        layer,
+                        (left as usize, y as usize),
+                        region_row_offset,
+                        &mut clip,
+                    );
+                } else {
+                    blend_exact_row(dst_row, src_row, layer);
+                }
             }
         }
         LayerSource::Tiles { grid, lod } => {
@@ -967,13 +1231,65 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
                 if let Some(kernel) = &kernel {
                     kernel.apply(&mut row);
                 }
-                let dst_start = (((y - region.y as i64) as usize * region.width as usize)
-                    + (left - region.x as i64) as usize)
-                    * 4;
+                let region_row_offset = ((y - region.y as i64) as usize * region.width as usize)
+                    + (left - region.x as i64) as usize;
+                let dst_start = region_row_offset * 4;
                 let dst_row = &mut out[dst_start..][..width * 4];
-                blend_exact_row(dst_row, &row, layer);
+                if has_mask_or_clip {
+                    blend_exact_row_masked(
+                        dst_row,
+                        &row,
+                        layer,
+                        (left as usize, y as usize),
+                        region_row_offset,
+                        &mut clip,
+                    );
+                } else {
+                    blend_exact_row(dst_row, &row, layer);
+                }
             }
         }
+    }
+}
+
+fn blend_exact_row_masked(
+    dst_row: &mut [u8],
+    src_row: &[u8],
+    layer: &ResolvedLayer<'_>,
+    doc_origin: (usize, usize),
+    region_row_offset: usize,
+    clip: &mut ClipTarget<'_>,
+) {
+    let dst_chunks = dst_row.as_chunks_mut::<4>().0;
+    let src_chunks = src_row.as_chunks::<4>().0;
+    let count = dst_chunks.len().min(src_chunks.len());
+    for col in 0..count {
+        let mut src = if layer.transform.flip_h {
+            src_chunks[count - 1 - col]
+        } else {
+            src_chunks[col]
+        };
+        if let Some(mask) = &layer.mask {
+            let mask_val = mask.sample(doc_origin.0 + col, doc_origin.1);
+            src[3] = div255(src[3] as u32 * mask_val as u32) as u8;
+        }
+        let region_idx = region_row_offset + col;
+        if let Some(base_buf) = clip.record_base_alpha.as_deref_mut()
+            && let Some(slot) = base_buf.get_mut(region_idx)
+        {
+            *slot = div255(src[3] as u32 * layer.opacity) as u8;
+        }
+        if let Some(clip_buf) = clip.clip_alpha {
+            let clip_val = clip_buf.get(region_idx).copied().unwrap_or(0);
+            if clip_val == 0 {
+                continue;
+            }
+            src[3] = div255(src[3] as u32 * clip_val as u32) as u8;
+        }
+        if src[3] == 0 {
+            continue;
+        }
+        source_over(&mut dst_chunks[col], src, layer.opacity, layer.blend_mode);
     }
 }
 
@@ -1061,7 +1377,12 @@ fn over_normal_opaque(dst: &mut [u8; 4], src: [u8; 4]) {
     dst[3] = out_a as u8;
 }
 
-fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {
+fn composite_transformed(
+    out: &mut [u8],
+    region: CompositeRegion,
+    layer: &ResolvedLayer<'_>,
+    clip: ClipTarget<'_>,
+) {
     let layer_width = layer.width;
     let layer_height = layer.height;
     let transform = &*layer.transform;
@@ -1140,9 +1461,17 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
             else {
                 return;
             };
-            composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
-                sample_bilinear(&source, crop_width, crop_height, u - offset_x, v - offset_y)
-            });
+            composite_sampled_window(
+                out,
+                region,
+                layer,
+                (x0, y0, x1, y1),
+                &geometry,
+                clip,
+                |u, v| {
+                    sample_bilinear(&source, crop_width, crop_height, u - offset_x, v - offset_y)
+                },
+            );
         }
         LayerSource::Tiles { grid, lod } => {
             let kernel = layer
@@ -1155,22 +1484,33 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
                         adjustment.saturation,
                     )
                 });
-            composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
-                sample_bilinear_from(
-                    |x, y| {
-                        let pixel =
-                            grid.pixel_at_lod(*lod, (source_x0 + x) as u32, (source_y0 + y) as u32);
-                        match &kernel {
-                            Some(kernel) => kernel.apply_pixel(pixel),
-                            None => pixel,
-                        }
-                    },
-                    crop_width,
-                    crop_height,
-                    u - offset_x,
-                    v - offset_y,
-                )
-            });
+            composite_sampled_window(
+                out,
+                region,
+                layer,
+                (x0, y0, x1, y1),
+                &geometry,
+                clip,
+                |u, v| {
+                    sample_bilinear_from(
+                        |x, y| {
+                            let pixel = grid.pixel_at_lod(
+                                *lod,
+                                (source_x0 + x) as u32,
+                                (source_y0 + y) as u32,
+                            );
+                            match &kernel {
+                                Some(kernel) => kernel.apply_pixel(pixel),
+                                None => pixel,
+                            }
+                        },
+                        crop_width,
+                        crop_height,
+                        u - offset_x,
+                        v - offset_y,
+                    )
+                },
+            );
         }
     }
 }
@@ -1195,6 +1535,7 @@ fn composite_sampled_window(
     layer: &ResolvedLayer<'_>,
     (x0, y0, x1, y1): (usize, usize, usize, usize),
     geometry: &SampleGeometry,
+    mut clip: ClipTarget<'_>,
     mut sample: impl FnMut(f64, f64) -> [u8; 4],
 ) {
     let SampleGeometry {
@@ -1234,13 +1575,30 @@ fn composite_sampled_window(
                 continue;
             }
             let mut src_pixel = sample(u, v);
-            let alpha = (src_pixel[3] as f64 * covered).round().clamp(0.0, 255.0) as u8;
+            let mut alpha = (src_pixel[3] as f64 * covered).round().clamp(0.0, 255.0) as u8;
+            if let Some(mask) = &layer.mask {
+                let mask_val = mask.sample(x, y);
+                alpha = div255(alpha as u32 * mask_val as u32) as u8;
+            }
+            let region_idx =
+                (y - region.y as usize) * region.width as usize + (x - region.x as usize);
+            if let Some(base_buf) = clip.record_base_alpha.as_deref_mut()
+                && let Some(slot) = base_buf.get_mut(region_idx)
+            {
+                *slot = div255(alpha as u32 * layer.opacity) as u8;
+            }
+            if let Some(clip_buf) = clip.clip_alpha {
+                let clip_val = clip_buf.get(region_idx).copied().unwrap_or(0);
+                if clip_val == 0 {
+                    continue;
+                }
+                alpha = div255(alpha as u32 * clip_val as u32) as u8;
+            }
             if alpha == 0 {
                 continue;
             }
             src_pixel[3] = alpha;
-            let dst =
-                (((y - region.y as usize) * region.width as usize) + (x - region.x as usize)) * 4;
+            let dst = region_idx * 4;
             let Some(dst_pixel) = pixel_at_mut(out, dst) else {
                 continue;
             };

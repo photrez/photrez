@@ -466,6 +466,32 @@ pub(super) fn operation_from_fields(
                 .ok_or_else(|| "missing or invalid field gradient".to_owned())?,
             output,
         },
+        "add_layer_mask" => Operation::AddLayerMask {
+            path,
+            layer_id: layer()?,
+            mode: f_opt_str(fields, "mode")?,
+            mask_image: f_opt_str(fields, "mask_image")?.map(PathBuf::from),
+            output,
+        },
+        "remove_layer_mask" => Operation::RemoveLayerMask {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "set_layer_mask_options" => Operation::SetLayerMaskOptions {
+            path,
+            layer_id: layer()?,
+            enabled: f_opt_bool(fields, "enabled")?,
+            inverted: f_opt_bool(fields, "inverted")?,
+            linked: f_opt_bool(fields, "linked")?,
+            output,
+        },
+        "set_clipping_mask" => Operation::SetClippingMask {
+            path,
+            layer_id: layer()?,
+            clipped: f_bool(fields, "clipped")?,
+            output,
+        },
         other => return Err(format!("unknown operation {other}")),
     })
 }

@@ -1,0 +1,288 @@
+// Integration test setup helpers may expect on precondition failures.
+#![allow(clippy::expect_used)]
+
+use photrez_core::document::content::{
+    BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
+};
+use photrez_core::pixel::Document;
+use photrez_core::protocol::{CanvasTransform, Command, TransformPatch};
+
+fn identity() -> Transform2D {
+    Transform2D {
+        x: 0.0,
+        y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    }
+}
+
+fn seeded_doc() -> Document {
+    let mut doc = Document::new();
+    doc.add_layer("bg", 8, 8, vec![255; 8 * 8 * 4])
+        .expect("seed bg");
+    doc.add_layer("top", 8, 8, [255, 0, 0, 255].repeat(64))
+        .expect("seed top");
+    let make = |id: &str, is_bg: Option<bool>| PtzLayer {
+        id: id.into(),
+        name: id.into(),
+        layer_type: LayerType::Raster,
+        visible: true,
+        opacity: 1.0,
+        locked: false,
+        is_background: is_bg,
+        lock_transparency: None,
+        lock_position: None,
+        lock_rotation: None,
+        has_adjustments: None,
+        basic_adjustment: None,
+        resource_id: None,
+        blend_mode: BlendMode::Normal,
+        transform: identity(),
+        width: 8.0,
+        height: 8.0,
+        shape_params: None,
+        text_data: None,
+        mask: None,
+        clipping_mask: None,
+    };
+    doc.seed(PtzDocumentContent {
+        id: "doc".into(),
+        name: "Doc".into(),
+        width: 8.0,
+        height: 8.0,
+        layers: vec![make("top", None), make("bg", Some(true))],
+        selection: None,
+    })
+    .expect("seed");
+    doc
+}
+
+#[test]
+fn add_edit_flags_remove_and_apply_mask_undo_redo_cleanly() {
+    let mut doc = seeded_doc();
+    let baseline_bytes = doc.history_bytes();
+
+    // Add uniform Reveal All mask -> 0 additional tile bytes.
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    assert_eq!(doc.history_bytes(), baseline_bytes);
+    assert!(doc.get_mask("top").expect("mask").grid().is_uniform());
+    assert_eq!(doc.get_mask("top").expect("mask").grid().byte_size(), 0);
+
+    // Paint mask region -> allocates tile bytes tracked by history_bytes.
+    doc.write_mask_region("top", 0, 0, 4, 8, vec![0; 32])
+        .expect("paint mask");
+    assert!(doc.history_bytes() > baseline_bytes);
+    assert_eq!(doc.get_mask("top").expect("mask").pixel_at(0, 0), 0);
+    assert_eq!(doc.get_mask("top").expect("mask").pixel_at(7, 7), 255);
+
+    // Undo mask paint restores uniform mask; Redo re-applies painted pixels.
+    doc.apply_command((Command::Undo, None))
+        .expect("undo paint");
+    assert_eq!(doc.get_mask("top").expect("mask").pixel_at(0, 0), 255);
+    doc.apply_command((Command::Redo, None))
+        .expect("redo paint");
+    assert_eq!(doc.get_mask("top").expect("mask").pixel_at(0, 0), 0);
+
+    // Set flags + Undo/Redo.
+    doc.apply_command((
+        Command::SetLayerMaskFlags {
+            id: "top".into(),
+            enabled: Some(false),
+            inverted: Some(true),
+            linked: Some(false),
+        },
+        None,
+    ))
+    .expect("set flags");
+    let mask_meta = doc.view().layers[0].mask.clone().expect("meta");
+    assert!(!mask_meta.enabled && mask_meta.inverted && !mask_meta.linked);
+    doc.apply_command((Command::Undo, None))
+        .expect("undo flags");
+    let mask_meta = doc.view().layers[0].mask.clone().expect("meta");
+    assert!(mask_meta.enabled && !mask_meta.inverted && mask_meta.linked);
+
+    // Remove mask + Undo restores exact painted mask pixels.
+    doc.apply_command((Command::RemoveLayerMask { id: "top".into() }, None))
+        .expect("remove mask");
+    assert!(doc.view().layers[0].mask.is_none());
+    assert!(doc.get_mask("top").is_none());
+    doc.apply_command((Command::Undo, None))
+        .expect("undo remove");
+    assert!(doc.view().layers[0].mask.is_some());
+    assert_eq!(
+        doc.get_mask("top").expect("restored mask").pixel_at(0, 0),
+        0
+    );
+
+    // ApplyLayerMask bakes mask into raster alpha and removes mask in 1 atomic undoable step.
+    doc.apply_command((
+        Command::ApplyLayerMask {
+            id: "top".into(),
+            pixels: None,
+        },
+        None,
+    ))
+    .expect("apply mask");
+    assert!(doc.view().layers[0].mask.is_none());
+    assert_eq!(doc.get_layer("top").expect("px").pixel_at(0, 0)[3], 0);
+    assert_eq!(doc.get_layer("top").expect("px").pixel_at(7, 7)[3], 255);
+
+    doc.apply_command((Command::Undo, None))
+        .expect("undo apply");
+    assert!(doc.view().layers[0].mask.is_some());
+    assert_eq!(doc.get_layer("top").expect("px").pixel_at(0, 0)[3], 255);
+}
+
+#[test]
+fn clipping_mask_rejects_background_and_linked_transform_propagates() {
+    let mut doc = seeded_doc();
+    assert!(
+        doc.apply_command((
+            Command::SetClippingMask {
+                id: "bg".into(),
+                clipped: true,
+            },
+            None,
+        ))
+        .is_err()
+    );
+    doc.apply_command((
+        Command::SetClippingMask {
+            id: "top".into(),
+            clipped: true,
+        },
+        None,
+    ))
+    .expect("clip top");
+    assert!(doc.view().layers[0].is_clipped());
+
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+
+    // Linked transform moves mask with layer.
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "top".into(),
+            transform: TransformPatch {
+                x: 10.0,
+                y: 5.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("linked transform");
+    let m = doc.view().layers[0].mask.as_ref().expect("mask");
+    assert_eq!((m.transform.x, m.transform.y), (10.0, 5.0));
+
+    // Unlink mask -> next transform leaves mask at (10, 5).
+    doc.apply_command((
+        Command::SetLayerMaskFlags {
+            id: "top".into(),
+            enabled: None,
+            inverted: None,
+            linked: Some(false),
+        },
+        None,
+    ))
+    .expect("unlink");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "top".into(),
+            transform: TransformPatch {
+                x: 20.0,
+                y: 15.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("unlinked transform");
+    let m = doc.view().layers[0].mask.as_ref().expect("mask");
+    assert_eq!((m.transform.x, m.transform.y), (10.0, 5.0));
+}
+
+#[test]
+fn duplicate_crop_and_transform_canvas_preserve_masks_and_undo() {
+    let mut doc = seeded_doc();
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("top", 0, 0, 2, 2, vec![10, 20, 30, 40])
+        .expect("paint mask");
+
+    // Duplicate clones COW mask state.
+    doc.apply_command((
+        Command::DuplicateLayer {
+            id: "top".into(),
+            new_id: "top-copy".into(),
+        },
+        None,
+    ))
+    .expect("dup");
+    assert_eq!(
+        doc.get_mask("top-copy").expect("copy mask").pixel_at(1, 0),
+        20
+    );
+
+    // TransformCanvas remaps mask grid and Undo restores it.
+    doc.apply_command((
+        Command::TransformCanvas {
+            op: CanvasTransform::FlipHorizontal,
+        },
+        None,
+    ))
+    .expect("flip canvas");
+    assert_eq!(doc.get_mask("top").expect("flipped").pixel_at(7, 0), 10);
+    doc.apply_command((Command::Undo, None)).expect("undo flip");
+    assert_eq!(doc.get_mask("top").expect("restored").pixel_at(0, 0), 10);
+
+    // Destructive ApplyCrop crops mask grid and Undo restores it.
+    doc.apply_command((
+        Command::ApplyCrop {
+            x: 1.0,
+            y: 0.0,
+            width: 4.0,
+            height: 4.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: true,
+            fill_background: None,
+        },
+        None,
+    ))
+    .expect("apply crop");
+    assert_eq!(doc.get_mask("top").expect("cropped").pixel_at(0, 0), 20);
+    doc.apply_command((Command::Undo, None)).expect("undo crop");
+    assert_eq!(doc.get_mask("top").expect("restored").pixel_at(0, 0), 10);
+}

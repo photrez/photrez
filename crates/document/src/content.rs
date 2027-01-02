@@ -51,7 +51,7 @@ pub use crate::layer_params::{
 
 // The layer type and its unions live in `content/layers.rs`.
 mod layers;
-pub use layers::{BlendMode, LayerType, PtzLayer};
+pub use layers::{BlendMode, LayerMaskMeta, LayerType, PtzLayer};
 
 /// SelectionState.shape union.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

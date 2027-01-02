@@ -1910,6 +1910,8 @@ mod tests {
             height: 3.0,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let content = PtzDocumentContent {
             id: "crop-preview".to_owned(),
@@ -2163,6 +2165,8 @@ mod tests {
                 height: 3.0,
                 shape_params: None,
                 text_data: None,
+                mask: None,
+                clipping_mask: None,
             }],
             selection: None,
         })
@@ -2672,6 +2676,8 @@ mod tests {
             height: f64::from(height),
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let content = PtzDocumentContent {
             id: "crop-preview-lod".to_owned(),

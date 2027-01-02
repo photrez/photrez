@@ -195,6 +195,7 @@ struct Session {
     final_name: PathBuf,
     reservation: Reservation,
     layer_ids: HashSet<String>,
+    mask_ids: HashSet<String>,
     budget: ArchiveBudget,
     #[cfg(test)]
     fail_finalize_sync: bool,
@@ -332,6 +333,7 @@ impl SaveStream {
                 final_name,
                 reservation,
                 layer_ids: HashSet::new(),
+                mask_ids: HashSet::new(),
                 budget,
                 #[cfg(test)]
                 fail_finalize_sync: false,
@@ -394,6 +396,71 @@ impl SaveStream {
             };
             if result.is_ok() {
                 session.layer_ids.insert(layer_id.to_owned());
+            }
+            result
+        };
+
+        if let Err(error) = zip_result {
+            return match abort_session(&mut registry, handle) {
+                Ok(()) => Err(error),
+                Err(cleanup_error) => Err(cleanup_error),
+            };
+        }
+        Ok(())
+    }
+
+    pub fn write_mask(
+        &self,
+        handle: SaveHandle,
+        layer_id: &str,
+        png_bytes: &[u8],
+    ) -> Result<(), ServiceError> {
+        ptz_limits::validate_layer_id(layer_id)?;
+
+        let mut registry = registry();
+        let zip_result = {
+            let session = registry
+                .sessions
+                .get_mut(&handle)
+                .ok_or_else(|| ServiceError::Conflict("Save session is not active".into()))?;
+            if !matches!(session.state, SessionState::Writing(_)) {
+                return Err(ServiceError::Conflict(
+                    "Save session is finalizing or requires cancellation".into(),
+                ));
+            }
+            if session.mask_ids.contains(layer_id) {
+                return Err(ServiceError::Validation(
+                    "Mask layer IDs must be unique within a save".into(),
+                ));
+            }
+            if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(ServiceError::Validation("Mask data is not a PNG".into()));
+            }
+            let dimensions = photrez_core::pixel::export::png_dimensions(png_bytes)
+                .map_err(|error| ServiceError::Validation(format!("Invalid mask PNG: {error}")))?;
+            let encoded_size = u64::try_from(png_bytes.len())
+                .map_err(|_| ServiceError::ResourceLimit("Mask PNG size overflow".into()))?;
+            session.budget.reserve_mask(
+                layer_id,
+                u64::from(dimensions.width()),
+                u64::from(dimensions.height()),
+                encoded_size,
+            )?;
+
+            let entry_name = format!("masks/{layer_id}.png");
+            let result = match &mut session.state {
+                SessionState::Writing(writer) => writer
+                    .start_file(entry_name, file_options())
+                    .map_err(map_zip_error)
+                    .and_then(|()| writer.write_all(png_bytes).map_err(ServiceError::Io)),
+                SessionState::Finalizing | SessionState::CleanupOnly => {
+                    return Err(ServiceError::Conflict(
+                        "Save session is finalizing or requires cancellation".into(),
+                    ));
+                }
+            };
+            if result.is_ok() {
+                session.mask_ids.insert(layer_id.to_owned());
             }
             result
         };

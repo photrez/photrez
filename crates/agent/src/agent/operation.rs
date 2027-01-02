@@ -290,6 +290,32 @@ pub enum Operation {
         gradient: Value,
         output: PathBuf,
     },
+    AddLayerMask {
+        path: PathBuf,
+        layer_id: String,
+        mode: Option<String>,
+        mask_image: Option<PathBuf>,
+        output: PathBuf,
+    },
+    RemoveLayerMask {
+        path: PathBuf,
+        layer_id: String,
+        output: PathBuf,
+    },
+    SetLayerMaskOptions {
+        path: PathBuf,
+        layer_id: String,
+        enabled: Option<bool>,
+        inverted: Option<bool>,
+        linked: Option<bool>,
+        output: PathBuf,
+    },
+    SetClippingMask {
+        path: PathBuf,
+        layer_id: String,
+        clipped: bool,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -621,6 +647,38 @@ impl Agent {
             } => self.paint_gradient(
                 &path, &layer_id, &name, x, y, width, height, &gradient, &output,
             ),
+            Operation::AddLayerMask {
+                path,
+                layer_id,
+                mode,
+                mask_image,
+                output,
+            } => self.add_layer_mask(
+                &path,
+                &layer_id,
+                mode.as_deref(),
+                mask_image.as_deref(),
+                &output,
+            ),
+            Operation::RemoveLayerMask {
+                path,
+                layer_id,
+                output,
+            } => self.remove_layer_mask(&path, &layer_id, &output),
+            Operation::SetLayerMaskOptions {
+                path,
+                layer_id,
+                enabled,
+                inverted,
+                linked,
+                output,
+            } => self.set_layer_mask_options(&path, &layer_id, enabled, inverted, linked, &output),
+            Operation::SetClippingMask {
+                path,
+                layer_id,
+                clipped,
+                output,
+            } => self.set_clipping_mask(&path, &layer_id, clipped, &output),
         }
     }
 }

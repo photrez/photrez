@@ -94,6 +94,7 @@ impl DocumentCore {
         let name = next_duplicate_name(&names, &src.name);
         let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
         let rid = self.mint_resource(&used);
+        let has_mask = src.mask.is_some();
         let mut nl = src;
         nl.id = new_id.to_string();
         nl.name = name;
@@ -104,8 +105,17 @@ impl DocumentCore {
         nl.lock_rotation = None;
         nl.lock_transparency = None;
         let _e = self.begin_forward("Duplicate Layer");
+        let entry_seq = self.entries[_e].seq;
         // Insert above the source (at the source index; index 0 = top of stack).
         self.layers = self.layers.insert_at(nl, pos);
+        if has_mask {
+            self.pending_mask_ops
+                .push(crate::engine::mask::PendingMaskOp::Clone {
+                    entry_seq,
+                    src_id: id.to_owned(),
+                    dst_id: new_id.to_owned(),
+                });
+        }
         self.finish_forward(_e);
         Ok(())
     }
@@ -173,6 +183,8 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let _e = self.begin_forward("Merge Down");
         // Remove bottom first, then top: the higher removal does not shift `pos`.
@@ -245,6 +257,8 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         // Remove all selected ids in descending index order (keeps indices
         // stable), then insert the merged node at the highest selected position.
@@ -307,6 +321,8 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let _e = self.begin_forward("Flatten Image");
         // Replace the entire layer set with the single merged node.

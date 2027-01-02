@@ -306,6 +306,8 @@ fn color_picker_live_canvas_preview_for_shape_and_text_with_clean_cancel_and_one
                     lock_transparency: None,
                     lock_position: None,
                     lock_rotation: None,
+                    mask: None,
+                    clipping_mask: None,
                 },
                 true,
                 cx,

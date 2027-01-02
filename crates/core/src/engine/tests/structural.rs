@@ -626,6 +626,8 @@ fn rasterize_check_document() -> crate::pixel::Document {
             height: 64.0,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         }],
         selection: None,
     };
@@ -769,6 +771,8 @@ fn canonical_doc_with_a() -> PtzDocumentContent {
             height: 10.0,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         }],
         selection: None,
     }

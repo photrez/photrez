@@ -37,7 +37,20 @@ pub(crate) fn state_node_delta_memory_cost(before: &Arc<StateNode>, after: &Arc<
     touched_delta_tiles_size(before, after) + touched_delta_tiles_size(after, before)
 }
 
-pub(crate) use payload::{EntryPayload, HistoryEntry, PixelDelta};
+pub(crate) use payload::{EntryPayload, HistoryEntry, MaskDelta, PixelDelta};
+
+pub(crate) fn mask_state_delta_memory_cost(
+    before: Option<&Arc<crate::raster::mask::MaskStateNode>>,
+    after: Option<&Arc<crate::raster::mask::MaskStateNode>>,
+) -> u64 {
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            before.grid.delta_bytes(&after.grid) + after.grid.delta_bytes(&before.grid)
+        }
+        (Some(node), None) | (None, Some(node)) => node.grid.byte_size(),
+        (None, None) => 0,
+    }
+}
 
 /// Pixel undo/redo transaction result: `(layer_id, delta TilePatches,
 /// authoritative StateNode Arc)`. The delta is the dirty-region tile set, not the
@@ -133,6 +146,7 @@ impl DocumentCore {
                 .iter()
                 .map(|delta| (&delta.before, &delta.after))
                 .collect(),
+            EntryPayload::Mask { .. } => Vec::new(),
         }
     }
 
@@ -141,7 +155,11 @@ impl DocumentCore {
     /// entry backward, counting only the blocks that differ between an
     /// entry's before and after at each tile position: an untouched tile is
     /// still owned by the live layer and costs the history nothing.
-    fn entry_unique_bytes(entry: &HistoryEntry, seen: &mut HashSet<u64>) -> u64 {
+    fn entry_unique_bytes(
+        entry: &HistoryEntry,
+        seen: &mut HashSet<u64>,
+        seen_masks: &mut HashSet<u64>,
+    ) -> u64 {
         let mut bytes = 0u64;
         for (before, after) in Self::entry_pixel_pairs(entry) {
             let tiles_w = before.grid.tiles_w().max(after.grid.tiles_w());
@@ -161,24 +179,61 @@ impl DocumentCore {
                 }
             }
         }
+        type MaskPair<'a> = (
+            Option<&'a Arc<crate::raster::mask::MaskStateNode>>,
+            Option<&'a Arc<crate::raster::mask::MaskStateNode>>,
+        );
+        let mask_pairs: Vec<MaskPair<'_>> = match &entry.payload {
+            EntryPayload::Mask { before, after, .. } => vec![(Some(before), Some(after))],
+            EntryPayload::Native { mask_deltas, .. } => mask_deltas
+                .iter()
+                .map(|delta| (delta.before.as_ref(), delta.after.as_ref()))
+                .collect(),
+            EntryPayload::Pixel { .. } | EntryPayload::MultiPixel { .. } => Vec::new(),
+        };
+        for (before, after) in mask_pairs {
+            let tiles_w = before
+                .map_or(0, |n| n.grid.tiles_w())
+                .max(after.map_or(0, |n| n.grid.tiles_w()));
+            let tiles_h = before
+                .map_or(0, |n| n.grid.tiles_h())
+                .max(after.map_or(0, |n| n.grid.tiles_h()));
+            for ty in 0..tiles_h {
+                for tx in 0..tiles_w {
+                    let old = before.and_then(|n| n.grid.tile_block(tx, ty));
+                    let new = after.and_then(|n| n.grid.tile_block(tx, ty));
+                    if old.map(|block| block.id()) == new.map(|block| block.id()) {
+                        continue;
+                    }
+                    for block in [old, new].into_iter().flatten() {
+                        if seen_masks.insert(block.id()) {
+                            bytes += block.bytes().len() as u64;
+                        }
+                    }
+                }
+            }
+        }
         bytes
     }
 
     fn prefix_pixel_bytes(&self) -> Vec<u64> {
         let mut seen: HashSet<u64> = HashSet::new();
+        let mut seen_masks: HashSet<u64> = HashSet::new();
         let mut prefix = vec![0u64; self.entries.len() + 1];
         for (index, entry) in self.entries.iter().enumerate() {
-            prefix[index + 1] = prefix[index] + Self::entry_unique_bytes(entry, &mut seen);
+            prefix[index + 1] =
+                prefix[index] + Self::entry_unique_bytes(entry, &mut seen, &mut seen_masks);
         }
         prefix
     }
 
     fn suffix_pixel_bytes(&self) -> Vec<u64> {
         let mut seen: HashSet<u64> = HashSet::new();
+        let mut seen_masks: HashSet<u64> = HashSet::new();
         let mut suffix = vec![0u64; self.entries.len() + 1];
         for index in (0..self.entries.len()).rev() {
-            suffix[index] =
-                suffix[index + 1] + Self::entry_unique_bytes(&self.entries[index], &mut seen);
+            suffix[index] = suffix[index + 1]
+                + Self::entry_unique_bytes(&self.entries[index], &mut seen, &mut seen_masks);
         }
         suffix
     }

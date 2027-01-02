@@ -36,8 +36,57 @@ impl DocumentCore {
         let new_center = (new_width / 2.0, new_height / 2.0);
         let mut updates = Vec::new();
         let mut backgrounds = Vec::new();
+        let mut remapped_masks = Vec::new();
         for (index, layer) in self.layers.0.iter().enumerate() {
             let mut changed = layer.as_ref().clone();
+            if let Some(mask) = changed.mask.as_mut() {
+                if f64::from(mask.width) == width
+                    && f64::from(mask.height) == height
+                    && mask.transform == identity_transform()
+                {
+                    mask.transform = identity_transform();
+                    mask.width = new_width.round() as u32;
+                    mask.height = new_height.round() as u32;
+                    remapped_masks.push((layer.id.clone(), op));
+                } else {
+                    let mw = f64::from(mask.width);
+                    let mh = f64::from(mask.height);
+                    let mask_center = (
+                        mask.transform.x + mw * mask.transform.scale_x.abs() / 2.0,
+                        mask.transform.y + mh * mask.transform.scale_y.abs() / 2.0,
+                    );
+                    let offset = (mask_center.0 - center.0, mask_center.1 - center.1);
+                    let moved = match op {
+                        CanvasTransform::Rotate90Cw => (-offset.1, offset.0),
+                        CanvasTransform::Rotate90Ccw => (offset.1, -offset.0),
+                        CanvasTransform::Rotate180 => (-offset.0, -offset.1),
+                        CanvasTransform::FlipHorizontal => (-offset.0, offset.1),
+                        CanvasTransform::FlipVertical => (offset.0, -offset.1),
+                    };
+                    let target_center = (new_center.0 + moved.0, new_center.1 + moved.1);
+                    mask.transform.x += target_center.0 - mask_center.0;
+                    mask.transform.y += target_center.1 - mask_center.1;
+                    mask.transform.rotation = match op {
+                        CanvasTransform::Rotate90Cw => {
+                            normalize_rotation(mask.transform.rotation + 90.0)
+                        }
+                        CanvasTransform::Rotate90Ccw => {
+                            normalize_rotation(mask.transform.rotation - 90.0)
+                        }
+                        CanvasTransform::Rotate180 => {
+                            normalize_rotation(mask.transform.rotation + 180.0)
+                        }
+                        CanvasTransform::FlipHorizontal => {
+                            mask.transform.flip_h = !mask.transform.flip_h;
+                            normalize_rotation(-mask.transform.rotation)
+                        }
+                        CanvasTransform::FlipVertical => {
+                            mask.transform.flip_v = !mask.transform.flip_v;
+                            normalize_rotation(-mask.transform.rotation)
+                        }
+                    };
+                }
+            }
             // Only a Background that still spans the canvas is the canonical
             // identity buffer; a Resize Canvas may have left it smaller, and
             // then it orbits like any other layer.
@@ -116,6 +165,14 @@ impl DocumentCore {
                 layer_id,
                 op,
             });
+        }
+        for (layer_id, op) in remapped_masks {
+            self.pending_mask_ops
+                .push(crate::engine::mask::PendingMaskOp::RemapCanvas {
+                    entry_seq,
+                    layer_id,
+                    op,
+                });
         }
         self.finish_forward(entry);
         Ok(())

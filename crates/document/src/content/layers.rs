@@ -42,6 +42,30 @@ pub enum BlendMode {
     Exclusion,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_mask_value() -> u8 {
+    255
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerMaskMeta {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub inverted: bool,
+    #[serde(default = "default_true")]
+    pub linked: bool,
+    #[serde(default = "default_mask_value")]
+    pub default_value: u8,
+    pub width: u32,
+    pub height: u32,
+    pub transform: Transform2D,
+}
+
 /// PtzLayer: every persisted layer field, TYPED.
 /// Pixels are NOT stored: a raster layer's two bitmap slots are represented
 /// by `resource_id` (a token handle). `bitmapEpoch` is intentionally excluded
@@ -51,6 +75,14 @@ impl PtzLayer {
     /// Readers use this effective form; the stored flag stays untouched.
     pub fn is_adjusted(&self) -> bool {
         self.basic_adjustment.is_some() || self.has_adjustments == Some(true)
+    }
+
+    pub fn is_clipped(&self) -> bool {
+        self.clipping_mask == Some(true)
+    }
+
+    pub fn has_active_mask(&self) -> bool {
+        self.mask.as_ref().is_some_and(|mask| mask.enabled)
     }
 }
 
@@ -90,4 +122,8 @@ pub struct PtzLayer {
     pub shape_params: Option<ShapeParams>,
     #[serde(default)]
     pub text_data: Option<TextData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<LayerMaskMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipping_mask: Option<bool>,
 }
