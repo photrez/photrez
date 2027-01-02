@@ -1,13 +1,16 @@
 //! Deterministic 16x16 startup canary self-test for GPU viewport backends.
 //!
-//! Renders a tiny 2-layer fixture exercising asymmetric corner orientation
+//! Renders a tiny 3-layer fixture exercising asymmetric corner orientation
 //! (catches Y-flip, X-flip, and R/B channel swaps), semi-transparent alpha,
-//! `Multiply` blending, `BasicAdjustment`, and layer offset, then verifies
-//! GPU readback against [`crate::reference::render`].
+//! `Multiply` and `Screen` blending, `BasicAdjustment`, layer offset, a painted
+//! `R8Unorm` grayscale layer mask, and a clipping mask over an opaque backdrop,
+//! then verifies GPU readback against [`crate::reference::render`].
 
 use crate::adjustment::BasicAdjustment;
 use crate::blend::BlendMode;
-use crate::frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
+use crate::frame::{
+    FrameSource, GpuLayerMask, LayerDesc, LayerTransform, MaskTileData, TileData, Viewport,
+};
 use crate::reference;
 
 pub const CANARY_SIZE: u32 = 16;
@@ -27,9 +30,9 @@ pub fn canary_viewport() -> Viewport {
     }
 }
 
-/// Minimal 2-layer fixture used once at GPU backend startup.
+/// Minimal 3-layer fixture used once at GPU backend startup.
 pub struct CanaryFixture {
-    layers: [(LayerDesc, Vec<u8>); 2],
+    layers: [(LayerDesc, Vec<u8>, Option<Vec<u8>>); 3],
 }
 
 impl CanaryFixture {
@@ -48,21 +51,54 @@ impl CanaryFixture {
             }
         }
 
-        let top_dim = 12u32;
-        let mut top = vec![0u8; (top_dim * top_dim * 4) as usize];
-        for y in 0..top_dim {
-            for x in 0..top_dim {
+        let mid_dim = 12u32;
+        let mut mid = vec![0u8; (mid_dim * mid_dim * 4) as usize];
+        let mut mid_mask = vec![0u8; (mid_dim * mid_dim) as usize];
+        for y in 0..mid_dim {
+            for x in 0..mid_dim {
                 let pixel = [
                     (110 + x * 10) as u8,
                     (180 - y * 8) as u8,
                     (90 + (x + y) * 5) as u8,
                     (160 + ((x + y) % 9) * 9) as u8,
                 ];
-                let offset = ((y * top_dim + x) * 4) as usize;
-                top[offset..offset + 4].copy_from_slice(&pixel);
+                let offset = ((y * mid_dim + x) * 4) as usize;
+                mid[offset..offset + 4].copy_from_slice(&pixel);
+                // Mix zero, mid-gray, and full mask pixels to exercise R8Unorm sampling.
+                let mask_val = if x < 3 && y < 3 {
+                    0
+                } else if x >= 9 && y >= 9 {
+                    255
+                } else {
+                    ((x * 19 + y * 13) % 256) as u8
+                };
+                mid_mask[(y * mid_dim + x) as usize] = mask_val;
             }
         }
 
+        let mut clipped = vec![0u8; CANARY_BYTES];
+        for y in 0..CANARY_SIZE {
+            for x in 0..CANARY_SIZE {
+                let pixel = [
+                    (240 - x * 6) as u8,
+                    (60 + y * 11) as u8,
+                    (210 - ((x + y) % 8) * 14) as u8,
+                    220,
+                ];
+                let offset = ((y * CANARY_SIZE + x) * 4) as usize;
+                clipped[offset..offset + 4].copy_from_slice(&pixel);
+            }
+        }
+
+        let mid_transform = LayerTransform {
+            x: 2.0,
+            y: 3.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_degrees: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
         let base_desc = LayerDesc {
             uid: 0xCA01,
             width: CANARY_SIZE,
@@ -71,11 +107,14 @@ impl CanaryFixture {
             blend: BlendMode::Normal,
             adjustment: BasicAdjustment::NONE,
             transform: LayerTransform::IDENTITY,
+            visible: true,
+            mask: None,
+            clipping_mask: false,
         };
-        let top_desc = LayerDesc {
+        let mid_desc = LayerDesc {
             uid: 0xCA02,
-            width: top_dim,
-            height: top_dim,
+            width: mid_dim,
+            height: mid_dim,
             opacity: 180,
             blend: BlendMode::Multiply,
             adjustment: BasicAdjustment {
@@ -83,19 +122,38 @@ impl CanaryFixture {
                 contrast: 20.0,
                 saturation: -25.0,
             },
-            transform: LayerTransform {
-                x: 2.0,
-                y: 3.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                rotation_degrees: 0.0,
-                flip_h: false,
-                flip_v: false,
-            },
+            transform: mid_transform,
+            visible: true,
+            mask: Some(GpuLayerMask {
+                enabled: true,
+                inverted: false,
+                default_value: 255,
+                width: mid_dim,
+                height: mid_dim,
+                transform: mid_transform,
+                is_uniform: false,
+            }),
+            clipping_mask: false,
+        };
+        let clipped_desc = LayerDesc {
+            uid: 0xCA03,
+            width: CANARY_SIZE,
+            height: CANARY_SIZE,
+            opacity: 210,
+            blend: BlendMode::Screen,
+            adjustment: BasicAdjustment::NONE,
+            transform: LayerTransform::IDENTITY,
+            visible: true,
+            mask: None,
+            clipping_mask: true,
         };
 
         Self {
-            layers: [(base_desc, base), (top_desc, top)],
+            layers: [
+                (base_desc, base, None),
+                (mid_desc, mid, Some(mid_mask)),
+                (clipped_desc, clipped, None),
+            ],
         }
     }
 
@@ -123,7 +181,7 @@ impl FrameSource for CanaryFixture {
         if lod != 0 || tx != 0 || ty != 0 {
             return None;
         }
-        let (desc, pixels) = self.layers.get(layer)?;
+        let (desc, pixels, _) = self.layers.get(layer)?;
         Some(TileData {
             block_id: desc.uid,
             width: desc.width,
@@ -136,7 +194,30 @@ impl FrameSource for CanaryFixture {
         if tx != 0 || ty != 0 {
             return None;
         }
-        self.layers.get(layer).map(|(desc, _)| desc.uid)
+        self.layers.get(layer).map(|(desc, _, _)| desc.uid)
+    }
+
+    fn mask_tile(&self, layer: usize, tx: u32, ty: u32) -> Option<MaskTileData<'_>> {
+        if tx != 0 || ty != 0 {
+            return None;
+        }
+        let (desc, _, mask_pixels) = self.layers.get(layer)?;
+        let mask = desc.mask?;
+        let pixels = mask_pixels.as_deref()?;
+        Some(MaskTileData {
+            block_id: desc.uid ^ 0x4D41_534B,
+            width: mask.width,
+            height: mask.height,
+            pixels,
+        })
+    }
+
+    fn mask_tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        if tx != 0 || ty != 0 {
+            return None;
+        }
+        let (desc, _, mask_pixels) = self.layers.get(layer)?;
+        mask_pixels.as_ref().map(|_| desc.uid ^ 0x4D41_534B)
     }
 
     fn layer_requires_complete_upload(&self, _layer: usize) -> bool {
@@ -240,5 +321,19 @@ mod tests {
 
         let black = vec![0u8; CANARY_BYTES];
         assert!(verify_canary_rgba(&black, &expected).is_err());
+    }
+
+    #[test]
+    fn ignored_mask_or_unclipped_top_layer_is_rejected() {
+        let fixture = CanaryFixture::new();
+        let expected = fixture.expected_rgba();
+
+        let mut no_mask = CanaryFixture::new();
+        no_mask.layers[1].0.mask = None;
+        assert!(verify_canary_rgba(&no_mask.expected_rgba(), &expected).is_err());
+
+        let mut unclipped = CanaryFixture::new();
+        unclipped.layers[2].0.clipping_mask = false;
+        assert!(verify_canary_rgba(&unclipped.expected_rgba(), &expected).is_err());
     }
 }

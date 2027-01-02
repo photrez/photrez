@@ -90,6 +90,9 @@ fn layer(width: u32, height: u32, blend: BlendMode, opacity: u8) -> LayerDesc {
         blend,
         adjustment: BasicAdjustment::NONE,
         transform: LayerTransform::IDENTITY,
+        visible: true,
+        mask: None,
+        clipping_mask: false,
     }
 }
 
@@ -354,14 +357,161 @@ fn lod_one_sampling_matches_the_reference() {
 #[test]
 fn both_pixel_profiles_compile_to_dxbc() {
     let cache = scratch_cache("profiles");
-    for profile in ShaderProfile::ALL {
-        let bytecode =
-            compile_shader(Kernel::CompositeTile, profile.target(), &cache).expect("compile");
-        assert_eq!(&bytecode[..4], b"DXBC", "{}", profile.target());
-        // The second call is a disk-cache hit with identical bytes.
-        let again =
-            compile_shader(Kernel::CompositeTile, profile.target(), &cache).expect("cached");
-        assert_eq!(bytecode, again);
+    for kernel in [Kernel::CompositeTile, Kernel::CompositeClipBase] {
+        for profile in ShaderProfile::ALL {
+            let bytecode = compile_shader(kernel, profile.target(), &cache).expect("compile");
+            assert_eq!(&bytecode[..4], b"DXBC", "{kernel:?} {}", profile.target());
+            let again = compile_shader(kernel, profile.target(), &cache).expect("cached");
+            assert_eq!(bytecode, again);
+        }
+    }
+}
+
+#[test]
+fn layer_masks_and_clipping_masks_match_the_reference() {
+    let Some((_device, mut backend)) = backend("masks-and-clipping") else {
+        return;
+    };
+
+    for (label, default_value, inverted, enabled) in [
+        ("uniform-reveal", 255u8, false, true),
+        ("uniform-hide", 0u8, false, true),
+        ("uniform-hide-inverted", 0u8, true, true),
+        ("uniform-mid", 128u8, false, true),
+        ("disabled-hide", 0u8, false, false),
+    ] {
+        let frame = crate::frame::tests::uniform_mask_frame(default_value, inverted, enabled);
+        let (gpu, stats) = compose_and_read(&mut backend, &frame, None);
+        assert_eq!(stats.mask_tile_uploads, 0, "{label}: 0 mask uploads");
+        assert_eq!(stats.mask_tiles_resident, 0, "{label}: 0 mask slices");
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(label, &gpu, &cpu);
+    }
+
+    let unlinked_mask_transform = LayerTransform {
+        x: 24.5,
+        y: -14.25,
+        scale_x: 0.9,
+        scale_y: 1.15,
+        rotation_degrees: 22.0,
+        flip_h: true,
+        flip_v: false,
+    };
+    let moved_layer_transform = LayerTransform {
+        x: -12.0,
+        y: 18.0,
+        scale_x: 1.1,
+        scale_y: 0.85,
+        rotation_degrees: -15.0,
+        flip_h: false,
+        flip_v: true,
+    };
+    for (idx, (label, default_value, inverted, mask_tx, layer_tx)) in [
+        (
+            "painted-default0",
+            0u8,
+            false,
+            LayerTransform::IDENTITY,
+            LayerTransform::IDENTITY,
+        ),
+        (
+            "painted-default255-inverted",
+            255u8,
+            true,
+            LayerTransform::IDENTITY,
+            LayerTransform::IDENTITY,
+        ),
+        (
+            "painted-unlinked-transform",
+            0u8,
+            false,
+            unlinked_mask_transform,
+            moved_layer_transform,
+        ),
+        (
+            "painted-linked-transform",
+            255u8,
+            false,
+            moved_layer_transform,
+            moved_layer_transform,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = crate::frame::tests::multi_tile_painted_mask_frame(
+            default_value,
+            inverted,
+            mask_tx,
+            layer_tx,
+            10_000 + idx as u64 * 100,
+        );
+        let (gpu, stats) = compose_and_read(&mut backend, &frame, None);
+        assert!(
+            stats.mask_tiles_resident > 0,
+            "{label}: mask tiles resident"
+        );
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(label, &gpu, &cpu);
+    }
+
+    for (label, blend_a, blend_b) in [
+        (
+            "clip-multiply-screen",
+            BlendMode::Multiply,
+            BlendMode::Screen,
+        ),
+        (
+            "clip-overlay-hardlight",
+            BlendMode::Overlay,
+            BlendMode::HardLight,
+        ),
+    ] {
+        let frame = crate::frame::tests::clipping_run_frame(blend_a, blend_b);
+        let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(label, &gpu, &cpu);
+    }
+    {
+        let frame = crate::frame::tests::hidden_base_and_orphan_clipping_frame();
+        let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity("clip-hidden-orphan", &gpu, &cpu);
+    }
+
+    {
+        let mut frame =
+            crate::frame::tests::clipping_run_frame(BlendMode::Multiply, BlendMode::Screen);
+        let cpu_initial = reference::render(&frame, frame.viewport);
+        let (gpu_in1, stats_in1) = compose_and_read(&mut backend, &frame, Some(2));
+        assert!(stats_in1.below_cache_stored);
+        assert_parity("below-clip-inside-1", &gpu_in1, &cpu_initial);
+
+        frame.layers[2].desc.opacity = 130;
+        frame.layers[3].desc.adjustment.brightness = 30.0;
+        let (gpu_in2, stats_in2) = compose_and_read(&mut backend, &frame, Some(2));
+        assert!(stats_in2.below_cache_hit);
+        let cpu_edited = reference::render(&frame, frame.viewport);
+        assert_parity("below-clip-inside-edit", &gpu_in2, &cpu_edited);
+
+        let (gpu_ab1, stats_ab1) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(stats_ab1.below_cache_stored);
+        assert_parity("below-clip-above-1", &gpu_ab1, &cpu_edited);
+
+        frame.layers[4].desc.opacity = 90;
+        let (gpu_ab2, stats_ab2) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(stats_ab2.below_cache_hit);
+        assert_eq!(stats_ab2.passes, 1);
+        let cpu_top_edited = reference::render(&frame, frame.viewport);
+        assert_parity("below-clip-above-hit", &gpu_ab2, &cpu_top_edited);
+
+        if let Some(mask) = frame.layers[1].desc.mask.as_mut() {
+            mask.inverted = true;
+        }
+        let (gpu_inv, stats_inv) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(!stats_inv.below_cache_hit);
+        let cpu_inv = reference::render(&frame, frame.viewport);
+        assert_parity("below-clip-mask-invalidated", &gpu_inv, &cpu_inv);
     }
 }
 
@@ -959,6 +1109,7 @@ fn a_layer_exceeding_max_tiles_is_refused() {
     frame.layers.push(crate::frame::tests::TestLayer {
         desc: layer(MAX_TILES * 256 + 1, 16, BlendMode::Normal, 255),
         tiles: Vec::new(),
+        mask_tiles: Vec::new(),
     });
     let err = backend
         .compose(&frame, frame.viewport, None)
@@ -1072,6 +1223,9 @@ impl BenchSource {
                 // tests, so this workload measures blends and transforms.
                 adjustment: BasicAdjustment::NONE,
                 transform: LayerTransform::IDENTITY,
+                visible: true,
+                mask: None,
+                clipping_mask: false,
             })
             .collect();
         Self {

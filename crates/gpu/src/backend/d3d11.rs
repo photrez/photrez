@@ -30,15 +30,19 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::{Interface, PCSTR};
 
-use crate::frame::{CropPreview, FrameSource, LayerDesc, Viewport};
+use crate::clipping::{
+    LayerClipPlan, MASK_MODE_NONE, MASK_MODE_SAMPLED, MASK_MODE_UNIFORM, resolve_clip_plan,
+    safe_below_cache_active, visible_mask_tiles,
+};
+use crate::frame::{CropPreview, FrameSource, GpuLayerMask, LayerDesc, Viewport};
 use crate::lod::{PRELOAD_LOD, mip_dim, select_lod};
 use crate::self_test::{CanaryFixture, canary_viewport, verify_canary_rgba};
-use crate::shader_asm::{Kernel, ShaderProfile, VERTEX_TARGET};
+use crate::shader_asm::{COMPOSITE_PARAMS_BYTES, Kernel, ShaderProfile, VERTEX_TARGET};
 use crate::shader_cache::ShaderCache;
 use crate::tile_pool::{Resident, TileKey, TilePool, indirection_map, pool_capacity};
 
@@ -51,6 +55,7 @@ pub const MAX_TILES: u32 = 64;
 
 /// A cold tile may exceed the frame budget up to this cap rather than stay blank.
 const COLD_UPLOAD_CAP: Duration = Duration::from_millis(50);
+const PREFERRED_MASK_POOL_CAPACITY: u32 = 256;
 
 /// Why a GPU frame was refused.
 #[derive(Debug)]
@@ -105,6 +110,8 @@ pub struct FrameStats {
     pub tile_uploads: u32,
     pub tile_evictions: u64,
     pub tiles_resident: u32,
+    pub mask_tile_uploads: u32,
+    pub mask_tiles_resident: u32,
     pub below_cache_hit: bool,
     pub below_cache_stored: bool,
     /// A tile needed an upload that the frame budget skipped.
@@ -147,13 +154,16 @@ impl PresentedTexture {
     }
 }
 
-/// The two ping-pong render targets.
+/// The two ping-pong render targets plus the single-channel clipping base alpha target.
 struct Targets {
     width: u32,
     height: u32,
     textures: [ID3D11Texture2D; 2],
     views: [ID3D11RenderTargetView; 2],
     srvs: [ID3D11ShaderResourceView; 2],
+    _clip_base_alpha: ID3D11Texture2D,
+    clip_base_alpha_rtv: ID3D11RenderTargetView,
+    clip_base_alpha_srv: ID3D11ShaderResourceView,
 }
 
 struct BelowCache {
@@ -162,6 +172,68 @@ struct BelowCache {
     height: u32,
     texture: ID3D11Texture2D,
 }
+
+struct MaskDrawParams {
+    mode: u32,
+    inverted: u32,
+    indirection_slice: u32,
+    width: f32,
+    height: f32,
+    default_value: f32,
+    uniform_effective: f32,
+    transform: [f32; 4],
+    rotation: [f32; 4],
+}
+
+impl MaskDrawParams {
+    fn none() -> Self {
+        Self {
+            mode: MASK_MODE_NONE,
+            inverted: 0,
+            indirection_slice: 0,
+            width: 0.0,
+            height: 0.0,
+            default_value: 255.0,
+            uniform_effective: 255.0,
+            transform: [0.0, 0.0, 1.0, 1.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    fn uniform(effective: u8) -> Self {
+        Self {
+            mode: MASK_MODE_UNIFORM,
+            uniform_effective: f32::from(effective),
+            ..Self::none()
+        }
+    }
+
+    fn sampled(mask: GpuLayerMask, indirection_slice: u32) -> Self {
+        let (sin, cos) = mask.transform.rotation_degrees.to_radians().sin_cos();
+        Self {
+            mode: MASK_MODE_SAMPLED,
+            inverted: u32::from(mask.inverted),
+            indirection_slice,
+            width: mask.width as f32,
+            height: mask.height as f32,
+            default_value: f32::from(mask.default_value),
+            uniform_effective: f32::from(mask.effective_default()),
+            transform: [
+                mask.transform.x,
+                mask.transform.y,
+                mask.transform.scale_x,
+                mask.transform.scale_y,
+            ],
+            rotation: [
+                cos,
+                sin,
+                if mask.transform.flip_h { 1.0 } else { 0.0 },
+                if mask.transform.flip_v { 1.0 } else { 0.0 },
+            ],
+        }
+    }
+}
+
 /// A 16-byte-aligned constant buffer writer.
 struct Packer {
     bytes: Vec<u8>,
@@ -203,6 +275,7 @@ pub struct GpuBackend {
     generation: u64,
     feature_level: D3D_FEATURE_LEVEL,
     capacity: u32,
+    mask_capacity: u32,
 
     tiles: ID3D11Texture2D,
     tiles_view: ID3D11ShaderResourceView,
@@ -210,6 +283,15 @@ pub struct GpuBackend {
     indirection_view: ID3D11ShaderResourceView,
     indirection_hashes: HashMap<u32, u64>,
     pool: TilePool,
+    mask_tiles: ID3D11Texture2D,
+    mask_tiles_view: ID3D11ShaderResourceView,
+    mask_tiles_allocated: bool,
+    mask_indirection: ID3D11Texture2D,
+    mask_indirection_view: ID3D11ShaderResourceView,
+    mask_indirection_hashes: HashMap<u32, u64>,
+    mask_pool: TilePool,
+    _dummy_clip_alpha: ID3D11Texture2D,
+    dummy_clip_alpha_srv: ID3D11ShaderResourceView,
     /// Last slice proven resident for one tile address; a deferred upload reuses it.
     last_resident: HashMap<(u64, u32, u32, u32), TileKey>,
     /// Dimensions each layer had on its last frame: a resize drops its fallbacks.
@@ -220,6 +302,7 @@ pub struct GpuBackend {
     composite_buffer: ID3D11Buffer,
     vertex_shader: ID3D11VertexShader,
     composite_shader: ID3D11PixelShader,
+    clip_base_shader: ID3D11PixelShader,
     rasterizer: ID3D11RasterizerState,
     blend_state: ID3D11BlendState,
 
@@ -252,6 +335,7 @@ impl GpuBackend {
         let feature_level = unsafe { device.GetFeatureLevel() };
         let dedicated = dedicated_video_memory(device);
         let capacity = pool_capacity(feature_level.0 <= D3D_FEATURE_LEVEL_10_1.0, dedicated);
+        let mask_capacity = capacity.min(PREFERRED_MASK_POOL_CAPACITY);
         let profile = if feature_level.0 <= D3D_FEATURE_LEVEL_10_1.0 {
             ShaderProfile::Ps41
         } else {
@@ -265,11 +349,20 @@ impl GpuBackend {
             compile_and_create(&cache, Kernel::CompositeTile, profile.target(), |bytes| {
                 create_pixel_shader(device, bytes)
             })?;
+        let clip_base_shader = compile_and_create(
+            &cache,
+            Kernel::CompositeClipBase,
+            profile.target(),
+            |bytes| create_pixel_shader(device, bytes),
+        )?;
         let rasterizer = create_rasterizer(device)?;
         let blend_state = create_blend_state(device)?;
-        let composite_buffer = create_constant_buffer(device, 144)?;
+        let composite_buffer = create_constant_buffer(device, COMPOSITE_PARAMS_BYTES)?;
         let (tiles, tiles_view) = create_tile_array(device, capacity)?;
         let (indirection, indirection_view) = create_indirection(device)?;
+        let (mask_tiles, mask_tiles_view) = create_mask_tile_array(device, 1, 2)?;
+        let (mask_indirection, mask_indirection_view) = create_indirection(device)?;
+        let (dummy_clip_alpha, dummy_clip_alpha_srv) = create_dummy_r8_texture(device)?;
 
         let mut backend = Self {
             device: device.clone(),
@@ -277,18 +370,29 @@ impl GpuBackend {
             generation,
             feature_level,
             capacity,
+            mask_capacity,
             tiles,
             tiles_view,
             indirection,
             indirection_view,
             indirection_hashes: HashMap::new(),
             pool: TilePool::new(capacity),
+            mask_tiles,
+            mask_tiles_view,
+            mask_tiles_allocated: false,
+            mask_indirection,
+            mask_indirection_view,
+            mask_indirection_hashes: HashMap::new(),
+            mask_pool: TilePool::new(mask_capacity),
+            _dummy_clip_alpha: dummy_clip_alpha,
+            dummy_clip_alpha_srv,
             last_resident: HashMap::new(),
             layer_dims: HashMap::new(),
             crop_preview: CropPreview::default(),
             composite_buffer,
             vertex_shader,
             composite_shader,
+            clip_base_shader,
             rasterizer,
             blend_state,
             targets: None,
@@ -330,6 +434,15 @@ impl GpuBackend {
         self.stats = FrameStats::default();
         self.pool.reset();
         self.indirection_hashes.clear();
+        self.mask_pool.reset();
+        self.mask_indirection_hashes.clear();
+        if self.mask_tiles_allocated
+            && let Ok((mask_tiles, mask_tiles_view)) = create_mask_tile_array(&self.device, 1, 2)
+        {
+            self.mask_tiles = mask_tiles;
+            self.mask_tiles_view = mask_tiles_view;
+            self.mask_tiles_allocated = false;
+        }
         self.last_resident.clear();
         self.layer_dims.clear();
         self.targets = None;
@@ -425,7 +538,9 @@ impl GpuBackend {
         // stream in, and the cost is bounded by the frame budget.
         self.preload(source, lod, viewport, start);
 
-        let active = active_layer.unwrap_or(layers).min(layers);
+        let clip_plan = resolve_clip_plan(source);
+        let requested_active = active_layer.unwrap_or(layers).min(layers);
+        let active = safe_below_cache_active(&clip_plan, requested_active);
         let below_key = (active > 0).then(|| self.below_cache_key(source, viewport, lod, active));
 
         let mut read = 0usize;
@@ -457,18 +572,41 @@ impl GpuBackend {
         }
         let prior_rasterizer = unsafe { self.context.RSGetState() }.ok();
         let mut draw_error = None;
-        for index in start_layer..layers {
-            let layer = source.layer(index);
-            match self.draw_layer(source, index, &layer, viewport, lod, read, write, start) {
-                // Only a pass that wrote its target becomes the new composite.
-                Ok(true) => {
-                    read = write;
-                    write = 1 - write;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    draw_error = Some(error);
-                    break;
+        let mut clip_base_has_alpha = false;
+        for (index, layer_plan) in clip_plan.iter().enumerate().skip(start_layer) {
+            if !layer_plan.clipped_to_base {
+                clip_base_has_alpha = false;
+            }
+            if !layer_plan.skip && (!layer_plan.clipped_to_base || clip_base_has_alpha) {
+                let layer = source.layer(index);
+                match self.draw_layer(
+                    source,
+                    index,
+                    &layer,
+                    *layer_plan,
+                    viewport,
+                    lod,
+                    read,
+                    write,
+                    start,
+                ) {
+                    // Only a pass that wrote its target becomes the new composite.
+                    Ok(true) => {
+                        read = write;
+                        write = 1 - write;
+                        if layer_plan.record_base_alpha {
+                            clip_base_has_alpha = true;
+                        }
+                    }
+                    Ok(false) => {
+                        if layer_plan.record_base_alpha {
+                            clip_base_has_alpha = false;
+                        }
+                    }
+                    Err(error) => {
+                        draw_error = Some(error);
+                        break;
+                    }
                 }
             }
             self.stats.layers += 1;
@@ -480,13 +618,14 @@ impl GpuBackend {
         }
         self.stats.tiles_resident = self.pool.len() as u32;
         self.stats.tile_evictions = self.pool.evictions();
+        self.stats.mask_tiles_resident = self.mask_pool.len() as u32;
         self.prune_last_resident();
 
         // Leave no view or target bound: the host renderer reuses this
         // immediate context for its own passes. This runs on the error path
         // too, so a failed pass cannot leak state into the host renderer.
         unsafe {
-            let none: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
+            let none: [Option<ID3D11ShaderResourceView>; 6] = [None, None, None, None, None, None];
             self.context.PSSetShaderResources(0, Some(&none));
             self.context.OMSetRenderTargets(None, None);
             self.context.RSSetState(prior_rasterizer.as_ref());
@@ -664,12 +803,13 @@ impl GpuBackend {
     }
 
     /// Draw one layer, returning whether the pass wrote its target.
-    #[allow(clippy::too_many_arguments)] // pass geometry plus both ping-pong targets
+    #[allow(clippy::too_many_arguments)] // pass geometry, clip plan, and both ping-pong targets
     fn draw_layer(
         &mut self,
         source: &dyn FrameSource,
         index: usize,
         layer: &LayerDesc,
+        layer_plan: LayerClipPlan,
         viewport: Viewport,
         lod: u32,
         read: usize,
@@ -716,7 +856,9 @@ impl GpuBackend {
         });
         self.upload_indirection(index as u32, &map, coarse_x, coarse_y)?;
 
-        let mut packer = Packer::with_capacity(144);
+        let mask_params = self.prepare_layer_mask(source, index, layer, viewport)?;
+
+        let mut packer = Packer::with_capacity(COMPOSITE_PARAMS_BYTES as usize);
         packer.f32x4([
             viewport.texture_width as f32,
             viewport.texture_height as f32,
@@ -770,33 +912,180 @@ impl GpuBackend {
             },
             0.0,
         ]);
+        packer.f32x4([
+            mask_params.width,
+            mask_params.height,
+            mask_params.default_value,
+            mask_params.uniform_effective,
+        ]);
+        packer.f32x4(mask_params.transform);
+        packer.f32x4(mask_params.rotation);
+        packer.u32x4([
+            mask_params.mode,
+            mask_params.inverted,
+            mask_params.indirection_slice,
+            u32::from(layer_plan.clipped_to_base),
+        ]);
         self.write_constant(&self.composite_buffer, &packer.bytes)?;
 
         let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
         self.set_viewport(targets.width, targets.height);
         unsafe {
-            self.context
-                .OMSetRenderTargets(Some(&[Some(targets.views[write].clone())]), None);
+            // Unbind SRVs before switching render targets so clip_base_alpha has no read/write hazard.
+            let none: [Option<ID3D11ShaderResourceView>; 6] = [None, None, None, None, None, None];
+            self.context.PSSetShaderResources(0, Some(&none));
+            if layer_plan.record_base_alpha {
+                self.context
+                    .ClearRenderTargetView(&targets.clip_base_alpha_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                self.context.OMSetRenderTargets(
+                    Some(&[
+                        Some(targets.views[write].clone()),
+                        Some(targets.clip_base_alpha_rtv.clone()),
+                    ]),
+                    None,
+                );
+                self.context.PSSetShader(&self.clip_base_shader, None);
+            } else {
+                self.context
+                    .OMSetRenderTargets(Some(&[Some(targets.views[write].clone())]), None);
+                self.context.PSSetShader(&self.composite_shader, None);
+            }
             self.context
                 .OMSetBlendState(&self.blend_state, None, 0xffff_ffff);
             self.context
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.context.VSSetShader(&self.vertex_shader, None);
-            self.context.PSSetShader(&self.composite_shader, None);
             self.context
                 .PSSetConstantBuffers(0, Some(&[Some(self.composite_buffer.clone())]));
+            let clip_srv = if layer_plan.record_base_alpha {
+                self.dummy_clip_alpha_srv.clone()
+            } else {
+                targets.clip_base_alpha_srv.clone()
+            };
             self.context.PSSetShaderResources(
                 0,
                 Some(&[
                     Some(self.tiles_view.clone()),
                     Some(self.indirection_view.clone()),
                     Some(targets.srvs[read].clone()),
+                    Some(self.mask_tiles_view.clone()),
+                    Some(self.mask_indirection_view.clone()),
+                    Some(clip_srv),
                 ]),
             );
             self.context.Draw(3, 0);
         }
         self.stats.passes += 1;
         Ok(true)
+    }
+
+    fn ensure_mask_pool(&mut self) -> Result<(), GpuError> {
+        if self.mask_tiles_allocated {
+            return Ok(());
+        }
+        let (mask_tiles, mask_tiles_view) =
+            create_mask_tile_array(&self.device, 256, self.mask_capacity)?;
+        self.mask_tiles = mask_tiles;
+        self.mask_tiles_view = mask_tiles_view;
+        self.mask_tiles_allocated = true;
+        Ok(())
+    }
+
+    fn prepare_layer_mask(
+        &mut self,
+        source: &dyn FrameSource,
+        index: usize,
+        layer: &LayerDesc,
+        viewport: Viewport,
+    ) -> Result<MaskDrawParams, GpuError> {
+        let Some(mask) = layer.mask else {
+            return Ok(MaskDrawParams::none());
+        };
+        if mask.is_identity() {
+            return Ok(MaskDrawParams::none());
+        }
+        if mask.is_uniform {
+            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+        }
+        let tiles_x = mask.width.div_ceil(256);
+        let tiles_y = mask.height.div_ceil(256);
+        if tiles_x > MAX_TILES || tiles_y > MAX_TILES {
+            return Err(GpuError::TextureTooLarge {
+                width: mask.width,
+                height: mask.height,
+            });
+        }
+        let Some((tx0, ty0, tx1, ty1)) = visible_mask_tiles(&viewport, &mask, self.crop_preview)
+        else {
+            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+        };
+        let mut needed = Vec::new();
+        for ty in ty0..ty1 {
+            for tx in tx0..tx1 {
+                if let Some(block_id) = source.mask_tile_block_id(index, tx, ty) {
+                    needed.push((tx, ty, block_id));
+                }
+            }
+        }
+        if needed.is_empty() {
+            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+        }
+        if needed.len() as u64 > u64::from(self.mask_pool.capacity()) {
+            return Err(GpuError::NoTextureBudget);
+        }
+        self.ensure_mask_pool()?;
+        let mut resident: HashMap<(u32, u32), u32> = HashMap::with_capacity(needed.len());
+        for (tx, ty, block_id) in needed {
+            let key = TileKey {
+                layer: layer.uid,
+                block: block_id,
+                lod: 0,
+                tx,
+                ty,
+            };
+            let Some(entry) = self.mask_pool.acquire(key) else {
+                return Err(GpuError::NoTextureBudget);
+            };
+            let slice = match entry {
+                Resident::Hit(slice) => slice,
+                Resident::Upload(slice) => {
+                    let Some(tile) = source.mask_tile(index, tx, ty) else {
+                        continue;
+                    };
+                    if tile.width == 0
+                        || tile.height == 0
+                        || tile.pixels.len() < (tile.width * tile.height) as usize
+                    {
+                        continue;
+                    }
+                    let subresource = subresource_index(0, slice, 1);
+                    let destination = D3D11_BOX {
+                        left: 0,
+                        top: 0,
+                        front: 0,
+                        right: tile.width,
+                        bottom: tile.height,
+                        back: 1,
+                    };
+                    unsafe {
+                        self.context.UpdateSubresource(
+                            &self.mask_tiles,
+                            subresource,
+                            Some(&destination),
+                            tile.pixels.as_ptr() as *const c_void,
+                            tile.width,
+                            tile.width * tile.height,
+                        );
+                    }
+                    self.stats.mask_tile_uploads += 1;
+                    slice
+                }
+            };
+            resident.insert((tx, ty), slice);
+        }
+        let map = indirection_map(tiles_x, tiles_y, |tx, ty| resident.get(&(tx, ty)).copied());
+        self.upload_mask_indirection(index as u32, &map, tiles_x, tiles_y)?;
+        Ok(MaskDrawParams::sampled(mask, index as u32))
     }
 
     fn upload_indirection(
@@ -841,6 +1130,46 @@ impl GpuBackend {
         Ok(())
     }
 
+    fn upload_mask_indirection(
+        &mut self,
+        layer: u32,
+        map: &[u16],
+        tiles_x: u32,
+        tiles_y: u32,
+    ) -> Result<(), GpuError> {
+        let mut padded = vec![0xFFFFu16; (MAX_TILES * MAX_TILES) as usize];
+        for ty in 0..tiles_y.min(MAX_TILES) {
+            for tx in 0..tiles_x.min(MAX_TILES) {
+                let from = (ty * tiles_x + tx) as usize;
+                let to = (ty * MAX_TILES + tx) as usize;
+                if let (Some(value), Some(slot)) = (map.get(from), padded.get_mut(to)) {
+                    *slot = *value;
+                }
+            }
+        }
+        let bytes: Vec<u8> = padded
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let hash = fnv(&bytes);
+        if self.mask_indirection_hashes.get(&layer) == Some(&hash) {
+            return Ok(());
+        }
+        let subresource = subresource_index(0, layer, 1);
+        unsafe {
+            self.context.UpdateSubresource(
+                &self.mask_indirection,
+                subresource,
+                None,
+                bytes.as_ptr() as *const c_void,
+                MAX_TILES * 2,
+                MAX_TILES * MAX_TILES * 2,
+            );
+        }
+        self.mask_indirection_hashes.insert(layer, hash);
+        Ok(())
+    }
+
     fn below_cache_key(
         &self,
         source: &dyn FrameSource,
@@ -848,7 +1177,7 @@ impl GpuBackend {
         lod: u32,
         active: usize,
     ) -> u64 {
-        let mut bytes = Vec::with_capacity(64 + active * 32);
+        let mut bytes = Vec::with_capacity(64 + active * 64);
         bytes.extend_from_slice(&viewport.texture_width.to_le_bytes());
         bytes.extend_from_slice(&viewport.texture_height.to_le_bytes());
         bytes.extend_from_slice(&viewport.document_width.to_le_bytes());
@@ -876,6 +1205,8 @@ impl GpuBackend {
             bytes.extend_from_slice(&layer.width.to_le_bytes());
             bytes.extend_from_slice(&layer.height.to_le_bytes());
             bytes.push(layer.opacity);
+            bytes.push(u8::from(layer.visible));
+            bytes.push(u8::from(layer.clipping_mask));
             bytes.extend_from_slice(&layer.blend.index().to_le_bytes());
             bytes.extend_from_slice(&layer.adjustment.brightness.to_bits().to_le_bytes());
             bytes.extend_from_slice(&layer.adjustment.contrast.to_bits().to_le_bytes());
@@ -887,6 +1218,40 @@ impl GpuBackend {
             bytes.extend_from_slice(&layer.transform.rotation_degrees.to_bits().to_le_bytes());
             bytes.push(u8::from(layer.transform.flip_h));
             bytes.push(u8::from(layer.transform.flip_v));
+            if let Some(mask) = layer.mask {
+                bytes.push(1);
+                bytes.push(u8::from(mask.enabled));
+                bytes.push(u8::from(mask.inverted));
+                bytes.push(mask.default_value);
+                bytes.push(u8::from(mask.is_uniform));
+                bytes.extend_from_slice(&mask.width.to_le_bytes());
+                bytes.extend_from_slice(&mask.height.to_le_bytes());
+                bytes.extend_from_slice(&mask.transform.x.to_bits().to_le_bytes());
+                bytes.extend_from_slice(&mask.transform.y.to_bits().to_le_bytes());
+                bytes.extend_from_slice(&mask.transform.scale_x.to_bits().to_le_bytes());
+                bytes.extend_from_slice(&mask.transform.scale_y.to_bits().to_le_bytes());
+                bytes.extend_from_slice(&mask.transform.rotation_degrees.to_bits().to_le_bytes());
+                bytes.push(u8::from(mask.transform.flip_h));
+                bytes.push(u8::from(mask.transform.flip_v));
+                if mask.enabled
+                    && !mask.is_uniform
+                    && let Some((tx0, ty0, tx1, ty1)) =
+                        visible_mask_tiles(&viewport, &mask, self.crop_preview)
+                {
+                    for ty in ty0..ty1 {
+                        for tx in tx0..tx1 {
+                            bytes.extend_from_slice(
+                                &source
+                                    .mask_tile_block_id(index, tx, ty)
+                                    .unwrap_or(0)
+                                    .to_le_bytes(),
+                            );
+                        }
+                    }
+                }
+            } else {
+                bytes.push(0);
+            }
             if let Some((tx0, ty0, tx1, ty1)) =
                 visible_tiles(&viewport, &layer, layer_lod, self.crop_preview)
             {
@@ -1006,6 +1371,47 @@ impl GpuBackend {
             views.push(view.ok_or(GpuError::DeviceUnavailable)?);
             srvs.push(srv.ok_or(GpuError::DeviceUnavailable)?);
         }
+        let clip_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32 | D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut clip_base_alpha = None;
+        unsafe {
+            self.device
+                .CreateTexture2D(&clip_desc, None, Some(&mut clip_base_alpha))
+        }
+        .map_err(|error| direct3d("CreateTexture2D", error))?;
+        let clip_base_alpha: ID3D11Texture2D =
+            clip_base_alpha.ok_or(GpuError::DeviceUnavailable)?;
+        let mut clip_base_alpha_rtv = None;
+        unsafe {
+            self.device.CreateRenderTargetView(
+                &clip_base_alpha,
+                None,
+                Some(&mut clip_base_alpha_rtv),
+            )
+        }
+        .map_err(|error| direct3d("CreateRenderTargetView", error))?;
+        let mut clip_base_alpha_srv = None;
+        unsafe {
+            self.device.CreateShaderResourceView(
+                &clip_base_alpha,
+                None,
+                Some(&mut clip_base_alpha_srv),
+            )
+        }
+        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
         let [t0, t1]: [ID3D11Texture2D; 2] = textures
             .try_into()
             .map_err(|_| GpuError::DeviceUnavailable)?;
@@ -1019,6 +1425,9 @@ impl GpuBackend {
             textures: [t0, t1],
             views: [v0, v1],
             srvs: [s0, s1],
+            _clip_base_alpha: clip_base_alpha,
+            clip_base_alpha_rtv: clip_base_alpha_rtv.ok_or(GpuError::DeviceUnavailable)?,
+            clip_base_alpha_srv: clip_base_alpha_srv.ok_or(GpuError::DeviceUnavailable)?,
         });
         Ok(())
     }
@@ -1175,6 +1584,7 @@ pub fn prewarm_shaders() {
             let _ = compile_shader(Kernel::Vertex, VERTEX_TARGET, &cache);
             for profile in ShaderProfile::ALL {
                 let _ = compile_shader(Kernel::CompositeTile, profile.target(), &cache);
+                let _ = compile_shader(Kernel::CompositeClipBase, profile.target(), &cache);
             }
         });
 }
@@ -1337,6 +1747,64 @@ fn create_tile_array(
         MipLevels: 1,
         ArraySize: slices,
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(|error| direct3d("CreateTexture2D", error))?;
+    let texture: ID3D11Texture2D = texture.ok_or(GpuError::DeviceUnavailable)?;
+    let mut view = None;
+    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
+        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
+    Ok((texture, view.ok_or(GpuError::DeviceUnavailable)?))
+}
+
+fn create_mask_tile_array(
+    device: &ID3D11Device,
+    edge: u32,
+    slices: u32,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), GpuError> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: edge,
+        Height: edge,
+        MipLevels: 1,
+        ArraySize: slices,
+        Format: DXGI_FORMAT_R8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(|error| direct3d("CreateTexture2D", error))?;
+    let texture: ID3D11Texture2D = texture.ok_or(GpuError::DeviceUnavailable)?;
+    let mut view = None;
+    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
+        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
+    Ok((texture, view.ok_or(GpuError::DeviceUnavailable)?))
+}
+
+fn create_dummy_r8_texture(
+    device: &ID3D11Device,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), GpuError> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: 1,
+        Height: 1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,

@@ -198,6 +198,9 @@ mod tests {
             blend: BlendMode::Normal,
             adjustment: BasicAdjustment::NONE,
             transform: LayerTransform::IDENTITY,
+            visible: true,
+            mask: None,
+            clipping_mask: false,
         }
     }
 

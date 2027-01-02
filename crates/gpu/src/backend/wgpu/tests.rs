@@ -131,6 +131,9 @@ fn layer(width: u32, height: u32, blend: BlendMode, opacity: u8) -> LayerDesc {
         blend,
         adjustment: BasicAdjustment::NONE,
         transform: LayerTransform::IDENTITY,
+        visible: true,
+        mask: None,
+        clipping_mask: false,
     }
 }
 
@@ -352,6 +355,183 @@ fn run_full_differential_suite(kind: TestBackendKind) {
             }
             assert_parity(&format!("{}:blit-{format:?}", kind.label()), &gpu, &cpu);
         }
+    }
+
+    // 8. Uniform masks (Reveal All / Hide All / inverted) allocate 0 new mask slices; disabled mask is ignored.
+    let mask_resident_before = backend.stats().mask_tiles_resident;
+    for (label, default_value, inverted, enabled) in [
+        ("uniform-reveal", 255u8, false, true),
+        ("uniform-hide", 0u8, false, true),
+        ("uniform-hide-inverted", 0u8, true, true),
+        ("uniform-mid", 128u8, false, true),
+        ("disabled-hide", 0u8, false, false),
+    ] {
+        let frame = crate::frame::tests::uniform_mask_frame(default_value, inverted, enabled);
+        let (gpu, stats) = compose_and_read(&mut backend, &frame, None);
+        assert_eq!(stats.mask_tile_uploads, 0, "{label}: 0 mask uploads");
+        assert_eq!(
+            stats.mask_tiles_resident, mask_resident_before,
+            "{label}: 0 new mask slices"
+        );
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(&format!("{}:{label}", kind.label()), &gpu, &cpu);
+    }
+
+    // 9. Multi-tile painted mask (crossing 256px seams, default 0/255, inverted, linked & unlinked transforms).
+    let unlinked_mask_transform = LayerTransform {
+        x: 24.5,
+        y: -14.25,
+        scale_x: 0.9,
+        scale_y: 1.15,
+        rotation_degrees: 22.0,
+        flip_h: true,
+        flip_v: false,
+    };
+    let moved_layer_transform = LayerTransform {
+        x: -12.0,
+        y: 18.0,
+        scale_x: 1.1,
+        scale_y: 0.85,
+        rotation_degrees: -15.0,
+        flip_h: false,
+        flip_v: true,
+    };
+    for (idx, (label, default_value, inverted, mask_tx, layer_tx)) in [
+        (
+            "painted-default0",
+            0u8,
+            false,
+            LayerTransform::IDENTITY,
+            LayerTransform::IDENTITY,
+        ),
+        (
+            "painted-default255-inverted",
+            255u8,
+            true,
+            LayerTransform::IDENTITY,
+            LayerTransform::IDENTITY,
+        ),
+        (
+            "painted-unlinked-transform",
+            0u8,
+            false,
+            unlinked_mask_transform,
+            moved_layer_transform,
+        ),
+        (
+            "painted-linked-transform",
+            255u8,
+            false,
+            moved_layer_transform,
+            moved_layer_transform,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = crate::frame::tests::multi_tile_painted_mask_frame(
+            default_value,
+            inverted,
+            mask_tx,
+            layer_tx,
+            10_000 + idx as u64 * 100,
+        );
+        let (gpu, stats) = compose_and_read(&mut backend, &frame, None);
+        assert!(
+            stats.mask_tiles_resident > 0,
+            "{label}: mask tiles resident"
+        );
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(&format!("{}:{label}", kind.label()), &gpu, &cpu);
+    }
+
+    // 10. Clipping mask runs (non-Normal blends, translucent masked base, hidden base, orphan clipped).
+    for (label, blend_a, blend_b) in [
+        (
+            "clip-multiply-screen",
+            BlendMode::Multiply,
+            BlendMode::Screen,
+        ),
+        (
+            "clip-overlay-hardlight",
+            BlendMode::Overlay,
+            BlendMode::HardLight,
+        ),
+    ] {
+        let frame = crate::frame::tests::clipping_run_frame(blend_a, blend_b);
+        let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(&format!("{}:{label}", kind.label()), &gpu, &cpu);
+    }
+    {
+        let frame = crate::frame::tests::hidden_base_and_orphan_clipping_frame();
+        let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+        let cpu = reference::render(&frame, frame.viewport);
+        assert_parity(&format!("{}:clip-hidden-orphan", kind.label()), &gpu, &cpu);
+    }
+
+    // 11. BelowCache safety across clipping run (below=1, inside=2, inside=3, above=4) + live preview.
+    {
+        let mut frame =
+            crate::frame::tests::clipping_run_frame(BlendMode::Multiply, BlendMode::Screen);
+        let cpu_initial = reference::render(&frame, frame.viewport);
+
+        // Inside clipping run (active = 2 -> clamped back to base = 1): stores below layer 0, replays base + children.
+        let (gpu_in1, stats_in1) = compose_and_read(&mut backend, &frame, Some(2));
+        assert!(stats_in1.below_cache_stored);
+        assert_parity(
+            &format!("{}:below-clip-inside-1", kind.label()),
+            &gpu_in1,
+            &cpu_initial,
+        );
+
+        // Live opacity/adjustment preview on clipped children hits BelowCache for layer 0 and redraws base+children.
+        frame.layers[2].desc.opacity = 130;
+        frame.layers[3].desc.adjustment.brightness = 30.0;
+        let (gpu_in2, stats_in2) = compose_and_read(&mut backend, &frame, Some(2));
+        assert!(
+            stats_in2.below_cache_hit,
+            "layer 0 stays cached while editing clipped child"
+        );
+        let cpu_edited = reference::render(&frame, frame.viewport);
+        assert_parity(
+            &format!("{}:below-clip-inside-edit", kind.label()),
+            &gpu_in2,
+            &cpu_edited,
+        );
+
+        // Above clipping run (active = 4): caches entire clipping run 0..4, then hits on layer 4 edit.
+        let (gpu_ab1, stats_ab1) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(stats_ab1.below_cache_stored);
+        assert_parity(
+            &format!("{}:below-clip-above-1", kind.label()),
+            &gpu_ab1,
+            &cpu_edited,
+        );
+
+        frame.layers[4].desc.opacity = 90;
+        let (gpu_ab2, stats_ab2) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(stats_ab2.below_cache_hit);
+        assert_eq!(stats_ab2.passes, 1);
+        let cpu_top_edited = reference::render(&frame, frame.viewport);
+        assert_parity(
+            &format!("{}:below-clip-above-hit", kind.label()),
+            &gpu_ab2,
+            &cpu_top_edited,
+        );
+
+        // Toggling mask inversion on the base layer invalidates BelowCache cleanly.
+        if let Some(mask) = frame.layers[1].desc.mask.as_mut() {
+            mask.inverted = true;
+        }
+        let (gpu_inv, stats_inv) = compose_and_read(&mut backend, &frame, Some(4));
+        assert!(!stats_inv.below_cache_hit);
+        let cpu_inv = reference::render(&frame, frame.viewport);
+        assert_parity(
+            &format!("{}:below-clip-mask-invalidated", kind.label()),
+            &gpu_inv,
+            &cpu_inv,
+        );
     }
 }
 

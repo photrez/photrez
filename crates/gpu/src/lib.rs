@@ -19,6 +19,7 @@
 
 pub mod adjustment;
 pub mod blend;
+mod clipping;
 pub mod frame;
 pub mod lod;
 pub mod mips;
@@ -40,7 +41,9 @@ pub use adjustment::BasicAdjustment;
 pub use backend::create_test_device;
 pub use backend::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 pub use blend::BlendMode;
-pub use frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
+pub use frame::{
+    FrameSource, GpuLayerMask, LayerDesc, LayerTransform, MaskTileData, TileData, Viewport,
+};
 
 /// Whether this OS compiles a native GPU viewport backend (selectable via Auto/env).
 pub const PLATFORM_SUPPORTS_GPU_BACKEND: bool =

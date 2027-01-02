@@ -30,6 +30,8 @@ pub struct FrameStats {
     pub tile_uploads: u32,
     pub tile_evictions: u64,
     pub tiles_resident: u32,
+    pub mask_tile_uploads: u32,
+    pub mask_tiles_resident: u32,
     pub below_cache_hit: bool,
     pub below_cache_stored: bool,
     pub uploads_deferred: bool,
