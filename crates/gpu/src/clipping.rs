@@ -50,7 +50,7 @@ pub(crate) fn resolve_clip_plan(source: &dyn FrameSource) -> Vec<LayerClipPlan> 
             plans.push(LayerClipPlan {
                 skip: true,
                 record_base_alpha: false,
-                clipped_to_base: false,
+                clipped_to_base: is_clipped && matches!(base_state, Some(BaseState::Visible(_))),
                 clip_base_index,
             });
             continue;
@@ -287,5 +287,58 @@ mod tests {
         let plan = resolve_clip_plan(&source);
         assert!(plan[0].skip);
         assert!(plan[1].skip);
+    }
+
+    #[test]
+    fn zero_opacity_clipped_child_preserves_clip_base_for_later_siblings() {
+        let viewport = Viewport {
+            texture_width: 8,
+            texture_height: 8,
+            document_width: 8,
+            document_height: 8,
+            page_x: 0.0,
+            page_y: 0.0,
+            page_width: 8.0,
+            page_height: 8.0,
+        };
+        let mut frame = crate::frame::tests::TestFrame::new(viewport);
+        let fill = |layer: &mut crate::frame::tests::TestLayer, rgba: [u8; 4]| {
+            for tile in layer.tiles.iter_mut().flatten() {
+                for px in tile.pixels.as_chunks_mut::<4>().0 {
+                    *px = rgba;
+                }
+            }
+        };
+
+        let base = frame.push(
+            crate::frame::tests::test_layer_desc(1, 8, 8, BlendMode::Normal, 255),
+            1,
+            1,
+        );
+        fill(base, [255, 0, 0, 255]);
+
+        let mid = frame.push(
+            crate::frame::tests::test_layer_desc(2, 8, 8, BlendMode::Normal, 0),
+            1,
+            1,
+        );
+        mid.desc.clipping_mask = true;
+        fill(mid, [0, 255, 0, 255]);
+
+        let top = frame.push(
+            crate::frame::tests::test_layer_desc(3, 8, 8, BlendMode::Normal, 255),
+            1,
+            1,
+        );
+        top.desc.clipping_mask = true;
+        fill(top, [0, 0, 255, 255]);
+
+        let plan = resolve_clip_plan(&frame);
+        assert!(plan[0].record_base_alpha);
+        assert!(plan[1].skip && plan[1].clipped_to_base && plan[1].clip_base_index == Some(0));
+        assert!(!plan[2].skip && plan[2].clipped_to_base && plan[2].clip_base_index == Some(0));
+
+        let rendered = crate::reference::render(&frame, viewport);
+        assert_eq!(&rendered[..4], &[0, 0, 255, 255]);
     }
 }

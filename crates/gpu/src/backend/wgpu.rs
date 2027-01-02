@@ -1169,18 +1169,23 @@ impl GpuBackend {
                 }
             }
         }
-        for &slice in resident.values() {
-            frame_encoder.slices_in_flight.insert(slice);
-        }
         let map = indirection_map(coarse_x, coarse_y, |tx, ty| {
             resident.get(&(tx, ty)).copied()
         });
         self.upload_indirection(index as u32, &map, coarse_x, coarse_y);
 
-        let mask_params = self.prepare_layer_mask(source, index, layer, viewport, frame_encoder)?;
+        let (mask_params, mask_slices) =
+            self.prepare_layer_mask(source, index, layer, viewport, frame_encoder)?;
 
         if frame_encoder.uniform_slot >= self.max_layers {
             frame_encoder.flush(&self.device, &self.queue);
+        }
+        // Register slices after all pre-draw flushes so later layers cannot overwrite pending inputs.
+        for &slice in resident.values() {
+            frame_encoder.slices_in_flight.insert(slice);
+        }
+        for slice in mask_slices {
+            frame_encoder.mask_slices_in_flight.insert(slice);
         }
         let dynamic_offset = u64::from(frame_encoder.uniform_slot) * self.uniform_stride;
         let dynamic_offset_u32 =
@@ -1336,15 +1341,18 @@ impl GpuBackend {
         layer: &LayerDesc,
         viewport: Viewport,
         frame_encoder: &mut FrameEncoder,
-    ) -> Result<MaskDrawParams, GpuError> {
+    ) -> Result<(MaskDrawParams, Vec<u32>), GpuError> {
         let Some(mask) = layer.mask else {
-            return Ok(MaskDrawParams::none());
+            return Ok((MaskDrawParams::none(), Vec::new()));
         };
         if mask.is_identity() {
-            return Ok(MaskDrawParams::none());
+            return Ok((MaskDrawParams::none(), Vec::new()));
         }
         if mask.is_uniform {
-            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+            return Ok((
+                MaskDrawParams::uniform(mask.effective_default()),
+                Vec::new(),
+            ));
         }
         let tiles_x = mask.width.div_ceil(256);
         let tiles_y = mask.height.div_ceil(256);
@@ -1356,7 +1364,10 @@ impl GpuBackend {
         }
         let Some((tx0, ty0, tx1, ty1)) = visible_mask_tiles(&viewport, &mask, self.crop_preview)
         else {
-            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+            return Ok((
+                MaskDrawParams::uniform(mask.effective_default()),
+                Vec::new(),
+            ));
         };
         let mut needed = Vec::new();
         for ty in ty0..ty1 {
@@ -1367,7 +1378,10 @@ impl GpuBackend {
             }
         }
         if needed.is_empty() {
-            return Ok(MaskDrawParams::uniform(mask.effective_default()));
+            return Ok((
+                MaskDrawParams::uniform(mask.effective_default()),
+                Vec::new(),
+            ));
         }
         if needed.len() as u64 > u64::from(self.mask_pool.capacity()) {
             return Err(GpuError::NoTextureBudget);
@@ -1429,12 +1443,10 @@ impl GpuBackend {
             };
             resident.insert((tx, ty), slice);
         }
-        for &slice in resident.values() {
-            frame_encoder.mask_slices_in_flight.insert(slice);
-        }
+        let mask_slices: Vec<u32> = resident.values().copied().collect();
         let map = indirection_map(tiles_x, tiles_y, |tx, ty| resident.get(&(tx, ty)).copied());
         self.upload_mask_indirection(index as u32, &map, tiles_x, tiles_y);
-        Ok(MaskDrawParams::sampled(mask, index as u32))
+        Ok((MaskDrawParams::sampled(mask, index as u32), mask_slices))
     }
 
     fn upload_indirection(&mut self, layer: u32, map: &[u16], tiles_x: u32, tiles_y: u32) {
