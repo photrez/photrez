@@ -17,7 +17,7 @@ fn temp_dir(label: &str) -> PathBuf {
     );
     let dir = std::env::temp_dir().join(unique);
     std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    std::fs::canonicalize(&dir).expect("canonicalize temp dir")
 }
 
 #[test]
