@@ -100,12 +100,25 @@ pub fn apply_linked_mask_transform_delta(
     mask.transform.scale_x = next_scale_x;
     mask.transform.scale_y = next_scale_y;
     mask.transform.rotation = next_rotation;
-    if new_layer.flip_h != old_layer.flip_h {
+    if rel_sx < 0.0 {
         mask.transform.flip_h = !mask.transform.flip_h;
     }
-    if new_layer.flip_v != old_layer.flip_v {
+    if rel_sy < 0.0 {
         mask.transform.flip_v = !mask.transform.flip_v;
     }
+}
+
+/// Rendered frame size used as the layer's transform pivot for linked masks.
+pub(crate) fn mask_pivot_frame_size(layer: &PtzLayer) -> (f64, f64) {
+    if matches!(layer.layer_type, LayerType::Shape) {
+        return layer
+            .shape_params
+            .as_ref()
+            .and_then(crate::render::shape_raster_dimensions)
+            .map(|(w, h)| (f64::from(w), f64::from(h)))
+            .unwrap_or((layer.width, layer.height));
+    }
+    crate::engine::canvas_transform::layer_frame_size(layer)
 }
 
 impl DocumentCore {

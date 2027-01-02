@@ -584,3 +584,360 @@ fn apply_layer_mask_validates_pixels_uses_bilinear_and_survives_history_cap() {
     assert!(doc.get_mask("top").is_some());
     assert_eq!(doc.get_layer("top").expect("top").to_row_major()[3], 255);
 }
+
+#[test]
+fn duplicate_and_transform_masked_layer_coalesces_into_one_undo_step() {
+    let mut doc = seeded_doc();
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "top".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("top", 0, 0, 1, 1, vec![42])
+        .expect("paint mask");
+
+    doc.apply_command((
+        Command::DuplicateLayer {
+            id: "top".into(),
+            new_id: "top-dup".into(),
+        },
+        None,
+    ))
+    .expect("duplicate");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "top-dup".into(),
+            transform: TransformPatch {
+                x: 3.0,
+                y: 2.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("transform duplicate");
+    assert!(doc.coalesce_last_native_entry());
+
+    doc.apply_command((Command::Undo, None))
+        .expect("single undo removes duplicate");
+    assert!(doc.view().layers.iter().all(|l| l.id != "top-dup"));
+    assert!(doc.get_mask("top-dup").is_none());
+
+    doc.apply_command((Command::Redo, None))
+        .expect("single redo restores duplicate and mask");
+    let dup = doc
+        .view()
+        .layers
+        .iter()
+        .find(|l| l.id == "top-dup")
+        .expect("restored dup");
+    assert_eq!((dup.transform.x, dup.transform.y), (3.0, 2.0));
+    assert_eq!(
+        doc.get_mask("top-dup")
+            .expect("restored mask")
+            .pixel_at(0, 0),
+        42
+    );
+}
+
+#[test]
+fn stroked_shape_pivot_and_negative_scale_mirror_keep_linked_mask_aligned() {
+    use photrez_core::document::layer_params::{ShapeParams, ShapeStroke};
+
+    let mut doc = Document::new();
+    doc.seed(PtzDocumentContent {
+        id: "doc1".into(),
+        name: "Shape".into(),
+        width: 8.0,
+        height: 8.0,
+        layers: vec![PtzLayer {
+            id: "shape".into(),
+            name: "Shape".into(),
+            layer_type: LayerType::Shape,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: None,
+            lock_transparency: None,
+            lock_position: None,
+            lock_rotation: None,
+            has_adjustments: None,
+            basic_adjustment: None,
+            resource_id: None,
+            blend_mode: BlendMode::Normal,
+            transform: identity(),
+            width: 4.0,
+            height: 4.0,
+            shape_params: Some(ShapeParams {
+                width: 4.0,
+                height: 4.0,
+                stroke: ShapeStroke {
+                    color: "#000000".into(),
+                    width: 1.0,
+                    enabled: true,
+                },
+                ..ShapeParams::default()
+            }),
+            text_data: None,
+            mask: None,
+            clipping_mask: None,
+        }],
+        selection: None,
+    })
+    .expect("seed");
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "shape".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("shape", 1, 1, 1, 1, vec![0])
+        .expect("hide (1,1)");
+    doc.apply_command((
+        Command::TransformLayer {
+            id: "shape".into(),
+            transform: TransformPatch {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 90.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("rotate stroked shape");
+    let view = doc.view();
+    let meta = view.layers[0].mask.as_ref().expect("mask");
+    let grid = doc.get_mask("shape").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            4.5,
+            1.5
+        ),
+        0
+    );
+
+    // Negative scale_x mirrors the linked mask without changing flip_h on the layer.
+    let mut mirror_doc = seeded_doc();
+    mirror_doc
+        .apply_command((
+            Command::AddLayerMask {
+                id: "top".into(),
+                default_value: 255,
+            },
+            None,
+        ))
+        .expect("add mask");
+    mirror_doc
+        .write_mask_region("top", 0, 0, 1, 8, vec![0; 8])
+        .expect("hide col 0");
+    mirror_doc
+        .apply_command((
+            Command::TransformLayer {
+                id: "top".into(),
+                transform: TransformPatch {
+                    x: 0.0,
+                    y: 0.0,
+                    scale_x: -1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: None,
+                    flip_v: None,
+                },
+            },
+            None,
+        ))
+        .expect("negative scale mirror");
+    let mview = mirror_doc.view();
+    let mmeta = mview.layers[0].mask.as_ref().expect("mask");
+    let mgrid = mirror_doc.get_mask("top").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            mmeta,
+            Some(mgrid),
+            false,
+            7.5,
+            0.5
+        ),
+        0
+    );
+}
+
+#[test]
+fn set_text_geometry_moves_and_scales_linked_mask_from_corner_and_left_edge() {
+    use photrez_core::document::layer_params::{TextBoxMode, TextData};
+
+    let base_text = TextData {
+        content: "Hi".into(),
+        box_mode: TextBoxMode::Area,
+        box_width: 10.0,
+        box_height: 10.0,
+        ..TextData::default()
+    };
+    let mut doc = Document::new();
+    doc.seed(PtzDocumentContent {
+        id: "doc1".into(),
+        name: "Text".into(),
+        width: 40.0,
+        height: 40.0,
+        layers: vec![PtzLayer {
+            id: "txt".into(),
+            name: "Txt".into(),
+            layer_type: LayerType::Text,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: None,
+            lock_transparency: None,
+            lock_position: None,
+            lock_rotation: None,
+            has_adjustments: None,
+            basic_adjustment: None,
+            resource_id: None,
+            blend_mode: BlendMode::Normal,
+            transform: Transform2D {
+                x: 10.0,
+                y: 10.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+            width: 10.0,
+            height: 10.0,
+            shape_params: None,
+            text_data: Some(base_text.clone()),
+            mask: None,
+            clipping_mask: None,
+        }],
+        selection: None,
+    })
+    .expect("seed");
+    doc.apply_command((
+        Command::AddLayerMask {
+            id: "txt".into(),
+            default_value: 255,
+        },
+        None,
+    ))
+    .expect("add mask");
+    doc.write_mask_region("txt", 10, 10, 5, 10, vec![0; 50])
+        .expect("hide left half of text");
+
+    // Corner resize: 10x10 -> 20x20 pinned at (10, 10).
+    let mut corner_text = base_text.clone();
+    corner_text.box_width = 20.0;
+    corner_text.box_height = 20.0;
+    doc.apply_command((
+        Command::SetTextGeometry {
+            id: "txt".into(),
+            text_data: corner_text,
+            transform: TransformPatch {
+                x: 10.0,
+                y: 10.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("corner resize");
+    let view = doc.view();
+    let meta = view.layers[0].mask.as_ref().expect("mask");
+    let grid = doc.get_mask("txt").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            18.5,
+            15.0
+        ),
+        0
+    );
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            19.5,
+            15.0
+        ),
+        64
+    );
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta,
+            Some(grid),
+            false,
+            21.5,
+            15.0
+        ),
+        255
+    );
+
+    // Left-edge resize: undo back to [10..20], widen left edge to [0..20].
+    doc.apply_command((Command::Undo, None)).expect("undo");
+    let mut left_text = base_text;
+    left_text.box_width = 20.0;
+    left_text.box_height = 10.0;
+    doc.apply_command((
+        Command::SetTextGeometry {
+            id: "txt".into(),
+            text_data: left_text,
+            transform: TransformPatch {
+                x: 0.0,
+                y: 10.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: None,
+                flip_v: None,
+            },
+        },
+        None,
+    ))
+    .expect("left-edge resize");
+    let view2 = doc.view();
+    let meta2 = view2.layers[0].mask.as_ref().expect("mask");
+    let grid2 = doc.get_mask("txt").expect("grid").grid();
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta2,
+            Some(grid2),
+            false,
+            1.0,
+            15.0
+        ),
+        0
+    );
+    assert_eq!(
+        photrez_core::render::compositor::sample_mask_at_doc_point(
+            meta2,
+            Some(grid2),
+            false,
+            15.0,
+            15.0
+        ),
+        255
+    );
+}

@@ -1654,7 +1654,6 @@ impl App {
         let ids: Vec<String> = content
             .layers
             .iter()
-            .filter(|layer| layer.layer_type == LayerType::Raster)
             .map(|layer| layer.id.clone())
             .collect();
         let input = Self::owned_composite_input(&loaded.document, &ids);
@@ -1720,7 +1719,6 @@ impl App {
         let ids: Vec<String> = content
             .layers
             .iter()
-            .filter(|layer| layer.layer_type == LayerType::Raster)
             .map(|layer| layer.id.clone())
             .collect();
         let input = Self::owned_composite_input(&loaded.document, &ids);

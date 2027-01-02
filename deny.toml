@@ -57,11 +57,10 @@ deny = [
 [advisories]
 version = 2
 yanked = "warn"
-# Known, upstream-pinned advisories with no safe upgrade available. Every entry
-# below was read from the RustSec advisory record and is `informational =
-# "unmaintained"`: no vulnerability, no unsoundness, no patched release exists.
-# Each names the crate and the path that pulls it in. Revisit 2026-12-31, or
-# when a pinned upstream bumps its dependency.
+# Known upstream-pinned advisories deferred to dedicated dependency bumps.
+# Each entry names the crate, dependency path, and blocker (unmaintained notices
+# or upstream gpui-fast-linux / ashpd / oo7 D-Bus pins). Revisit on the next
+# dedicated dependency update.
 #
 # Entries are pruned when the crate leaves the graph: `cargo deny check
 # advisories` reports an ignore that is not encountered, and a stale ignore is
@@ -74,12 +73,12 @@ ignore = [
     "RUSTSEC-2026-0372", # zvariant_derive - via accesskit_unix -> zbus 5.x
     # Pinned to zbus 5.x by gpui-fast-linux 0.1.25 (accesskit_unix, notify-rust); fix requires zbus >=6.9.0.
     "RUSTSEC-2026-0724", # zbus - Linux D-Bus header field DoS, revisit on upstream bump
-    # Linux D-Bus DoS/panic in zbus 5.19.0/6.3.0 and zvariant 5.15.1 via gpui-fast-linux 0.1.25 / ashpd;
-    # upgrading zbus 6.3.0 -> 6.10+ pulls new crate `zoter`, so track in a dedicated deps update.
-    "RUSTSEC-2026-0740", # zbus - Linux D-Bus DoS/panic, revisit on next deps bump
-    "RUSTSEC-2026-0741", # zvariant - Linux D-Bus deserialization DoS/panic, revisit on next deps bump
-    "RUSTSEC-2026-0751", # zgvariant - Linux D-Bus deserialization DoS/panic via oo7, revisit on next deps bump
-    "RUSTSEC-2026-0752", # zbus - Linux D-Bus service deadlock, revisit on next deps bump
+    # Linux D-Bus DoS/panic/deadlock in zbus 5.19.0/6.3.0, zvariant 5.15.1, and zgvariant 2.0.0 via
+    # gpui-fast-linux 0.1.25 / ashpd / oo7; zbus 6.3.0 -> 6.12+ pulls new crate `zoter`, so track in a deps PR.
+    "RUSTSEC-2026-0740", # zbus 5.19.0/6.3.0 - Linux D-Bus DoS/panic, revisit on next deps bump
+    "RUSTSEC-2026-0741", # zvariant 5.15.1 - Linux D-Bus deserialization DoS/panic, revisit on next deps bump
+    "RUSTSEC-2026-0751", # zgvariant 2.0.0 - Linux D-Bus deserialization DoS/panic via oo7, revisit on next deps bump
+    "RUSTSEC-2026-0752", # zbus 5.19.0/6.3.0 - Linux D-Bus service deadlock (blocked by zoter on 6.12+), revisit on next deps bump
     # Pinned by the gpui framework tree.
     "RUSTSEC-2024-0436", # paste - via gpui-component / pulp / metal
     # Font and text shaping stack: pinned by the vector-graphics and font crates.

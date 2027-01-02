@@ -290,6 +290,8 @@ impl DocumentCore {
                         });
                     }
                     let _e = self.begin_forward("Set Text Geometry");
+                    let old_transform = layer.transform.clone();
+                    let old_frame = crate::engine::mask::mask_pivot_frame_size(&layer);
                     layer.text_data = Some(text_data);
                     layer.transform.x = transform.x;
                     layer.transform.y = transform.y;
@@ -301,6 +303,25 @@ impl DocumentCore {
                     }
                     if let Some(flip_v) = transform.flip_v {
                         layer.transform.flip_v = flip_v;
+                    }
+                    let new_frame = crate::engine::mask::mask_pivot_frame_size(&layer);
+                    if old_frame.0 > 0.0
+                        && old_frame.1 > 0.0
+                        && old_frame.0.is_finite()
+                        && old_frame.1.is_finite()
+                        && new_frame.0 > 0.0
+                        && new_frame.1 > 0.0
+                        && let Some(mask) = layer.mask.as_mut()
+                    {
+                        let mut effective_new = layer.transform.clone();
+                        effective_new.scale_x *= new_frame.0 / old_frame.0;
+                        effective_new.scale_y *= new_frame.1 / old_frame.1;
+                        crate::engine::mask::apply_linked_mask_transform_delta(
+                            &old_transform,
+                            &effective_new,
+                            old_frame,
+                            mask,
+                        );
                     }
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);

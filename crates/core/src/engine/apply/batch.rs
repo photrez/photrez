@@ -160,7 +160,7 @@ impl DocumentCore {
             if let Some(flip_v) = entry.transform.flip_v {
                 layer.transform.flip_v = flip_v;
             }
-            let frame_size = crate::engine::canvas_transform::layer_frame_size(&layer);
+            let frame_size = crate::engine::mask::mask_pivot_frame_size(&layer);
             if let Some(mask) = layer.mask.as_mut() {
                 crate::engine::mask::apply_linked_mask_transform_delta(
                     &old_transform,

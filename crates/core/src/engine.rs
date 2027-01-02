@@ -99,7 +99,6 @@ impl DocumentCore {
             (
                 EntryPayload::Native {
                     pixel_deltas: prev_px,
-                    mask_deltas: prev_masks,
                     doc_size_before: prev_before_size,
                     doc_size_after: prev_after_size,
                     ..
@@ -113,7 +112,6 @@ impl DocumentCore {
                 }
             ) if prev_px.is_empty()
                 && last_px.is_empty()
-                && prev_masks.is_empty()
                 && last_masks.is_empty()
                 && prev_before_size == prev_after_size
                 && last_before_size == last_after_size
