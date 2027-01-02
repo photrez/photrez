@@ -86,6 +86,8 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
                 height: h as f64,
                 shape_params: None,
                 text_data: None,
+                mask: None,
+                clipping_mask: None,
             }],
             selection: None,
         });

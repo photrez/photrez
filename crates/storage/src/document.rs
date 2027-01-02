@@ -249,10 +249,43 @@ impl LoadedDocument {
                 state: canonical.current_state(),
             });
         }
+        let mut masks = Vec::new();
+        for layer in content.layers {
+            let Some(mask_meta) = &layer.mask else {
+                continue;
+            };
+            ptz_limits::validate_layer_id(&layer.id)?;
+            let mask_bytes = ptz_limits::decoded_mask_bytes(
+                u64::from(mask_meta.width),
+                u64::from(mask_meta.height),
+            )?;
+            let Some(mask_layer) = self.document.get_mask(&layer.id) else {
+                continue;
+            };
+            if mask_layer.grid().is_uniform() {
+                continue;
+            }
+            if (mask_layer.width, mask_layer.height) != (mask_meta.width, mask_meta.height) {
+                return Err(validation(
+                    "canonical mask dimensions do not match mask metadata",
+                ));
+            }
+            total_decoded_bytes = total_decoded_bytes
+                .checked_add(mask_bytes)
+                .filter(|total| *total <= ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES)
+                .ok_or_else(|| resource_limit("per-document decoded byte budget exceeded"))?;
+            masks.push(SnapshotMask {
+                layer_id: layer.id.clone(),
+                width: mask_meta.width,
+                height: mask_meta.height,
+                state: mask_layer.current_state(),
+            });
+        }
         Ok(DocumentSaveSnapshot {
             document_id: content.id.to_owned(),
             document_json,
             rasters,
+            masks,
         })
     }
 
@@ -329,11 +362,19 @@ struct SnapshotRaster {
     state: Arc<StateNode>,
 }
 
+struct SnapshotMask {
+    layer_id: String,
+    width: u32,
+    height: u32,
+    state: Arc<photrez_core::raster::mask::MaskStateNode>,
+}
+
 /// An O(1) save capture: metadata bytes plus shared layer states, no pixel copies.
 pub struct DocumentSaveSnapshot {
     document_id: String,
     document_json: Vec<u8>,
     rasters: Vec<SnapshotRaster>,
+    masks: Vec<SnapshotMask>,
 }
 
 impl DocumentSaveSnapshot {
@@ -422,6 +463,36 @@ impl DocumentSaveSnapshot {
                 callback(index + 1, total);
             }
         }
+        for mask in &self.masks {
+            if is_cancelled() {
+                return Err(cleanup_failed_save(
+                    save_stream,
+                    handle,
+                    ServiceError::Cancelled("save cancelled".into()),
+                ));
+            }
+            let row_major = mask.state.to_row_major();
+            let png = match photrez_core::pixel::export::encode_grayscale_png(
+                mask.width,
+                mask.height,
+                &row_major,
+            ) {
+                Ok(png) => png,
+                Err(error) => {
+                    return Err(cleanup_failed_save(
+                        save_stream,
+                        handle,
+                        validation(format!("cannot encode mask PNG: {error}")),
+                    ));
+                }
+            };
+            let write = save_stream.write_mask(handle, &mask.layer_id, &png);
+            drop(png);
+            drop(row_major);
+            if let Err(error) = write {
+                return Err(cleanup_failed_save(save_stream, handle, error));
+            }
+        }
         if is_cancelled() {
             return Err(cleanup_failed_save(
                 save_stream,
@@ -439,7 +510,15 @@ impl DocumentSaveSnapshot {
 /// A saved placement must round-trip through JSON, which cannot represent a
 /// non-finite number and writes it as `null`.
 fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
-    layer.transform.x.is_finite()
+    let mask_ok = layer.mask.as_ref().is_none_or(|mask| {
+        mask.transform.x.is_finite()
+            && mask.transform.y.is_finite()
+            && mask.transform.scale_x.is_finite()
+            && mask.transform.scale_y.is_finite()
+            && mask.transform.rotation.is_finite()
+    });
+    mask_ok
+        && layer.transform.x.is_finite()
         && layer.transform.y.is_finite()
         && layer.transform.scale_x.is_finite()
         && layer.transform.scale_y.is_finite()

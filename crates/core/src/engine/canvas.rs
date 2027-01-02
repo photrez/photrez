@@ -108,6 +108,15 @@ impl DocumentCore {
                 let mut changed = layer.as_ref().clone();
                 changed.transform.x -= x;
                 changed.transform.y -= y;
+                if let Some(mask) = changed.mask.as_mut() {
+                    mask.transform.x -= x;
+                    mask.transform.y -= y;
+                    if !mask.transform.x.is_finite() || !mask.transform.y.is_finite() {
+                        return Err(e_invalid(
+                            "cropCanvas would place a layer mask at a non-finite coordinate",
+                        ));
+                    }
+                }
                 if !changed.transform.x.is_finite() || !changed.transform.y.is_finite() {
                     return Err(e_invalid(
                         "cropCanvas would place a layer at a non-finite coordinate",
@@ -316,10 +325,77 @@ impl DocumentCore {
             changed.transform.scale_x = final_scale_x;
             changed.transform.scale_y = final_scale_y;
             changed.transform.rotation = final_rotation;
+            if let Some(mask) = changed.mask.as_mut() {
+                if delete_cropped_pixels
+                    && rot == 0.0
+                    && export_scale_x == 1.0
+                    && export_scale_y == 1.0
+                    && x.fract() == 0.0
+                    && y.fract() == 0.0
+                    && mask.transform == identity_transform()
+                {
+                    mask.width = final_w.round().max(1.0) as u32;
+                    mask.height = final_h.round().max(1.0) as u32;
+                    mask.transform = identity_transform();
+                } else {
+                    let mw = f64::from(mask.width);
+                    let mh = f64::from(mask.height);
+                    let mcx = mask.transform.x + (mw * mask.transform.scale_x.abs()) / 2.0;
+                    let mcy = mask.transform.y + (mh * mask.transform.scale_y.abs()) / 2.0;
+                    let mvx = mcx - crop_center_x;
+                    let mvy = mcy - crop_center_y;
+                    let mrvx = mvx * cos - mvy * sin;
+                    let mrvy = mvx * sin + mvy * cos;
+                    let m_final_cx = (width / 2.0 + mrvx) * export_scale_x;
+                    let m_final_cy = (height / 2.0 + mrvy) * export_scale_y;
+                    let m_scale_x = mask.transform.scale_x * export_scale_x;
+                    let m_scale_y = mask.transform.scale_y * export_scale_y;
+                    let m_rot =
+                        normalize_rotation(normalize_rotation(mask.transform.rotation) - rot);
+                    let m_new_x = m_final_cx - (mw * m_scale_x.abs()) / 2.0;
+                    let m_new_y = m_final_cy - (mh * m_scale_y.abs()) / 2.0;
+                    if ![m_new_x, m_new_y, m_scale_x, m_scale_y, m_rot]
+                        .iter()
+                        .all(|value| value.is_finite())
+                    {
+                        return Err(e_invalid(
+                            "applyCrop would place a layer mask at a non-finite coordinate",
+                        ));
+                    }
+                    mask.transform.x = m_new_x;
+                    mask.transform.y = m_new_y;
+                    mask.transform.scale_x = m_scale_x;
+                    mask.transform.scale_y = m_scale_y;
+                    mask.transform.rotation = m_rot;
+                }
+            }
             updates.push((i, changed));
         }
         let _e = self.begin_forward("Crop Canvas");
+        let entry_seq = self.entries[_e].seq;
         for (i, changed) in updates {
+            let crop_mask = delete_cropped_pixels
+                && rot == 0.0
+                && export_scale_x == 1.0
+                && export_scale_y == 1.0
+                && x.fract() == 0.0
+                && y.fract() == 0.0
+                && self
+                    .layers
+                    .get(i)
+                    .and_then(|orig| orig.mask.as_ref())
+                    .is_some_and(|m| m.transform == identity_transform());
+            if crop_mask {
+                self.pending_mask_ops
+                    .push(crate::engine::mask::PendingMaskOp::Crop {
+                        entry_seq,
+                        layer_id: changed.id.clone(),
+                        crop_x: x as i64,
+                        crop_y: y as i64,
+                        width: final_w.round().max(1.0) as u32,
+                        height: final_h.round().max(1.0) as u32,
+                    });
+            }
             self.layers = self.layers.replaced(i, changed);
         }
         self.doc_size = Some((final_w, final_h));
@@ -348,6 +424,8 @@ impl DocumentCore {
                 height: final_h,
                 shape_params: None,
                 text_data: None,
+                mask: None,
+                clipping_mask: None,
             });
         }
         // Sample the post-crop Background before metadata resets its placement.

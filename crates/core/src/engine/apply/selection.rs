@@ -97,6 +97,7 @@ impl DocumentCore {
                         });
                     }
                     let _e = self.begin_forward("Transform Layer");
+                    let old_transform = layer.transform.clone();
                     layer.transform.x = transform.x;
                     layer.transform.y = transform.y;
                     layer.transform.scale_x = transform.scale_x;
@@ -108,6 +109,15 @@ impl DocumentCore {
                     }
                     if let Some(fv) = transform.flip_v {
                         layer.transform.flip_v = fv;
+                    }
+                    let frame_size = crate::engine::mask::mask_pivot_frame_size(&layer);
+                    if let Some(mask) = layer.mask.as_mut() {
+                        crate::engine::mask::apply_linked_mask_transform_delta(
+                            &old_transform,
+                            &layer.transform,
+                            frame_size,
+                            mask,
+                        );
                     }
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);

@@ -69,6 +69,8 @@ pub(crate) fn base_layer() -> PtzLayer {
         height: 0.0,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 

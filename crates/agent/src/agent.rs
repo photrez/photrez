@@ -13,6 +13,7 @@ mod canvas;
 mod error;
 mod input;
 mod layer;
+mod mask;
 mod operation;
 mod result;
 mod selection;

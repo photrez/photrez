@@ -931,6 +931,8 @@ impl App {
                     has_adjustments: None,
                     basic_adjustment: None,
                     resource_id: None,
+                    mask: None,
+                    clipping_mask: None,
                 };
                 let pos = insert_index.min(layers.len());
                 layers.insert(pos, Arc::new(synthetic));

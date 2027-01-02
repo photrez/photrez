@@ -148,6 +148,7 @@ impl DocumentCore {
         }
         let begin = self.begin_forward("Transform Layers");
         for (pos, mut layer, entry) in changed {
+            let old_transform = layer.transform.clone();
             layer.transform.x = entry.transform.x;
             layer.transform.y = entry.transform.y;
             layer.transform.scale_x = entry.transform.scale_x;
@@ -158,6 +159,15 @@ impl DocumentCore {
             }
             if let Some(flip_v) = entry.transform.flip_v {
                 layer.transform.flip_v = flip_v;
+            }
+            let frame_size = crate::engine::mask::mask_pivot_frame_size(&layer);
+            if let Some(mask) = layer.mask.as_mut() {
+                crate::engine::mask::apply_linked_mask_transform_delta(
+                    &old_transform,
+                    &layer.transform,
+                    frame_size,
+                    mask,
+                );
             }
             self.layers = self.layers.replaced(pos, layer);
         }
@@ -235,6 +245,7 @@ impl DocumentCore {
             }
         }
         let begin = self.begin_forward("Duplicate Layer");
+        let entry_seq = self.entries[begin].seq;
         // Process sources top-down: a clone is inserted at its source, so earlier
         // insertions never shift a source still to be read.
         let mut order: Vec<usize> = (0..ids.len()).collect();
@@ -245,6 +256,8 @@ impl DocumentCore {
             let Some(src) = self.layers.get(pos).cloned() else {
                 continue;
             };
+            let src_id = src.id.clone();
+            let has_mask = src.mask.is_some();
             let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
             let name = next_duplicate_name(&names, &src.name);
             let used: HashSet<ResourceId> =
@@ -260,6 +273,14 @@ impl DocumentCore {
             clone.lock_rotation = None;
             clone.lock_transparency = None;
             self.layers = self.layers.insert_at(clone, pos);
+            if has_mask {
+                self.pending_mask_ops
+                    .push(crate::engine::mask::PendingMaskOp::Clone {
+                        entry_seq,
+                        src_id,
+                        dst_id: new_id.clone(),
+                    });
+            }
         }
         self.finish_forward(begin);
         Ok(())

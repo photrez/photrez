@@ -388,7 +388,14 @@ impl App {
                 })
             })
             .collect();
-        canvas_refresh::ProjectionInput { layers }
+        let masks = ids
+            .iter()
+            .filter_map(|id| {
+                let mask = document.get_mask(id)?;
+                Some((id.clone(), mask.current_state()))
+            })
+            .collect();
+        canvas_refresh::ProjectionInput { layers, masks }
     }
 
     /// Composite a layer subset and commit the captured command: inline for

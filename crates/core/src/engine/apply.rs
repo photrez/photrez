@@ -106,6 +106,20 @@ impl DocumentCore {
             )?,
             Command::ResizeCanvas { width, height } => self.apply_resize_canvas(width, height)?,
             Command::TransformCanvas { op } => self.apply_transform_canvas(op)?,
+            Command::AddLayerMask { id, default_value } => {
+                self.apply_add_layer_mask(&id, default_value)?
+            }
+            Command::RemoveLayerMask { id } => self.apply_remove_layer_mask(&id)?,
+            Command::SetLayerMaskFlags {
+                id,
+                enabled,
+                inverted,
+                linked,
+            } => self.apply_set_layer_mask_flags(&id, enabled, inverted, linked)?,
+            Command::SetClippingMask { id, clipped } => {
+                self.apply_set_clipping_mask(&id, clipped)?
+            }
+            Command::ApplyLayerMask { id, pixels } => self.apply_apply_layer_mask(&id, pixels)?,
             Command::Undo => {
                 if self.cursor > 0 {
                     let entry = &self.entries[self.cursor - 1];
@@ -114,6 +128,7 @@ impl DocumentCore {
                             before,
                             doc_size_before,
                             pixel_deltas,
+                            mask_deltas,
                             ..
                         } => {
                             // O(1): the captured set is an Arc; swap it in.
@@ -128,6 +143,10 @@ impl DocumentCore {
                             // restores metadata AND pixels.
                             let restore = restored_pixel_steps(pixel_deltas, false);
                             self.pending_pixels.extend(restore);
+                            for delta in mask_deltas {
+                                self.pending_masks
+                                    .push((delta.layer_id.clone(), delta.before.clone()));
+                            }
                             self.cursor -= 1;
                         }
                         EntryPayload::Pixel { .. } => {
@@ -147,6 +166,13 @@ impl DocumentCore {
                             self.pending_pixels.extend(restore);
                             self.cursor -= 1;
                         }
+                        EntryPayload::Mask {
+                            layer_id, before, ..
+                        } => {
+                            self.pending_masks
+                                .push((layer_id.clone(), Some(before.clone())));
+                            self.cursor -= 1;
+                        }
                     }
                 }
             }
@@ -158,6 +184,7 @@ impl DocumentCore {
                             after,
                             doc_size_after,
                             pixel_deltas,
+                            mask_deltas,
                             ..
                         } => {
                             self.layers = after.clone();
@@ -165,6 +192,10 @@ impl DocumentCore {
                             // Redo replays the entry's `after` pixel states.
                             let restore = restored_pixel_steps(pixel_deltas, true);
                             self.pending_pixels.extend(restore);
+                            for delta in mask_deltas {
+                                self.pending_masks
+                                    .push((delta.layer_id.clone(), delta.after.clone()));
+                            }
                             self.cursor += 1;
                         }
                         EntryPayload::Pixel { .. } => {
@@ -178,6 +209,13 @@ impl DocumentCore {
                         EntryPayload::MultiPixel { deltas } => {
                             let restore = restored_pixel_steps(deltas, true);
                             self.pending_pixels.extend(restore);
+                            self.cursor += 1;
+                        }
+                        EntryPayload::Mask {
+                            layer_id, after, ..
+                        } => {
+                            self.pending_masks
+                                .push((layer_id.clone(), Some(after.clone())));
                             self.cursor += 1;
                         }
                     }

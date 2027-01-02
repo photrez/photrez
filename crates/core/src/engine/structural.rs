@@ -94,6 +94,7 @@ impl DocumentCore {
         let name = next_duplicate_name(&names, &src.name);
         let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
         let rid = self.mint_resource(&used);
+        let has_mask = src.mask.is_some();
         let mut nl = src;
         nl.id = new_id.to_string();
         nl.name = name;
@@ -104,8 +105,17 @@ impl DocumentCore {
         nl.lock_rotation = None;
         nl.lock_transparency = None;
         let _e = self.begin_forward("Duplicate Layer");
+        let entry_seq = self.entries[_e].seq;
         // Insert above the source (at the source index; index 0 = top of stack).
         self.layers = self.layers.insert_at(nl, pos);
+        if has_mask {
+            self.pending_mask_ops
+                .push(crate::engine::mask::PendingMaskOp::Clone {
+                    entry_seq,
+                    src_id: id.to_owned(),
+                    dst_id: new_id.to_owned(),
+                });
+        }
         self.finish_forward(_e);
         Ok(())
     }
@@ -143,6 +153,11 @@ impl DocumentCore {
         let Some(bottom) = self.layers.get(bottom_pos).cloned() else {
             return Ok(());
         };
+        if selection_splits_clipping_run(&self.layers.0, &[pos, bottom_pos]) {
+            return Err(e_invalid(
+                "mergeDown cannot split an active clipping mask group",
+            ));
+        }
         let name = bottom.name.clone();
         let locked = bottom.locked || top.locked;
         let blend_mode = bottom.blend_mode.clone();
@@ -173,6 +188,8 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let _e = self.begin_forward("Merge Down");
         // Remove bottom first, then top: the higher removal does not shift `pos`.
@@ -216,6 +233,15 @@ impl DocumentCore {
         if selected.len() < 2 {
             return Ok(());
         }
+        let mut positions: Vec<usize> = selected
+            .iter()
+            .filter_map(|s| self.layers.position_by_id(&s.id))
+            .collect();
+        if selection_splits_clipping_run(&self.layers.0, &positions) {
+            return Err(e_invalid(
+                "mergeSelected cannot split an active clipping mask group",
+            ));
+        }
         let name = selected[0].name.clone();
         let locked = selected.iter().any(|l| l.locked);
         let (x, y, w, h) = resolve_merge_bounds(self, bounds)?;
@@ -245,13 +271,11 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         // Remove all selected ids in descending index order (keeps indices
         // stable), then insert the merged node at the highest selected position.
-        let mut positions: Vec<usize> = selected
-            .iter()
-            .filter_map(|s| self.layers.position_by_id(&s.id))
-            .collect();
         let Some(highest_pos) = positions.iter().copied().min() else {
             return Ok(());
         };
@@ -307,6 +331,8 @@ impl DocumentCore {
             height: h,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         };
         let _e = self.begin_forward("Flatten Image");
         // Replace the entire layer set with the single merged node.
@@ -483,4 +509,27 @@ impl DocumentCore {
         self.finish_forward(_e);
         Ok(())
     }
+}
+
+fn selection_splits_clipping_run(layers: &[std::sync::Arc<PtzLayer>], selected: &[usize]) -> bool {
+    let mut base = layers.len();
+    while base > 0 {
+        base -= 1;
+        if layers[base].clipping_mask == Some(true) {
+            continue;
+        }
+        let mut top = base;
+        while top > 0 && layers[top - 1].clipping_mask == Some(true) {
+            top -= 1;
+        }
+        if top < base {
+            let selected_in_run = (top..=base).filter(|idx| selected.contains(idx)).count();
+            let run_len = base - top + 1;
+            if selected_in_run > 0 && selected_in_run < run_len {
+                return true;
+            }
+        }
+        base = top;
+    }
+    false
 }

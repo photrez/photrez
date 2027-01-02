@@ -4,6 +4,7 @@
 //! takes this instead of the owner so the render path holds no document store,
 //! no history, and no way to mutate a canonical buffer.
 
+use photrez_raster::mask::MaskGrid;
 use photrez_raster::state_node::TileGrid;
 
 /// One layer's canonical pixels, as the compositor reads them.
@@ -35,6 +36,10 @@ pub struct RenderLayerRegion<'a> {
     pub pixels: &'a [u8],
 }
 
+pub struct RenderLayerMask<'a> {
+    pub grid: &'a MaskGrid,
+}
+
 /// Where compositing gets its layer bytes. The borrow lives as long as the
 /// input, so a composite reads the committed buffer without copying it.
 pub trait RenderInput {
@@ -60,6 +65,11 @@ pub trait RenderInput {
         height: u32,
     ) -> Option<RenderLayerRegion<'_>> {
         let _ = (layer_id, x, y, width, height);
+        None
+    }
+
+    fn layer_mask(&self, layer_id: &str) -> Option<RenderLayerMask<'_>> {
+        let _ = layer_id;
         None
     }
 }

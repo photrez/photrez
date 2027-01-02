@@ -36,6 +36,8 @@ pub struct DocumentCore {
     // Set by the Undo/Redo walker for a `Pixel` entry, then drained by
     // `Document` right after `apply()`: the engine owns no pixels.
     pub(crate) pending_pixels: Vec<(String, Vec<TilePatch>, Arc<StateNode>)>,
+    pub(crate) pending_masks: Vec<(String, Option<Arc<crate::raster::mask::MaskStateNode>>)>,
+    pub(crate) pending_mask_ops: Vec<crate::engine::mask::PendingMaskOp>,
     /// Pixel half of a destructive crop, drained by `Document` right
     /// after the command. The engine owns no pixels, so it only describes them.
     pub(crate) pending_crop_bake: Option<crate::engine::crop_bake::CropBakePlan>,
@@ -69,6 +71,8 @@ impl Default for DocumentCore {
             max_entries: MAX_HISTORY_ENTRIES,
             history_pruned: false,
             pending_pixels: Vec::new(),
+            pending_masks: Vec::new(),
+            pending_mask_ops: Vec::new(),
             pending_crop_bake: None,
             pending_canvas_transform: Vec::new(),
             pending_rasterize: None,

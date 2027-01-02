@@ -140,6 +140,111 @@ impl Document {
             .map(|l| l.epoch())
             .ok_or_else(|| format!("layer not initialized: {layer_id}"))
     }
+
+    pub fn add_mask_layer(&mut self, layer_id: &str, width: u32, height: u32, default_value: u8) {
+        self.masks.insert(
+            layer_id.to_owned(),
+            crate::raster::MaskLayer::new(width, height, default_value),
+        );
+    }
+
+    pub fn add_mask_from_row_major(
+        &mut self,
+        layer_id: &str,
+        width: u32,
+        height: u32,
+        default_value: u8,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let layer = crate::raster::MaskLayer::from_row_major(width, height, default_value, bytes)
+            .ok_or_else(|| "mask buffer size mismatch".to_owned())?;
+        self.masks.insert(layer_id.to_owned(), layer);
+        Ok(())
+    }
+
+    pub fn add_mask_state(
+        &mut self,
+        layer_id: &str,
+        state: Arc<crate::raster::mask::MaskStateNode>,
+    ) {
+        self.masks.insert(
+            layer_id.to_owned(),
+            crate::raster::MaskLayer::from_state(state),
+        );
+    }
+
+    pub fn get_mask(&self, layer_id: &str) -> Option<&crate::raster::MaskLayer> {
+        self.masks.get(layer_id)
+    }
+
+    pub fn remove_mask(&mut self, layer_id: &str) {
+        self.masks.remove(layer_id);
+    }
+
+    pub fn apply_mask_patch(
+        &mut self,
+        layer_id: &str,
+        patch: crate::raster::mask::MaskPatch,
+        label: &str,
+    ) -> Result<crate::wire::command::DocumentVersion, crate::protocol::ProtocolError> {
+        let err = |message: String| crate::protocol::ProtocolError {
+            code: "E_INVALID".to_owned(),
+            message,
+        };
+        let pos = self
+            .history
+            .layers
+            .position_by_id(layer_id)
+            .ok_or_else(|| err(format!("layer {layer_id} not found")))?;
+        let Some(layer_meta) = self.history.layers.get(pos) else {
+            return Err(err(format!("layer {layer_id} not found")));
+        };
+        if layer_meta.locked {
+            return Err(err(format!("layer {layer_id} is locked")));
+        }
+        let Some(mask_meta) = &layer_meta.mask else {
+            return Err(err(format!("layer {layer_id} has no mask")));
+        };
+        if !self.masks.contains_key(layer_id) {
+            self.masks.insert(
+                layer_id.to_owned(),
+                crate::raster::MaskLayer::new(
+                    mask_meta.width,
+                    mask_meta.height,
+                    mask_meta.default_value,
+                ),
+            );
+        }
+        let Some(mask_layer) = self.masks.get_mut(layer_id) else {
+            return Err(err(format!("mask for layer {layer_id} not found")));
+        };
+        let next_epoch = mask_layer.epoch() + 1;
+        let (before, after) = mask_layer
+            .cow_patch(&patch, next_epoch)
+            .ok_or_else(|| err("invalid or out-of-bounds mask patch".to_owned()))?;
+        mask_layer.bump_epoch();
+        let version = self
+            .history
+            .apply_mask_patch_entry(layer_id, before, after, label);
+        self.gc_unreachable_layers();
+        Ok(version)
+    }
+
+    pub fn write_mask_region(
+        &mut self,
+        layer_id: &str,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        data: Vec<u8>,
+    ) -> Result<crate::wire::command::DocumentVersion, crate::protocol::ProtocolError> {
+        self.apply_mask_patch(
+            layer_id,
+            crate::raster::mask::MaskPatch::new(x, y, w, h, data),
+            "Edit Layer Mask",
+        )
+    }
 }
 
 impl crate::render::input::RenderInput for Document {
@@ -159,5 +264,10 @@ impl crate::render::input::RenderInput for Document {
             grid: layer.grid(),
             lod: 0,
         })
+    }
+
+    fn layer_mask(&self, layer_id: &str) -> Option<crate::render::input::RenderLayerMask<'_>> {
+        let mask = self.masks.get(layer_id)?;
+        Some(crate::render::input::RenderLayerMask { grid: mask.grid() })
     }
 }

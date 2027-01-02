@@ -393,6 +393,8 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         height: 8.0,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     };
     reg.history
         .seed_ptz(crate::document::content::PtzDocumentContent {
@@ -639,6 +641,8 @@ fn rotated_crop_uses_actual_frame_for_edited_point_text_and_shape() {
         lock_transparency: None,
         lock_position: None,
         lock_rotation: None,
+        mask: None,
+        clipping_mask: None,
     }))
     .expect("add shape");
 
@@ -723,6 +727,8 @@ fn rotated_crop_uses_actual_frame_for_edited_point_text_and_shape() {
         lock_transparency: None,
         lock_position: None,
         lock_rotation: None,
+        mask: None,
+        clipping_mask: None,
     }))
     .expect("add point text");
 

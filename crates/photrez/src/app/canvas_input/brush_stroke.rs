@@ -1434,6 +1434,10 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
         self.canonical.layer_tiles(layer_id)
     }
 
+    fn layer_mask(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerMask<'_>> {
+        self.canonical.layer_mask(layer_id)
+    }
+
     fn layer_region(
         &self,
         layer_id: &str,

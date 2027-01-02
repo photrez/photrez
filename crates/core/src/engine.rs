@@ -32,6 +32,7 @@ pub(crate) mod crop_bake;
 pub(crate) mod duplicate_name;
 pub(crate) mod history;
 pub(crate) mod layer_set;
+pub(crate) mod mask;
 pub(crate) mod rasterize_bake;
 mod state;
 mod structural;
@@ -64,6 +65,7 @@ impl DocumentCore {
                 doc_size_before: self.doc_size,
                 doc_size_after: None,
                 pixel_deltas: Vec::new(),
+                mask_deltas: Vec::new(),
             },
         };
         self.entries.push(entry);
@@ -103,12 +105,14 @@ impl DocumentCore {
                 },
                 EntryPayload::Native {
                     pixel_deltas: last_px,
+                    mask_deltas: last_masks,
                     doc_size_before: last_before_size,
                     doc_size_after: last_after_size,
                     ..
                 }
             ) if prev_px.is_empty()
                 && last_px.is_empty()
+                && last_masks.is_empty()
                 && prev_before_size == prev_after_size
                 && last_before_size == last_after_size
         );
@@ -164,9 +168,13 @@ impl DocumentCore {
     /// with baked pixel deltas.
     fn entry_has_pixels(entry: &HistoryEntry) -> bool {
         match &entry.payload {
-            EntryPayload::Pixel { .. } => true,
+            EntryPayload::Pixel { .. } | EntryPayload::Mask { .. } => true,
             EntryPayload::MultiPixel { deltas } => !deltas.is_empty(),
-            EntryPayload::Native { pixel_deltas, .. } => !pixel_deltas.is_empty(),
+            EntryPayload::Native {
+                pixel_deltas,
+                mask_deltas,
+                ..
+            } => !pixel_deltas.is_empty() || !mask_deltas.is_empty(),
         }
     }
 
@@ -292,6 +300,53 @@ impl DocumentCore {
         self.trim_pixel_history();
     }
 
+    pub(crate) fn attach_mask_deltas(&mut self, idx: usize, deltas: Vec<MaskDelta>) {
+        let Some(entry) = self.entries.get_mut(idx) else {
+            return;
+        };
+        let EntryPayload::Native { mask_deltas, .. } = &mut entry.payload else {
+            return;
+        };
+        let cost: u64 = deltas
+            .iter()
+            .map(|d| mask_state_delta_memory_cost(d.before.as_ref(), d.after.as_ref()))
+            .sum();
+        mask_deltas.extend(deltas);
+        entry.memory_cost_bytes = entry.memory_cost_bytes.saturating_add(cost);
+        self.trim_pixel_history();
+    }
+
+    pub(crate) fn apply_mask_patch_entry(
+        &mut self,
+        layer_id: &str,
+        before: Arc<crate::raster::mask::MaskStateNode>,
+        after: Arc<crate::raster::mask::MaskStateNode>,
+        label: &str,
+    ) -> u64 {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            self.history_pruned = true;
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let cost = mask_state_delta_memory_cost(Some(&before), Some(&after));
+        self.entries.push(HistoryEntry {
+            seq,
+            label: label.to_string(),
+            memory_cost_bytes: cost,
+            payload: EntryPayload::Mask {
+                layer_id: layer_id.to_string(),
+                before,
+                after,
+            },
+        });
+        self.cursor = self.entries.len();
+        self.trim_pixel_history();
+        self.trim_history();
+        self.version += 1;
+        self.version
+    }
+
     pub fn invalidate_layer(&mut self, layer_id: &str) {
         // A layer resize/invalidate removes pixel entries from ANYWHERE
         // in the shared stream. `cursor` counts APPLIED entries
@@ -338,7 +393,7 @@ impl DocumentCore {
                             drop_entry = true;
                         }
                     }
-                    EntryPayload::Pixel { .. } => {}
+                    EntryPayload::Pixel { .. } | EntryPayload::Mask { .. } => {}
                 }
             }
             if drop_entry {

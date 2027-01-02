@@ -106,6 +106,8 @@ fn raster_layer(id: &str, width: f64, height: f64, opacity: f64, visible: bool) 
         height,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -497,6 +499,8 @@ fn shape_layer_composites_its_bitmap_at_the_transform() {
             arrow_head: false,
         }),
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     };
     let content = PtzDocumentContent {
         id: "composite-shape".to_owned(),
@@ -562,6 +566,8 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
         height: f64::from(bitmap.height),
         shape_params: None,
         text_data,
+        mask: None,
+        clipping_mask: None,
     };
 
     let mut text_registry = MapInput::default();

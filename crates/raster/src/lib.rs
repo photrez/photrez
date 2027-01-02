@@ -12,6 +12,7 @@
 pub mod brush;
 pub mod kernel;
 pub mod layer;
+pub mod mask;
 pub mod paint;
 pub mod tile;
 
@@ -31,6 +32,7 @@ pub mod state_node;
 pub mod reference;
 
 pub use layer::PixelLayer;
+pub use mask::MaskLayer;
 
 #[cfg(test)]
 mod tests;

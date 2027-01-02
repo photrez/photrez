@@ -58,9 +58,18 @@ impl Document {
             return false;
         }
         let start = self.history.cursor - count;
-        let all_native = self.history.entries[start..self.history.cursor].iter().all(|entry| {
-            matches!(&entry.payload, EntryPayload::Native { pixel_deltas, .. } if pixel_deltas.is_empty())
-        });
+        let all_native = self.history.entries[start..self.history.cursor]
+            .iter()
+            .all(|entry| {
+                matches!(
+                    &entry.payload,
+                    EntryPayload::Native {
+                        pixel_deltas,
+                        mask_deltas,
+                        ..
+                    } if pixel_deltas.is_empty() && mask_deltas.is_empty()
+                )
+            });
         if !all_native {
             return false;
         }
@@ -97,6 +106,7 @@ impl Document {
                 doc_size_before,
                 doc_size_after,
                 pixel_deltas: Vec::new(),
+                mask_deltas: Vec::new(),
             },
         });
         self.history.cursor = start + 1;

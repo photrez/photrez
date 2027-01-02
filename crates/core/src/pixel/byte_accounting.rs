@@ -112,12 +112,42 @@ impl Document {
             }
         };
 
+        let visit_mask = |tiles: &mut HashMap<usize, TileTally>,
+                          states: &mut HashSet<usize>,
+                          refs: &mut u64,
+                          node: &Arc<crate::raster::mask::MaskStateNode>| {
+            let state = Arc::as_ptr(node) as usize;
+            if !states.insert(state) {
+                return;
+            }
+            for (identity, bytes) in node.grid.allocations() {
+                *refs += 1;
+                tiles
+                    .entry(identity)
+                    .or_insert_with(|| TileTally {
+                        bytes,
+                        owners: HashSet::new(),
+                    })
+                    .owners
+                    .insert(state);
+            }
+        };
+
         for layer in self.layers.values() {
             visit(
                 &mut tiles,
                 &mut states,
                 &mut tile_reference_count,
                 &layer.current_state(),
+            );
+        }
+
+        for mask in self.masks.values() {
+            visit_mask(
+                &mut tiles,
+                &mut states,
+                &mut tile_reference_count,
+                &mask.current_state(),
             );
         }
 
@@ -135,7 +165,27 @@ impl Document {
                         }
                     }
                 }
-                EntryPayload::Native { .. } => {}
+                EntryPayload::Mask { before, after, .. } => {
+                    for node in [before, after] {
+                        visit_mask(&mut tiles, &mut states, &mut tile_reference_count, node);
+                    }
+                }
+                EntryPayload::Native {
+                    pixel_deltas,
+                    mask_deltas,
+                    ..
+                } => {
+                    for delta in pixel_deltas {
+                        for node in [&delta.before, &delta.after] {
+                            visit(&mut tiles, &mut states, &mut tile_reference_count, node);
+                        }
+                    }
+                    for delta in mask_deltas {
+                        for node in [&delta.before, &delta.after].into_iter().flatten() {
+                            visit_mask(&mut tiles, &mut states, &mut tile_reference_count, node);
+                        }
+                    }
+                }
             }
         }
 

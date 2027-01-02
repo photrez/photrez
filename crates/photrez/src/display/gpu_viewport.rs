@@ -939,6 +939,9 @@ impl GpuDocumentFrame {
             if !layer.visible {
                 continue;
             }
+            if layer.has_active_mask() || layer.is_clipped() {
+                return None;
+            }
             let (width, height, state, preview_key) = match layer.layer_type {
                 LayerType::Raster => {
                     let canonical = document.get_layer(&layer.id)?;
@@ -1224,7 +1227,80 @@ mod tests {
             height: 4.0,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         }
+    }
+
+    #[test]
+    fn active_mask_and_clipping_mask_refuse_gpu_and_fall_back_to_cpu() {
+        let mut document = Document::new();
+        document
+            .add_layer("base", 4, 4, vec![255; 64])
+            .expect("seed base");
+        document
+            .add_layer("top", 4, 4, vec![255; 64])
+            .expect("seed top");
+
+        let mut cache = ShapeTextCache::new();
+        let base = raster_layer("base");
+        let mut masked = raster_layer("top");
+        masked.mask = Some(photrez_core::document::content::LayerMaskMeta {
+            enabled: true,
+            inverted: false,
+            linked: true,
+            default_value: 255,
+            width: 4,
+            height: 4,
+            transform: Transform2D {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+        });
+        let masked_layers = vec![Arc::new(masked.clone()), Arc::new(base.clone())];
+        let view = DocumentView {
+            id: "doc",
+            name: "doc",
+            width: 4.0,
+            height: 4.0,
+            layers: &masked_layers,
+            selection: None,
+        };
+        assert!(
+            GpuDocumentFrame::new(&view, &document, &mut cache).is_none(),
+            "active layer mask must refuse GPU presentation and fall back to CPU"
+        );
+
+        let mut disabled_mask = masked;
+        if let Some(mask) = disabled_mask.mask.as_mut() {
+            mask.enabled = false;
+        }
+        let disabled_layers = vec![Arc::new(disabled_mask), Arc::new(base.clone())];
+        let disabled_view = DocumentView {
+            layers: &disabled_layers,
+            ..view
+        };
+        assert!(
+            GpuDocumentFrame::new(&disabled_view, &document, &mut cache).is_some(),
+            "disabled mask may stay on GPU path"
+        );
+
+        let mut clipped = raster_layer("top");
+        clipped.clipping_mask = Some(true);
+        let clipped_layers = vec![Arc::new(clipped), Arc::new(base)];
+        let clipped_view = DocumentView {
+            layers: &clipped_layers,
+            ..view
+        };
+        assert!(
+            GpuDocumentFrame::new(&clipped_view, &document, &mut cache).is_none(),
+            "clipping mask must refuse GPU presentation and fall back to CPU"
+        );
     }
 
     #[test]

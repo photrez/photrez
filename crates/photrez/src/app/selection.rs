@@ -4,8 +4,8 @@
 
 use gpui_kit::{AppContext, Context};
 use photrez_core::document::content::{
-    BasicAdjustment, BlendMode, LayerType, PtzLayer, SelectionShape, SelectionState, ShapeParams,
-    TextData, Transform2D,
+    BasicAdjustment, BlendMode, LayerMaskMeta, LayerType, PtzLayer, SelectionShape, SelectionState,
+    ShapeParams, TextData, Transform2D,
 };
 use photrez_core::protocol::Command;
 
@@ -43,6 +43,9 @@ pub(crate) struct CopiedLayer {
     pub shape_params: Option<ShapeParams>,
     pub text_data: Option<TextData>,
     pub pixels: Option<ClipboardImage>,
+    pub mask: Option<LayerMaskMeta>,
+    pub mask_grid: Option<photrez_core::raster::mask::MaskGrid>,
+    pub clipping_mask: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -1298,6 +1301,12 @@ impl App {
                 shape_params: layer.shape_params.clone(),
                 text_data,
                 pixels,
+                mask: layer.mask.clone(),
+                mask_grid: loaded
+                    .document
+                    .get_mask(&layer.id)
+                    .map(|mask| mask.current_state().grid.clone()),
+                clipping_mask: layer.clipping_mask,
             });
         }
         if copied.is_empty() {
@@ -1466,6 +1475,7 @@ impl App {
         let insert_index = self.insert_index_above_active(&doc_id, cx);
         let new_ids = self.next_unused_layer_ids(&doc_id, layers.len())?;
         let mut seeded: Vec<String> = Vec::new();
+        let mut seeded_masks: Vec<String> = Vec::new();
         let mut applied_count = 0usize;
         for (offset, (copied, new_id)) in layers.into_iter().zip(new_ids.iter()).enumerate() {
             if let Some(image) = copied.pixels {
@@ -1480,6 +1490,9 @@ impl App {
                         for id in &seeded {
                             doc.remove_layer(id);
                         }
+                        for id in &seeded_masks {
+                            doc.remove_mask(id);
+                        }
                     }
                     return Err(error);
                 }
@@ -1493,6 +1506,24 @@ impl App {
                 seeded.push(new_id.clone());
             }
             let transform = transform_for_paste(&copied.transform, copied.frame_size, doc_w, doc_h);
+            let dx = transform.x - copied.transform.x;
+            let dy = transform.y - copied.transform.y;
+            let mask = copied.mask.map(|mut mask| {
+                mask.transform.x += dx;
+                mask.transform.y += dy;
+                mask
+            });
+            if let Some(grid) = copied.mask_grid
+                && let Some(session) = self.sessions.get_mut(&doc_id)
+            {
+                let state =
+                    std::sync::Arc::new(photrez_core::raster::mask::MaskStateNode::new(grid, 0));
+                session
+                    .loaded_document_mut()
+                    .document
+                    .add_mask_state(new_id, state);
+                seeded_masks.push(new_id.clone());
+            }
             let (locked, lock_transparency, lock_position, lock_rotation) = if copied.is_background
             {
                 (false, copied.lock_transparency, None, None)
@@ -1522,6 +1553,8 @@ impl App {
                 lock_transparency,
                 lock_position,
                 lock_rotation,
+                mask,
+                clipping_mask: copied.clipping_mask,
             };
             let applied = self
                 .sessions
@@ -1538,6 +1571,9 @@ impl App {
                     }
                     for id in &seeded {
                         doc.remove_layer(id);
+                    }
+                    for id in &seeded_masks {
+                        doc.remove_mask(id);
                     }
                 }
                 return Err(error.to_string());

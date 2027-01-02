@@ -376,6 +376,8 @@ impl App {
                 lock_transparency: None,
                 lock_position: None,
                 lock_rotation: None,
+                mask: None,
+                clipping_mask: None,
             },
             true,
             cx,

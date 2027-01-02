@@ -110,6 +110,8 @@ fn raster_layer() -> PtzLayer {
         height: 600.0,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -150,6 +152,8 @@ fn shape_layer() -> PtzLayer {
             arrow_head: false,
         }),
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -195,6 +199,8 @@ fn text_layer() -> PtzLayer {
             strikethrough: Some(false),
             uppercase: Some(true),
         }),
+        mask: None,
+        clipping_mask: None,
     }
 }
 
@@ -303,6 +309,8 @@ fn canonical_layer_carries_every_persisted_field() {
             strikethrough: Some(false),
             uppercase: Some(false),
         }),
+        mask: None,
+        clipping_mask: None,
     };
 
     let v: Value = serde_json::to_value(&layer).unwrap();

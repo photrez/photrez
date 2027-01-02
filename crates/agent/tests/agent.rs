@@ -546,6 +546,10 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "create_document",
             "add_image_layer",
             "paint_gradient",
+            "add_layer_mask",
+            "remove_layer_mask",
+            "set_layer_mask_options",
+            "set_clipping_mask",
             "live_call",
         ]
     );
@@ -720,7 +724,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
     // The catalog counts the enabled tools plus live_call, matching tools/list.
-    assert_eq!(catalog["count"], 44);
+    assert_eq!(catalog["count"], 48);
     assert_eq!(reply(8)?["id"], 8);
     assert_eq!(reply(8)?["error"]["code"], -32602);
     let capabilities_text = reply(9)?["result"]["contents"][0]["text"]

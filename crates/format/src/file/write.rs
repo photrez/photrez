@@ -1,7 +1,7 @@
 // The write/serialize half of the `.ptz` file envelope: the on-disk header and
 // the per-layer bitmap keys that must stay null.
 
-use super::{PTZ_FORMAT, PTZ_VERSION, PtzDocument};
+use super::{PTZ_FORMAT, PTZ_V4_VERSION, PTZ_VERSION, PtzDocument};
 use photrez_document::layer_params::ShapeFillKind;
 
 impl PtzDocument {
@@ -24,6 +24,10 @@ impl PtzDocument {
         // let the carried `gradient` definition apply it; `from_json` restores
         // the in-memory `gradient` kind on load.
         let mut document = self.clone();
+        let uses_v4 = document
+            .layers
+            .iter()
+            .any(|layer| layer.mask.is_some() || layer.clipping_mask == Some(true));
         for layer in &mut document.layers {
             if let Some(params) = layer.shape_params.as_mut()
                 && params.fill.kind == ShapeFillKind::Gradient
@@ -31,6 +35,7 @@ impl PtzDocument {
                 params.fill.kind = ShapeFillKind::Solid;
             }
         }
+        let version = if uses_v4 { PTZ_V4_VERSION } else { PTZ_VERSION };
         let mut value = serde_json::to_value(&document).map_err(|e| e.to_string())?;
         if let serde_json::Value::Object(ref mut map) = value {
             map.insert(
@@ -39,7 +44,7 @@ impl PtzDocument {
             );
             map.insert(
                 "version".to_string(),
-                serde_json::Value::Number(serde_json::Number::from(PTZ_VERSION)),
+                serde_json::Value::Number(serde_json::Number::from(version)),
             );
             if let Some(serde_json::Value::Array(layers)) = map.get_mut("layers") {
                 for layer in layers.iter_mut() {

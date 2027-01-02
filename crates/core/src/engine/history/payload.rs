@@ -4,6 +4,7 @@
 // that build and walk these live in the parent `engine::history` module.
 
 use crate::engine::layer_set::LayerSet;
+use crate::raster::mask::MaskStateNode;
 use crate::raster::state_node::StateNode;
 use std::sync::Arc;
 
@@ -19,6 +20,13 @@ pub(crate) struct PixelDelta {
     pub layer_id: String,
     pub before: Arc<StateNode>,
     pub after: Arc<StateNode>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MaskDelta {
+    pub layer_id: String,
+    pub before: Option<Arc<MaskStateNode>>,
+    pub after: Option<Arc<MaskStateNode>>,
 }
 
 // `EntryPayload`/`HistoryEntry` intentionally do NOT derive Clone.
@@ -52,6 +60,7 @@ pub(crate) enum EntryPayload {
         // because the pixel buffers live in `Document`, not in the
         // engine.
         pixel_deltas: Vec<PixelDelta>,
+        mask_deltas: Vec<MaskDelta>,
     },
     // Native pixel-history entry. Carries before/after pixel states as
     // immutable `Arc<StateNode>`s (COW tile blocks shared across states). The
@@ -65,6 +74,11 @@ pub(crate) enum EntryPayload {
     },
     /// Atomic multi-layer pixel history entry (one undo/redo step across multiple layers).
     MultiPixel { deltas: Vec<PixelDelta> },
+    Mask {
+        layer_id: String,
+        before: Arc<MaskStateNode>,
+        after: Arc<MaskStateNode>,
+    },
 }
 
 #[derive(Debug)]

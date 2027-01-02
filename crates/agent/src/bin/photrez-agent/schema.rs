@@ -42,6 +42,7 @@ pub(super) fn annotations_for(tool: &str) -> ToolAnnotations {
             | "rasterize_layer"
             | "apply_basic_adjustment"
             | "apply_crop"
+            | "remove_layer_mask"
     ) || destructive::is_destructive(tool);
     let idempotent = (tool.starts_with("set_") || tool.starts_with("clear_"))
         && !matches!(tool, "set_selection" | "clear_selection");

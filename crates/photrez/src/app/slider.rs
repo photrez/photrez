@@ -45,11 +45,17 @@ pub(super) fn adjustment_channel_mut(
     }
 }
 
+pub(crate) type PreviewMasks = Vec<(
+    String,
+    std::sync::Arc<photrez_core::raster::mask::MaskStateNode>,
+)>;
+
 pub(crate) type PreviewSnapshot = (
     String,
     String,
     photrez_core::document::content::PtzDocumentContent,
     PreviewLayers,
+    PreviewMasks,
     u32,
     u32,
 );
@@ -67,10 +73,12 @@ pub(crate) struct SliderPreview {
     doc_height: u32,
     content: photrez_core::document::content::PtzDocumentContent,
     layers: PreviewLayers,
+    masks: PreviewMasks,
 }
 
 pub(crate) struct PreviewInput {
     pub(crate) layers: PreviewLayers,
+    pub(crate) masks: PreviewMasks,
 }
 
 impl photrez_core::render::RenderInput for PreviewInput {
@@ -84,6 +92,11 @@ impl photrez_core::render::RenderInput for PreviewInput {
             height: entry.2,
             pixels: entry.3.as_slice(),
         })
+    }
+
+    fn layer_mask(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerMask<'_>> {
+        let (_, mask) = self.masks.iter().find(|(id, _)| id.as_str() == layer_id)?;
+        Some(photrez_core::render::RenderLayerMask { grid: &mask.grid })
     }
 }
 
@@ -520,6 +533,7 @@ impl App {
             preview.layer_id.clone(),
             content,
             preview.layers.clone(),
+            preview.masks.clone(),
             preview.doc_width,
             preview.doc_height,
         ))
@@ -584,7 +598,7 @@ impl App {
         if self.slider_preview_job_active {
             return true;
         }
-        let Some((doc_id, layer_id, content, layers, doc_width, doc_height)) =
+        let Some((doc_id, layer_id, content, layers, masks, doc_width, doc_height)) =
             self.preview_snapshot(update, cx)
         else {
             return false;
@@ -596,7 +610,7 @@ impl App {
         cx.spawn(async move |this, cx| {
             let composite = cx
                 .background_spawn(async move {
-                    let input = PreviewInput { layers };
+                    let input = PreviewInput { layers, masks };
                     photrez_core::render::compositor::composite_layers_with_font_data(
                         &content,
                         &input,
@@ -732,10 +746,14 @@ impl App {
         let preview_doc_h = ((doc_h as f64 * scale).round().max(1.0)) as u32;
         let mut scaled_layers = Vec::with_capacity(snapshot.layers.len());
         let mut scaled_pixels: PreviewLayers = Vec::with_capacity(snapshot.layers.len());
+        let mut preview_masks: PreviewMasks = Vec::new();
         for layer in snapshot.layers {
             let Some(canonical) = loaded.document.get_layer(&layer.id) else {
                 return false;
             };
+            if let Some(mask) = loaded.document.get_mask(&layer.id) {
+                preview_masks.push((layer.id.clone(), mask.current_state()));
+            }
             let layer_epoch = canonical.epoch();
             let Some((scaled_pw, scaled_ph, bytes)) = crate::app::viewport_cache::cached_layer(
                 &mut self.viewport_cache,
@@ -753,6 +771,12 @@ impl App {
             scaled.height = f64::from(scaled_ph);
             scaled.transform.x *= scale;
             scaled.transform.y *= scale;
+            if let Some(mask) = scaled.mask.as_mut() {
+                mask.transform.x *= scale;
+                mask.transform.y *= scale;
+                mask.transform.scale_x *= scale;
+                mask.transform.scale_y *= scale;
+            }
             scaled_layers.push(scaled);
         }
         let mut content = snapshot.to_ptz_content();
@@ -768,6 +792,7 @@ impl App {
             doc_height: doc_h,
             content,
             layers: scaled_pixels,
+            masks: preview_masks,
         });
         true
     }

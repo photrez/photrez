@@ -28,7 +28,8 @@ fn observable_layer_state(r: &Document, layer_id: &str) -> ObservableLayerState 
                 crate::engine::history::EntryPayload::MultiPixel { deltas } => {
                     deltas.iter().map(|d| d.layer_id.clone()).collect()
                 }
-                crate::engine::history::EntryPayload::Native { .. } => Vec::new(),
+                crate::engine::history::EntryPayload::Native { .. }
+                | crate::engine::history::EntryPayload::Mask { .. } => Vec::new(),
             })
             .collect();
         affected.sort();

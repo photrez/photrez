@@ -474,6 +474,8 @@ fn canonical_doc() -> PtzDocumentContent {
             height: 10.0,
             shape_params: None,
             text_data: None,
+            mask: None,
+            clipping_mask: None,
         }],
         selection: None,
     }

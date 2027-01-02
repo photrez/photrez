@@ -38,6 +38,8 @@ fn canon_layer(id: &str) -> PtzLayer {
         height: 10.0,
         shape_params: None,
         text_data: None,
+        mask: None,
+        clipping_mask: None,
     }
 }
 

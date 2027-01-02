@@ -6,6 +6,7 @@ pub mod ptz;
 // structural-sharing layer set, and the document snapshot DTO. Public so its
 // engine types reach the facade.
 pub(crate) mod engine;
+pub use engine::mask::apply_linked_mask_transform_delta;
 // The document model, owned by `photrez-document` and re-exported so callers keep
 // one entry point.
 pub mod document;

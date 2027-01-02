@@ -1,6 +1,6 @@
 // The read/parse half of the `.ptz` file envelope.
 
-use super::{PTZ_FORMAT, PTZ_VERSION, PtzDocument};
+use super::{PTZ_FORMAT, PTZ_V4_VERSION, PtzDocument};
 use serde::Deserialize;
 
 /// One `document.json` payload: the header plus the typed file model.
@@ -36,7 +36,7 @@ impl PtzDocument {
         if envelope.format != PTZ_FORMAT {
             return Err("unsupported document format".to_owned());
         }
-        if !(1..=u64::from(PTZ_VERSION)).contains(&envelope.version) {
+        if !(1..=u64::from(PTZ_V4_VERSION)).contains(&envelope.version) {
             return Err("unsupported document version".to_owned());
         }
         let mut document = envelope.document;

@@ -49,6 +49,7 @@ pub(crate) const PTZ_FORMAT: &str = "photrez-ptz";
 /// not taken in the change that added this module. Do not wire it into a save
 /// path.
 pub(crate) const PTZ_VERSION: u32 = 3;
+pub(crate) const PTZ_V4_VERSION: u32 = 4;
 
 #[cfg(test)]
 use photrez_document::content::PtzDocumentContent;
